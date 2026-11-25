@@ -16,7 +16,7 @@ const CAPTURE_WINDOW_RUNTIME_REVISION = "managed-window-lease-reuse-v2";
 const MANAGED_WINDOW_PLACEHOLDER_PATH = "capture-placeholder.html";
 
 export function captureWindowPolicyDescriptor() {
-  return Object.freeze({ revision: "surface-lifecycle-pending-diagnostics-v2", cleanupSchema: "aku.surface-cleanup.v1" });
+  return Object.freeze({ revision: "surface-lifecycle-terminal-isolation-v3", cleanupSchema: "aku.surface-cleanup.v1" });
 }
 
 export function createManagedCaptureWindowRuntime(chromeApi, run = operation => operation()) {

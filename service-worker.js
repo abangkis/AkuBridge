@@ -1024,7 +1024,15 @@ async function restoreBackgroundDispatch() {
     await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
     return false;
   }
-  const reconciliation = await managedCaptureWindow.reconcile();
+  let reconciliation;
+  try {
+    reconciliation = await managedCaptureWindow.reconcile();
+  } catch (error) {
+    // The first poll checks whether the previous lease is terminal and can
+    // isolate its off-feed tab. Restore the alarm even after a worker restart.
+    if (error?.code !== "cleanup_pending" || !config.activeLeaseId) throw error;
+    reconciliation = { events: error.captureSurfaceLifecycle ?? [] };
+  }
   if (typeof config.activeLeaseId === "string") {
     await postCaptureSurfaceEvents(
       config.endpoint,

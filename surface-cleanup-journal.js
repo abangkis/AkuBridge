@@ -85,7 +85,8 @@ export function createSurfaceCleanupJournal(chrome) {
       !validId(row.tabId) || !(row.windowId === null || validId(row.windowId)) ||
       !(row.leaseId === null || typeof row.leaseId === "string" && row.leaseId.length >= 1 && row.leaseId.length <= 200) ||
       !["batch_capture", "lease_placeholder"].includes(row.role) ||
-      !["active", "pending", "closed", "retained"].includes(row.status) ||
+      !["active", "pending", "closed", "retained", "isolated"].includes(row.status) ||
+      (row.status === "isolated" && (row.role !== "batch_capture" || !row.leaseId || !validGeneration(row.ownerGeneration))) ||
       (row.role === "batch_capture" ? !sourceIds().includes(row.source) : row.source !== null) ||
       (row.retainedFor !== undefined && !sourceIds().includes(row.retainedFor)) ||
       (row.status === "retained" && (row.role !== "lease_placeholder" || !sourceIds().includes(row.retainedFor))) ||
@@ -178,8 +179,10 @@ export function createSurfaceCleanupJournal(chrome) {
     const selected = rows.filter(matchesLeaseAndSource).concat(archived.filter(matchesLeaseAndSource));
     const closed = selected.filter(row => row.status === "closed").length;
     const retained = selected.filter(row => row.status === "retained" && row.role === "lease_placeholder" && source !== null).length;
-    const pending = selected.length - closed - retained;
-    return { schema: "aku.surface-cleanup.v1", leaseId, source, expected: selected.length, closed, transferred: 0, retained, pending, complete: pending === 0 };
+    const isolated = selected.filter(row => row.status === "isolated").length;
+    const pending = selected.length - closed - retained - isolated;
+    return { schema: "aku.surface-cleanup.v1", leaseId, source, expected: selected.length, closed, transferred: 0, retained,
+      ...(isolated ? { isolated } : {}), pending, complete: pending === 0 };
   }
   function inspectJournal(rows, bindings) {
     const recorded = new Set(rows.map(row => JSON.stringify([row.tabId, row.leaseId])));
@@ -266,12 +269,13 @@ export function createSurfaceCleanupJournal(chrome) {
       const state = await inventory(rows);
       const diagnostic = diagnostics("release", rows, leaseId, state);
       await save(rows, archive);
-      const selected = rows.filter(row => row.leaseId === leaseId && row.status !== "closed" &&
+      const selected = rows.filter(row => row.leaseId === leaseId && row.status !== "closed" && row.status !== "isolated" &&
         (source === null || row.source === source || row.retainedFor === source));
       const differentCurrentLease = Boolean(state.leaseId && state.leaseId !== leaseId);
       const claimedElsewhere = row => rows.some(other => other.tabId === row.tabId &&
         other.leaseId !== leaseId && other.status !== "closed");
       let unsafe = false;
+      const offFeed = new Set();
       for (const row of selected) {
         try {
           const tab = await observe(row);
@@ -279,7 +283,10 @@ export function createSurfaceCleanupJournal(chrome) {
           if (!tab) { row.status = "closed"; continue; }
           if (!ownerGeneration || row.ownerGeneration !== ownerGeneration || !matches(row, tab) ||
               claimedElsewhere(row)) {
-            mismatchReasons(row, tab, ownerGeneration).forEach(reason => diagnostic.note(reason));
+            const reasons = mismatchReasons(row, tab, ownerGeneration);
+            reasons.forEach(reason => diagnostic.note(reason));
+            if (row.role === "batch_capture" && reasons.length === 1 && reasons[0] === "url_not_owned" &&
+                !tab.pendingUrl && !claimedElsewhere(row)) offFeed.add(row);
             if (claimedElsewhere(row)) diagnostic.note("claimed_by_other_lease");
             unsafe = true;
             row.status = "pending";
@@ -290,7 +297,21 @@ export function createSurfaceCleanupJournal(chrome) {
       }
       await save(rows, archive);
       let outcome;
-      if (unsafe) outcome = { released: false, reason: "cleanup_pending" };
+      // Only detach the current lease once every remaining live binding is an
+      // off-feed tab. Clearing all three records together prevents legacy
+      // reconciliation from navigating or closing the abandoned window later.
+      if (source === null && leaseId && state.leaseId === leaseId && offFeed.size &&
+          selected.every(row => row.status === "closed" || offFeed.has(row))) {
+        const ledger = (await chrome.storage.local.get(LEDGER_KEY))[LEDGER_KEY] ?? {};
+        for (const row of offFeed) row.status = "isolated";
+        validate(rows);
+        await chrome.storage.local.set({
+          [CLEANUP_JOURNAL_KEY]: journalValue(rows, archive),
+          [STATE_KEY]: {},
+          [LEDGER_KEY]: { ...ledger, surfaces: (ledger.surfaces ?? []).filter(surface => surface.leaseId !== leaseId) },
+        });
+        outcome = { released: false, reason: "no_owned_surface" };
+      } else if (unsafe) outcome = { released: false, reason: "cleanup_pending" };
       else if (differentCurrentLease) {
         // The legacy operation acts on the current singleton state. Retire an
         // older lease only through its own journal records; never mutate that
@@ -383,11 +404,15 @@ export function createSurfaceCleanupJournal(chrome) {
         try {
           const tab = await observe(row);
           if (!tab) row.status = "closed";
+          else if (row.status === "isolated") continue;
           else if (!ownerGeneration || row.ownerGeneration !== ownerGeneration || !matches(row, tab)) {
             mismatchReasons(row, tab, ownerGeneration).forEach(reason => diagnostic.note(reason));
             row.status = "pending";
           } else if (row.status === "pending") diagnostic.note("prior_pending_unresolved");
-        } catch { diagnostic.note("inventory_unavailable"); row.status = "pending"; }
+        } catch (error) {
+          if (row.status === "isolated") throw pendingError("Capture surface inventory is unavailable.");
+          diagnostic.note("inventory_unavailable"); row.status = "pending";
+        }
       }
       await save(rows, archive);
       if (rows.some(row => row.status === "pending")) {

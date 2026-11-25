@@ -659,16 +659,25 @@ test("managed Facebook capture resets an internal redirect instead of leaking a 
   assert.equal(chrome.createdWindowOptionsList.length, 1);
 });
 
-test("native-post navigation remains pending without claiming user transfer", async () => {
+test("terminal release isolates an off-feed tab and admits the next lease in a fresh window", async () => {
   const chrome = fakeChrome();
   const runtime = createManagedCaptureWindowRuntime(chrome);
   const first = await runtime.prepare("x", { leaseId: "session-1" });
   await chrome.tabs.update(first.tab.id, { url: "https://x.com/aku/status/123" });
   await assert.rejects(runtime.prepare("x", { leaseId: "session-1" }), { code: "cleanup_pending" });
   const outcome = await runtime.release("session-1");
-  assert.equal(outcome.cleanup.pending, 1);
+  assert.equal(outcome.cleanup.isolated, 1);
+  assert.equal(outcome.cleanup.closed, 0);
   assert.equal(outcome.cleanup.transferred, 0);
-  await assert.rejects(runtime.reconcile(), { code: "cleanup_pending" });
+  assert.ok(isVerifiedSurfaceCleanupReceipt(outcome, "session-1"));
+  const restarted = createManagedCaptureWindowRuntime(chrome);
+  await restarted.reconcile();
+  const next = await restarted.prepare("x", { leaseId: "session-2" });
+  assert.notEqual(next.tab.windowId, first.tab.windowId);
+  assert.notEqual(next.tab.id, first.tab.id);
+  assert.ok(isVerifiedSurfaceCleanupReceipt(await restarted.release("session-1"), "session-1"));
+  await restarted.release("session-2");
+  assert.equal((await chrome.tabs.get(first.tab.id)).url, "https://x.com/aku/status/123");
   assert.equal(chrome.windowsById.has(first.tab.windowId), true);
 });
 
@@ -811,8 +820,9 @@ test("LinkedIn native-post adoption remains preserved after a For You feed", asy
   const release = await runtime.releaseSource("linkedin", "session-1");
   assert.equal(release.cleanup.closed, 0);
   assert.equal(release.cleanup.pending, 1);
-  await runtime.release("session-1");
-  await assert.rejects(runtime.reconcile(), { code: "cleanup_pending" });
+  const terminal = await runtime.release("session-1");
+  assert.equal(terminal.cleanup.isolated, 1);
+  await runtime.reconcile();
   assert.equal((await chrome.tabs.get(prepared.tab.id)).url, nativeURL);
   assert.deepEqual(chrome.removedWindowIds, []);
 });
@@ -1490,6 +1500,43 @@ test("background polling after worker restart reaches pending commands only afte
     assert.equal((await chrome.tabs.get(81)).id, 81);
     assert.deepEqual((await chrome.storage.local.get(CAPTURE_WINDOW_STORAGE_KEY))[CAPTURE_WINDOW_STORAGE_KEY], current);
   });
+});
+
+test("restored background polling dispatches a new capture while the previous off-feed tab stays open", async () => {
+  const chrome = fakeChrome();
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  const old = (await runtime.prepare("x", { leaseId: "old" })).tab;
+  const url = "https://x.com/person/status/123";
+  await chrome.tabs.update(old.id, { url });
+  const key = "background-config";
+  const endpoint = "http://127.0.0.1:11122";
+  await chrome.storage.local.set({ [key]: { endpoint, token: "x".repeat(32), activeLeaseId: "old" } });
+  const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
+  const restoreAndPoll = worker.slice(worker.indexOf("async function restoreBackgroundDispatch("), worker.indexOf("function backgroundDispatchStageError("));
+  const release = worker.slice(worker.indexOf("async function releaseTerminalBackgroundLease("), worker.indexOf("async function refreshBackgroundHeartbeat("));
+  let alarmRestored = false;
+  chrome.alarms = { create: async () => { alarmRestored = true; } };
+  let next;
+  const realm = vm.createContext({
+    chrome, BACKGROUND_DISPATCH_CONFIG_KEY: key, BACKGROUND_DISPATCH_ALARM: "dispatch",
+    managedCaptureWindow: createManagedCaptureWindowRuntime(chrome), backgroundDispatching: false,
+    assertEndpoint: () => {}, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => true,
+    postCaptureSurfaceEvents: async () => {}, sessionUsesBrowserCapture: () => true,
+    isVerifiedSurfaceCleanupReceipt, reloadCoordinator: { run: task => task() }, queueBackgroundSessionPump: async () => {},
+    fetch: async path => ({ status: 200, ok: true, json: async () => path.endsWith("/commands/pending")
+      ? { runId: "next-run" } : { session: { status: "completed", runs: [] } } }),
+    dispatchRun: async ({ runId }) => {
+      assert.equal(runId, "next-run");
+      next = (await runtime.prepare("instagram", { leaseId: "next" })).tab;
+    },
+  });
+  vm.runInContext(release + restoreAndPoll, realm);
+  assert.equal(await vm.runInContext("restoreBackgroundDispatch()", realm), true);
+  await vm.runInContext("pollBackgroundDispatch()", realm);
+  assert.ok(alarmRestored);
+  assert.notEqual(next.windowId, old.windowId);
+  assert.equal((await chrome.tabs.get(old.id)).url, url);
+  assert.equal((await chrome.storage.local.get(key))[key].activeLeaseId, undefined);
 });
 
 test("pending admission identifies each failed predicate without changing ownership", async (t) => {

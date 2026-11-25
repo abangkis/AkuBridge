@@ -23,6 +23,7 @@ function outcome(overrides = {}, receiptOverrides = {}) {
 
 test("accepts strict complete receipts correlated to the requested lease and source", () => {
   assert.equal(isVerifiedSurfaceCleanupReceipt(outcome(), "lease-1", null), true);
+  assert.equal(isVerifiedSurfaceCleanupReceipt(outcome({}, { expected: 5, closed: 4, transferred: 0, isolated: 1 }), "lease-1"), true);
   assert.equal(isVerifiedSurfaceCleanupReceipt(outcome({}, { source: "x", retained: 1, expected: 1, closed: 0, transferred: 0 }), "lease-1", "x"), true);
   assert.equal(isVerifiedSurfaceCleanupReceipt(outcome({ reason: "no_owned_surface" }, { expected: 0, closed: 0, transferred: 0 }), "lease-1", null), true);
   assert.equal(isVerifiedSurfaceCleanupReceipt(outcome({ reason: "no_owned_surface" }), "lease-1", null), true);
@@ -41,6 +42,8 @@ test("rejects absent, legacy, pending, malformed, or cross-lease receipts", () =
     { complete: false },
     { pending: 1, expected: 3 },
     { expected: 3 },
+    { isolated: 1 },
+    { isolated: null },
     { retained: -1, expected: 1 },
     { closed: 1.5, expected: 3 },
     { closed: Number.MAX_SAFE_INTEGER + 1, expected: Number.MAX_SAFE_INTEGER + 1 },
