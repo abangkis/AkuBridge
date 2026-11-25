@@ -576,7 +576,7 @@ function imageUrls(image) {
 
   // Reply target identity must be explicit. Account mentions and card adjacency
   // cannot identify the replied-to post.
-  function replyEvidence(container, compactText) {
+  function replyEvidence(container, compactText, recordReplyDOM) {
     const ownID = statusID(ownPostURL(container));
     const observedID = globalThis.AkuXMediaEvidenceRuntime?.lookupReplyTo?.(`x:status:${ownID}`);
     if (observedID && observedID !== ownID) return {
@@ -589,9 +589,13 @@ function imageUrls(image) {
         && !node.querySelector?.('[data-testid="tweetText"]')
         && /^(?:Replying to|Membalas)\b/i.test(compactText(node.innerText))
         && compactText(node.innerText).length <= 300);
-    if (!markers.length) return null;
+    if (!markers.length) {
+      recordReplyDOM?.("missing");
+      return null;
+    }
     const urls = [...new Set(markers.flatMap((node) => [...node.querySelectorAll('a[href*="/status/"]')])
       .map((node) => canonicalizeXPermalink(node.href)).filter((url) => url && statusID(url) !== ownID))];
+    recordReplyDOM?.(urls.length === 1 ? "parent_found" : urls.length ? "ambiguous" : "marker_only");
     return { permalink: urls.length === 1 ? urls[0] : "", provenance: "observed_dom", text: compactText(markers[0].innerText) };
   }
 
@@ -608,8 +612,8 @@ function imageUrls(image) {
     return relations;
   }
 
-  function extractXReplyContext(container, { compactText, structuredText, permalink }) {
-    const reply = replyEvidence(container, compactText);
+  function extractXReplyContext(container, { compactText, structuredText, permalink, recordReplyDOM }) {
+    const reply = replyEvidence(container, compactText, recordReplyDOM);
     if (!reply) return null;
     const id = statusID(reply.permalink);
     if (id && id === statusID(permalink)) return null;

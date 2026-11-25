@@ -49,13 +49,13 @@ test('windowed capture keeps independently extracted comment bodies', () => {
 test('windowed controller finalizes exact reply owners after capture without deferred media', async () => {
   const block = id => ({platformId: 'x:status:' + id, permalink: 'https://x.com/owner/status/' + id,
     text: 'Body', relationshipType: 'original', directContext: []});
-  const child = '12345', parent = '67890', throwing = '33445', duplicate = '11223';
+  const child = '12345', parent = '67890', throwing = '33445', duplicate = '11223', missed = '10101';
   const conflictingOwner = {...block('21212'), presentation: {primaryIdentity: {
     status: 'conflicting', permalink: null}}};
   const mismatched = {...block('31313'), permalink: 'https://x.com/owner/status/91919'};
   const viewportBlocks = [
     [block(child), block(throwing), block(duplicate), block(duplicate), conflictingOwner, mismatched],
-    [block(child), block(throwing)],
+    [block(child), block(throwing), block(missed)],
   ];
   const reads = [];
   let scrollY = 0, next = 0, restored = false;
@@ -63,10 +63,12 @@ test('windowed controller finalizes exact reply owners after capture without def
     reads.push(candidate);
     assert.ok(restored, 'reply arrived only after the last viewport was captured');
     if (candidate.endsWith(throwing)) throw new Error('optional cache unavailable');
+    if (candidate.endsWith(missed)) return null;
     return parent;
   }};
   const adapter = {version: 'fixture', structuredMediaEvidence: {runtime: () => passive}};
   const context = vm.createContext({
+    xReplyDOM: new WeakMap(viewportBlocks.flatMap(blocks => blocks.map(value => [value, 'missing']))),
     URL, performance, CAPTURE_DEADLINE_RESERVE_MS: 100,
     sourceMatchesPage: () => true, assertNoXAccessChallenge: () => {},
     sourceAdapters: {get: () => adapter, capabilities: () => ({})},
@@ -84,12 +86,24 @@ test('windowed controller finalizes exact reply owners after capture without def
     sourceEvents: () => [], describeScrollContext: () => 'window',
   });
   vm.runInContext(fs.readFileSync(new URL('../capture-primitives.js', import.meta.url), 'utf8'), context);
+  for (const name of ['state-core.js', 'recorder.js', 'x-reply.js']) {
+    vm.runInContext(fs.readFileSync(new URL('../diagnostics/' + name, import.meta.url), 'utf8'), context);
+  }
   context.capturePrimitives = context.AkuCapturePrimitives;
   vm.runInContext(source.slice(source.indexOf('  async function collectBoundedObservation('),
     source.indexOf('  async function hydratePersistentAvatarEvidence(')), context);
   const output = await context.collectBoundedObservation({source: 'x', sourceFreshness: {}});
   assert.equal(output.coverage.structuredMediaEvidence.deferred.requested, false);
-  assert.deepEqual(reads, ['x:status:' + child, 'x:status:' + throwing]);
+  assert.deepEqual(reads, ['x:status:' + child, 'x:status:' + throwing, 'x:status:' + missed]);
+  assert.deepEqual(JSON.parse(JSON.stringify(output.coverage.xReplyDiagnostics)), {
+    schema: 'aku.x.reply-diagnostics.v1', complete: true, candidates: [
+      {snapshotIndex: 0, candidateId: 'x:status:' + child, dom: 'missing', lookup: 'hit', merge: 'retained_response'},
+      {snapshotIndex: 0, candidateId: 'x:status:' + throwing, dom: 'missing', lookup: 'error', merge: 'no_relation'},
+      {snapshotIndex: 1, candidateId: 'x:status:' + child, dom: 'missing', lookup: 'hit', merge: 'retained_response'},
+      {snapshotIndex: 1, candidateId: 'x:status:' + throwing, dom: 'missing', lookup: 'error', merge: 'no_relation'},
+      {snapshotIndex: 1, candidateId: 'x:status:' + missed, dom: 'missing', lookup: 'miss', merge: 'no_relation'},
+    ],
+  });
   for (const {blocks} of output.snapshots) {
     assert.equal(blocks[0].relationshipType, 'reply');
     assert.equal(blocks[0].parentPermalink, 'https://x.com/i/status/' + parent);

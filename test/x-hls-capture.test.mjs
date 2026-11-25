@@ -79,4 +79,21 @@ test("progressive X playback outranks HLS from either DOM or structured evidence
   assert.equal(mp4Media[0].playbackUrl, mp4);
   assert.equal(processor.process("x", hlsMedia, mp4Media).media[0].playbackUrl, mp4);
   assert.equal(processor.process("x", mp4Media, hlsMedia).media[0].playbackUrl, mp4);
+
+  const alternatePoster = poster.replace(".jpg", ".webp") + "?format=webp";
+  const hlsWithAlternatePoster = [{ ...hlsMedia[0], url: alternatePoster, posterUrl: alternatePoster }];
+  const merged = processor.process("x", mp4Media, hlsWithAlternatePoster).media;
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].posterUrl, poster);
+  assert.equal(merged[0].playbackUrl, mp4);
+});
+
+test("an owned X HLS playlist only enriches a DOM video with the same asset", () => {
+  const { media, processor } = fixture([]);
+  const otherPoster = poster.replace(asset, quoteAsset);
+  const other = { ...media[0], url: otherPoster, posterUrl: otherPoster, playbackUrl: quotePlaylist, playbackMode: "inline" };
+  const merged = processor.process("x", media, [other]);
+  assert.equal(merged.enrichedCount, 0);
+  assert.equal(merged.media.length, 2);
+  assert.equal(merged.media.find(entry => entry.posterUrl === poster).playbackUrl, null);
 });

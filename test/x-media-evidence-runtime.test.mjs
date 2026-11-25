@@ -14,12 +14,33 @@ function loadEvidence({ hostname = "example.test", origin = "https://example.tes
     queueMicrotask,
   };
   context.globalThis = context;
+  vm.runInNewContext(fs.readFileSync(path.join(projectRoot, "bounded-capture-policy.js"), "utf8"), context);
+  vm.runInNewContext(fs.readFileSync(path.join(projectRoot, "diagnostics/x-reply.js"), "utf8"), context);
   vm.runInNewContext(
     fs.readFileSync(path.join(projectRoot, "x-media-evidence-runtime.js"), "utf8"),
     context,
   );
   return context.AkuXMediaEvidence;
 }
+
+test("the isolated response cache validates the HLS master against its poster before publishing", () => {
+  const publications = [];
+  const runtime = loadEvidence().createRuntime({ publish: (_id, media) => publications.push(media) });
+  const posterUrl = "https://pbs.twimg.com/amplify_video_thumb/23456/img/poster.jpg";
+  const master = "https://video.twimg.com/amplify_video/23456/pl/master.m3u8?tag=29";
+  const payload = (playbackUrl) => ({
+    type: "AKU_X_RESPONSE_MEDIA_EVIDENCE",
+    runtimeRevision: "x-response-evidence-v2",
+    candidates: [{
+      candidateId: "x:status:12345",
+      media: [{ kind: "video", url: posterUrl, posterUrl, playbackUrl, width: 1280, height: 720 }],
+    }],
+  });
+  runtime.ingestResponseEvidence(payload(master.replace("23456", "67890")));
+  assert.equal(publications.at(-1)[0].playbackUrl, null);
+  runtime.ingestResponseEvidence(payload(master));
+  assert.ok(publications.at(-1).some(media => media.playbackUrl === master && media.playbackMode === "inline"));
+});
 
 test("X media evidence admits only bounded allowlisted media URLs", () => {
   const evidence = loadEvidence();
@@ -238,6 +259,7 @@ test("response evidence bridge publishes avatars separately from post media", ()
     acceptedCandidateCount: 1,
     acceptedAvatarCandidateCount: 1,
     acceptedPersistentAvatarCount: 0,
+    acceptedReplyCandidateCount: 0,
     observedResponseCount: 1,
     parsedResponseCount: 1,
     rejectedResponseCount: 0,
@@ -283,6 +305,7 @@ test("response evidence bridge publishes avatars separately from post media", ()
     acceptedCandidateCount: 1,
     acceptedAvatarCandidateCount: 1,
     acceptedPersistentAvatarCount: 0,
+    acceptedReplyCandidateCount: 0,
     observedResponseCount: 1,
     parsedResponseCount: 1,
     rejectedResponseCount: 0,
@@ -442,6 +465,10 @@ test("reply target cache admits bounded explicit parent IDs and rejects self and
   const payload=(replyToId)=>({type:"AKU_X_RESPONSE_MEDIA_EVIDENCE",runtimeRevision:"x-response-evidence-v2",candidates:[{candidateId:"x:status:12345",media:[],replyToId}],diagnostics:{}});
   runtime.ingestResponseEvidence(payload("67890"));
   assert.equal(runtime.lookupReplyTo("x:status:12345"),"67890");
+  assert.equal(runtime.lookupReplyTarget("x:status:12345").status, "hit");
+  assert.equal(runtime.lookupReplyTarget("x:status:54321").status, "miss");
+  assert.equal(runtime.responseDiagnostics().acceptedCandidateCount, 0);
+  assert.equal(runtime.responseDiagnostics().acceptedReplyCandidateCount, 1);
   runtime.ingestResponseEvidence(payload("12345"));
   runtime.ingestResponseEvidence(payload("https://evil.example/"));
   assert.equal(runtime.lookupReplyTo("x:status:12345"),"67890");

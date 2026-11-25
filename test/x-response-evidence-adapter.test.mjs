@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import "../bounded-capture-policy.js";
+import "../media-post-processor.js";
+import { registeredScriptsForSources } from "../source-access-policy.js";
+import "../x-media-evidence-runtime.js";
 import "../x-response-evidence-adapter.js";
 
 const installXResponseEvidenceAdapterInMainWorld =
@@ -89,7 +93,7 @@ test("response evidence emits each Tweet owner's avatar separately from post med
 });
 
 test("video evidence selects the highest bitrate MP4 and emits at most four media items", async () => {
-  const media = [video("clip"), ...Array.from({ length: 8 }, (_, index) => photo(`image-${index}`))];
+  const media = [video("23456"), ...Array.from({ length: 8 }, (_, index) => photo(`image-${index}`))];
   const harness = installHarness(() => Promise.resolve(jsonResponse(timelinePayload({ outerId: "23456", outerMedia: media }), HOME_URL)));
   try {
     const pageResponse = await globalThis.fetch(HOME_URL);
@@ -99,13 +103,101 @@ test("video evidence selects the highest bitrate MP4 and emits at most four medi
     assert.equal(values.length, 4);
     assert.deepEqual(values[0], {
       kind: "video",
-      url: "https://pbs.twimg.com/ext_tw_video_thumb/clip/pu/img/poster.jpg",
-      posterUrl: "https://pbs.twimg.com/ext_tw_video_thumb/clip/pu/img/poster.jpg",
-      playbackUrl: "https://video.twimg.com/ext_tw_video/clip/pu/vid/1280x720/high.mp4",
+      url: "https://pbs.twimg.com/ext_tw_video_thumb/23456/pu/img/poster.jpg",
+      posterUrl: "https://pbs.twimg.com/ext_tw_video_thumb/23456/pu/img/poster.jpg",
+      playbackUrl: "https://video.twimg.com/ext_tw_video/23456/pu/vid/1280x720/high.mp4",
       width: 1280,
       height: 720,
       provenance: "x_response_graphql",
     });
+  } finally {
+    harness.restore();
+  }
+});
+
+test("HomeTimeline metadata enriches a poster-only X capture without fetching the HLS playlist", async () => {
+  const registered = registeredScriptsForSources(["x"]);
+  const main = registered.find(entry => entry.runAt === "document_start" && entry.world === "MAIN");
+  const isolated = registered.find(entry => entry.runAt === "document_start" && entry.world === "ISOLATED");
+  assert.deepEqual(main.js, ["x-response-evidence-adapter.js"]);
+  const policyIndex = isolated.js.indexOf("bounded-capture-policy.js");
+  assert.ok(policyIndex >= 0 && policyIndex < isolated.js.indexOf("x-media-evidence-runtime.js"));
+  const ownedVideo = video("23456");
+  const poster = ownedVideo.media_url_https;
+  const domPoster = poster.replace(".jpg", ".webp") + "?name=small&format=webp";
+  const master = `${ownedVideo.video_info.variants[0].url}?tag=29&v=cfc`;
+  ownedVideo.video_info.variants = [{ content_type: "application/vnd.apple.mpegurl", url: master }];
+  const quotedVideo = video("67890");
+  quotedVideo.video_info.variants = quotedVideo.video_info.variants.slice(0, 1);
+  const id = "12345";
+  const payload = timelinePayload({
+    outerId: id,
+    outerMedia: ownedVideo,
+    quotedId: "67901",
+    quotedMedia: quotedVideo,
+  });
+  payload.data.home = { home_timeline_urt: payload.data.home };
+  const requests = [];
+  const harness = installHarness((url) => {
+    requests.push(url);
+    return Promise.resolve(jsonResponse(payload, HOME_URL));
+  });
+  const priorAdapters = globalThis.AkuSourceAdapters;
+  globalThis.AkuSourceAdapters = { get: () => ({ mediaHosts: ["pbs.twimg.com", "video.twimg.com"] }) };
+  try {
+    await globalThis.fetch(HOME_URL);
+    await settle();
+    const runtime = globalThis.AkuXMediaEvidence.createRuntime();
+    runtime.ingestResponseEvidence(harness.messages[0]);
+    assert.deepEqual(runtime.lookup("x:status:99999"), []);
+    const snapshot = { blocks: [{
+      platformId: `x:status:${id}`,
+      contentKind: "video",
+      media: [{ kind: "video", url: domPoster, posterUrl: domPoster, width: 640, height: 360, playbackMode: "native" }],
+      mediaRecovery: { outcome: "unresolved", limitation: "video_stream_not_resolved" },
+    }] };
+    globalThis.AkuMediaPostProcessor.processSnapshots("x", [snapshot], runtime.lookup);
+    const block = JSON.parse(JSON.stringify(snapshot)).blocks[0];
+    assert.equal(block.media.length, 1);
+    assert.equal(block.media[0].posterUrl, domPoster);
+    assert.equal(block.media[0].playbackUrl, master);
+    assert.equal(block.media[0].playbackMode, "inline");
+    assert.equal(block.mediaRecovery.outcome, "recovered");
+    assert.deepEqual(requests, [HOME_URL]);
+  } finally {
+    globalThis.AkuSourceAdapters = priorAdapters;
+    harness.restore();
+  }
+});
+
+test("response HLS ignores foreign assets, nested variants, unsafe URLs and unrelated media entities", async () => {
+  const owned = video("23456");
+  const base = "https://video.twimg.com/ext_tw_video/23456/pu/pl/";
+  owned.video_info.variants = [
+    "https://video.twimg.com/ext_tw_video/67890/pu/pl/master.m3u8",
+    base.replace("ext_tw_video", "amplify_video") + "master.m3u8",
+    base + "avc1/1280x720/variant.m3u8",
+    base + "unsafe%2fmaster.m3u8",
+    base.replace("video.twimg.com", "video.twimg.com.example.org") + "master.m3u8",
+    base.replace("video.twimg.com", "video.twimg.com:444") + "master.m3u8",
+  ].map(url => ({ content_type: "application/vnd.apple.mpegurl", url }));
+  const outer = tweet("12345", owned);
+  const unrelated = video("78901");
+  unrelated.video_info.variants = unrelated.video_info.variants.slice(0, 1);
+  outer.legacy.quoted_status = { id_str: "78902", extended_entities: { media: [unrelated] } };
+  const quoted = video("89012");
+  quoted.video_info.variants = quoted.video_info.variants.slice(0, 1);
+  outer.quoted_status_result = { result: tweet("89013", quoted) };
+  const harness = installHarness(() => Promise.resolve(jsonResponse({ data: outer }, HOME_URL)));
+  try {
+    await globalThis.fetch(HOME_URL);
+    await settle();
+    const [outerEvidence, quoteEvidence] = harness.messages[0].candidates;
+    assert.equal(outerEvidence.candidateId, "x:status:12345");
+    assert.ok(outerEvidence.media.some(item => item.url === owned.media_url_https));
+    assert.ok(outerEvidence.media.every(item => item.playbackUrl === null));
+    assert.equal(quoteEvidence.candidateId, "x:status:89013");
+    assert.equal(quoteEvidence.media[0].playbackUrl, quoted.video_info.variants[0].url);
   } finally {
     harness.restore();
   }

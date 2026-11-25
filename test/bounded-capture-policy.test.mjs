@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { registeredScriptsForSources, DIAGNOSTIC_SCRIPTS } from "../source-access-policy.js";
+import { registeredScriptsForSources, DIAGNOSTIC_SCRIPTS, X_REPLY_DIAGNOSTIC_SCRIPT } from "../source-access-policy.js";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -365,6 +365,7 @@ test("the policy is loaded before the source content script", () => {
     "source-freshness-runtime.js",
     "media-acquisition-engine.js",
     ...DIAGNOSTIC_SCRIPTS,
+    X_REPLY_DIAGNOSTIC_SCRIPT,
     "content-script.js",
   ]);
 

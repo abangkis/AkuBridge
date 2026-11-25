@@ -1,5 +1,6 @@
-// This installer is intentionally self-contained so the manifest can run it in the MAIN
-// world at document_start. Raw GraphQL responses never cross the world boundary.
+// The installer is self-contained for MAIN at document_start. Chrome can skip
+// a file in one world when the same path was already injected in another.
+// Raw GraphQL responses never cross the world boundary.
 function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
   const RUNTIME_REVISION = "x-response-evidence-v2";
   const EVIDENCE_EVENT = "AKU_X_RESPONSE_MEDIA_EVIDENCE";
@@ -55,41 +56,23 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
   const nativePostMessage = windowObject?.postMessage;
   const xhrMetadata = new WeakMap();
   const cache = new Map();
-  const counters = {
-    graphqlResponseCount: 0,
-    filteredOperationCount: 0,
-    unsuccessfulResponseCount: 0,
-    observedResponseCount: 0,
-    parsedResponseCount: 0,
-    rejectedResponseCount: 0,
-  };
+  const diagnostic = createResponseDiagnostics();
   let stopped = false;
 
   function emit(candidates, diagnostics = {}) {
     if (stopped || typeof nativePostMessage !== "function") return;
     const safeCandidates = sanitizeCandidateBatch(candidates, maxCandidatesPerResponse);
-    const mediaCount = safeCandidates.reduce((sum, candidate) => sum + candidate.media.length, 0);
-    const avatarCount = safeCandidates.reduce((sum, candidate) => sum + (candidate.avatarUrl ? 1 : 0), 0);
     const message = Object.freeze({
       type: EVIDENCE_EVENT,
       runtimeRevision: RUNTIME_REVISION,
       candidates: safeCandidates,
-      diagnostics: Object.freeze({
-        observerReady: true,
+      diagnostics: diagnostic.snapshot({
         fetchHookActive: Boolean(originalFetch && globalThis.fetch === wrappedFetch),
         xhrHookActive: Boolean(originalXHROpen && originalXHRSend && originalXHRAddEventListener &&
           xhrPrototype.open === wrappedXHROpen && xhrPrototype.send === wrappedXHRSend),
-        graphqlResponseCount: clamp(counters.graphqlResponseCount, 0, 100_000, 0),
-        filteredOperationCount: clamp(counters.filteredOperationCount, 0, 100_000, 0),
-        unsuccessfulResponseCount: clamp(counters.unsuccessfulResponseCount, 0, 100_000, 0),
-        observedResponseCount: clamp(counters.observedResponseCount, 0, 100_000, 0),
-        parsedResponseCount: clamp(counters.parsedResponseCount, 0, 100_000, 0),
-        rejectedResponseCount: clamp(counters.rejectedResponseCount, 0, 100_000, 0),
-        candidateCount: safeCandidates.length,
-        mediaCount,
-        avatarCount,
-        traversedNodeCount: clamp(diagnostics.traversedNodeCount, 0, maxTraversalNodes, 0),
-        bounded: diagnostics.bounded === true,
+        candidates: safeCandidates,
+        traversal: diagnostics,
+        maxTraversalNodes,
       }),
     });
     try {
@@ -135,11 +118,11 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
   function inspectPayload(payload) {
     try {
       const result = extractCandidates(payload);
-      counters.parsedResponseCount += 1;
+      diagnostic.note("parsedResponseCount");
       retainAndEmit(result.candidates, result.diagnostics);
     } catch {
       // Malformed or hostile response objects are ignored.
-      counters.rejectedResponseCount += 1;
+      diagnostic.note("rejectedResponseCount");
       emit([]);
     }
   }
@@ -154,7 +137,7 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
         ? originalHeadersGet.call(headers, "content-type")
         : null;
       if (typeof contentType !== "string" || !/(?:^|[+/])json(?:;|$)/i.test(contentType)) {
-        counters.rejectedResponseCount += 1;
+        diagnostic.note("rejectedResponseCount");
         emit([]);
         return;
       }
@@ -162,26 +145,26 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
         ? Number(originalHeadersGet.call(headers, "content-length"))
         : 0;
       if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
-        counters.rejectedResponseCount += 1;
+        diagnostic.note("rejectedResponseCount");
         emit([]);
         return;
       }
       if (typeof originalResponseClone !== "function") {
-        counters.rejectedResponseCount += 1;
+        diagnostic.note("rejectedResponseCount");
         emit([]);
         return;
       }
       const clone = originalResponseClone.call(response);
       const text = await readBoundedResponseText(clone);
       if (text === null) {
-        counters.rejectedResponseCount += 1;
+        diagnostic.note("rejectedResponseCount");
         emit([]);
         return;
       }
       inspectPayload(JSON.parse(text));
     } catch {
       // Reading the clone must never affect the page's response.
-      counters.rejectedResponseCount += 1;
+      diagnostic.note("rejectedResponseCount");
       emit([]);
     }
   }
@@ -254,20 +237,20 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
               return;
             }
             if (responseType !== "" && responseType !== "text") {
-              counters.rejectedResponseCount += 1;
+              diagnostic.note("rejectedResponseCount");
               emit([]);
               return;
             }
             const text = xhr.responseText;
             if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBodyBytes) {
-              counters.rejectedResponseCount += 1;
+              diagnostic.note("rejectedResponseCount");
               emit([]);
               return;
             }
             inspectPayload(JSON.parse(text));
           } catch {
             // XHR access can throw for invalid states or unusual response types.
-            counters.rejectedResponseCount += 1;
+            diagnostic.note("rejectedResponseCount");
             emit([]);
           }
         }, { once: true });
@@ -332,6 +315,17 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
     const queue = [{ value: tweet, depth: 0 }];
     const seen = new Set();
     const media = [];
+    // A matching poster alone does not establish ownership of a video found
+    // in a quoted or recommended object deeper in the response.
+    const ownedMedia = new Set();
+    for (const owner of [tweet, dataProperty(tweet, "legacy")]) {
+      for (const key of ["extended_entities", "entities"]) {
+        const values = dataProperty(dataProperty(owner, key), "media");
+        if (Array.isArray(values)) {
+          for (const value of values.slice(0, maxProperties)) ownedMedia.add(value);
+        }
+      }
+    }
     let visited = 0;
     while (queue.length > 0 && visited < 1_000 && media.length < MAX_MEDIA_PER_CANDIDATE) {
       const current = queue.shift();
@@ -342,7 +336,7 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
       const nestedTweetId = explicitTweetId(value);
       if (current.depth > 0 && nestedTweetId && nestedTweetId !== tweetId) continue;
       if (looksLikeMediaEntity(value)) {
-        const item = mediaFromEntity(value);
+        const item = mediaFromEntity(value, ownedMedia.has(value));
         if (item) media.push(item);
       }
       if (current.depth >= 8) continue;
@@ -374,36 +368,80 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
     return Object.freeze({ url, ...(key ? { key } : {}) });
   }
 
-  function mediaFromEntity(entity) {
+  function mediaFromEntity(entity, owned) {
     const posterUrl = safeXMediaURL(
       dataProperty(entity, "media_url_https") ?? dataProperty(entity, "media_url") ?? dataProperty(entity, "url"),
     );
     const originalInfo = dataProperty(entity, "original_info");
     const width = positiveInteger(dataProperty(originalInfo, "width") ?? dataProperty(entity, "width"));
     const height = positiveInteger(dataProperty(originalInfo, "height") ?? dataProperty(entity, "height"));
+    if (!posterUrl?.startsWith("https://pbs.twimg.com/")) return null;
     let playbackUrl = null;
+    let hlsMaster = null;
     let bestBitrate = -1;
     const videoInfo = dataProperty(entity, "video_info");
     const variants = dataProperty(videoInfo, "variants");
     for (const variant of Array.isArray(variants) ? variants.slice(0, 32) : []) {
-      const contentType = dataProperty(variant, "content_type");
+      const rawType = dataProperty(variant, "content_type");
+      const contentType = typeof rawType === "string" ? rawType.toLowerCase() : "";
       const candidate = safeXMediaURL(dataProperty(variant, "url"));
-      const bitrate = positiveInteger(dataProperty(variant, "bitrate"));
-      if (contentType === "video/mp4" && candidate?.startsWith("https://video.twimg.com/") && bitrate >= bestBitrate) {
-        playbackUrl = candidate;
-        bestBitrate = bitrate;
+      if (contentType === "video/mp4" && /^https:\/\/video\.twimg\.com\/[^?#]+\.mp4(?:\?|$)/i.test(candidate ?? "")) {
+        const bitrate = positiveInteger(dataProperty(variant, "bitrate"));
+        if (bitrate >= bestBitrate) {
+          playbackUrl = candidate;
+          bestBitrate = bitrate;
+        }
+      } else if (owned && !hlsMaster &&
+          (contentType === "application/x-mpegurl" || contentType === "application/vnd.apple.mpegurl")) {
+        hlsMaster = ownedHlsMasterUrl(posterUrl, candidate);
       }
     }
+    playbackUrl ??= hlsMaster;
     const kind = playbackUrl ? "video" : "image";
-    if (!posterUrl?.startsWith("https://pbs.twimg.com/")) return null;
     return Object.freeze({
       kind,
       url: posterUrl,
-      posterUrl: kind === "video" ? posterUrl : posterUrl,
+      posterUrl,
       playbackUrl,
       width,
       height,
       provenance: "x_response_graphql",
+    });
+  }
+
+  // Both inputs have passed safeXMediaURL. The isolated receiver also checks
+  // the returned master with the shared capture policy before caching it.
+  function ownedHlsMasterUrl(poster, playback) {
+    if (!playback || poster.length > 2048 || playback.length > 2048) return null;
+    const posterURL = new URL(poster);
+    const playlist = new URL(playback);
+    if (posterURL.origin !== "https://pbs.twimg.com" || playlist.origin !== "https://video.twimg.com" ||
+        [posterURL, playlist].some(url => /%2f|%5c/i.test(url.pathname))) return null;
+    const owner = /^\/(amplify_video|ext_tw_video|tweet_video)_thumb\/(\d{1,30})\//.exec(posterURL.pathname);
+    const master = /^\/(amplify_video|ext_tw_video|tweet_video)\/(\d{1,30})\/(?:pu\/)?pl\/[\w.-]+\.m3u8$/.exec(playlist.pathname);
+    return owner && master && owner[1] === master[1] && owner[2] === master[2] ? playlist.href : null;
+  }
+
+  function createResponseDiagnostics() {
+    const counters = {
+      graphqlResponseCount: 0, filteredOperationCount: 0, unsuccessfulResponseCount: 0,
+      observedResponseCount: 0, parsedResponseCount: 0, rejectedResponseCount: 0,
+    };
+    return Object.freeze({
+      note(key) {
+        counters[key] = Math.min(100_000, counters[key] + 1);
+      },
+      snapshot({ fetchHookActive, xhrHookActive, candidates, traversal, maxTraversalNodes }) {
+        return Object.freeze({
+          observerReady: true, fetchHookActive, xhrHookActive, ...counters,
+          candidateCount: candidates.length,
+          mediaCount: candidates.reduce((sum, candidate) => sum + candidate.media.length, 0),
+          avatarCount: candidates.filter(candidate => candidate.avatarUrl).length,
+          traversedNodeCount: Number.isFinite(traversal.traversedNodeCount)
+            ? Math.min(maxTraversalNodes, Math.max(0, Math.trunc(traversal.traversedNodeCount))) : 0,
+          bounded: traversal.bounded === true,
+        });
+      },
     });
   }
 
@@ -493,18 +531,18 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
   function observeGraphQLResponse(url, status) {
     const path = graphqlPath(url);
     if (!path) return false;
-    counters.graphqlResponseCount += 1;
+    diagnostic.note("graphqlResponseCount");
     if (!/\/(?:HomeTimeline|HomeLatestTimeline|TweetDetail)$/.test(path)) {
-      counters.filteredOperationCount += 1;
+      diagnostic.note("filteredOperationCount");
       emit([]);
       return false;
     }
     if (!successfulStatus(status)) {
-      counters.unsuccessfulResponseCount += 1;
+      diagnostic.note("unsuccessfulResponseCount");
       emit([]);
       return false;
     }
-    counters.observedResponseCount += 1;
+    diagnostic.note("observedResponseCount");
     return true;
   }
 

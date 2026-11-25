@@ -133,7 +133,7 @@
     for (const structuredValue of structured) {
       const match = primary.find((primaryValue) => (
         unusedPrimary.has(primaryValue) && (
-          samePoster(primaryValue, structuredValue, source) ||
+          sameMediaAsset(primaryValue, structuredValue, source) ||
           source !== "x" && primaryValue.kind === "video" && structuredValue.kind === "video" &&
             primaryVideos.length === 1 && structuredVideos.length === 1
         )
@@ -364,10 +364,14 @@
     return /^[a-z0-9:_-]{1,160}$/i.test(text) ? text : null;
   }
 
-  function samePoster(left, right, source) {
-    const leftURL = left?.posterUrl || left?.url;
-    const rightURL = right?.posterUrl || right?.url;
-    return Boolean(leftURL && rightURL && assetIdentity(source, leftURL) === assetIdentity(source, rightURL));
+  function sameMediaAsset(left, right, source) {
+    const leftURL = left.posterUrl || left.url;
+    const rightURL = right.posterUrl || right.url;
+    if (leftURL && rightURL && assetIdentity(source, leftURL) === assetIdentity(source, rightURL)) return true;
+    // X can render a different thumbnail URL for the same video. The master
+    // must also belong to the rendered poster's asset before replacing it.
+    return source === "x" && left.kind === "video" && right.kind === "video" &&
+      Boolean(capturePolicy.xHlsMasterUrl(leftURL, right.playbackUrl));
   }
 
   function assetIdentity(source, value) {

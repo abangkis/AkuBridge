@@ -74,9 +74,12 @@
     let partial = primary;
     const guarded = typeof strategy.isComplete === "function";
     const complete = values => values.length > 0 && (strategy.isComplete?.(values, { contentKind, expectedKinds }) ?? true);
-    const cancelled = () => guarded && (signal?.aborted || Date.now() >= deadlineAtMs);
     const matchesOwner = strategy.createOwnerGuard?.(container, candidateId) ?? (() => true);
     const ownerValid = () => matchesOwner() && (!mediaEvidence || mediaEvidence.matchesOwner());
+    const cancellationReason = () => Date.now() >= deadlineAtMs
+      ? "deadline_exceeded" : guarded && signal?.aborted ? "acquisition_aborted" : "";
+    const ownerFailure = () => ownerValid() ? "" : "owner_unverified";
+    const guardFailure = () => guarded ? cancellationReason() || ownerFailure() : "";
     const finish = (media, audit) => {
       const preserved = guarded && !media.length ? partial : media;
       if (strategy.isComplete && !complete(preserved) && preserved.length) {
@@ -89,12 +92,14 @@
       candidateId: mediaEvidence?.candidateId ?? candidateId, excludeRoot, collectRootCandidates,
       uniqueElements, deadlineAtMs, signal,
     });
-    if (guarded && (cancelled() || !ownerValid())) return finish([], { ...base, outcome: "unavailable", trace: ["acquisition_cancelled"] });
+    let interruption = guardFailure();
+    if (interruption) return finish([], { ...base, outcome: "unavailable", trace: [interruption] });
     const structured = normalizeMedia(
       source,
       await structuredLookup() ?? [],
     );
-    if (guarded && (cancelled() || !ownerValid())) return finish([], { ...base, outcome: "unavailable", trace: ["acquisition_cancelled"] });
+    interruption = guardFailure();
+    if (interruption) return finish([], { ...base, outcome: "unavailable", trace: [interruption] });
     recordDiagnostics(candidateDiagnostics, "structured_state", structured);
     const processed = mediaPostProcessor.process(source, primary, structured);
     partial = processed.media;
@@ -129,7 +134,8 @@
 
     if (mediaEvidence && Date.now() < deadlineAtMs && (!guarded || ownerValid())) {
       const available = normalizeMedia(source, mediaEvidence.readAvailableCandidates());
-      if (guarded && !ownerValid()) return finish([], { ...base, outcome: "unavailable", trace: ["media_owner_changed"] });
+      interruption = guardFailure();
+      if (interruption) return finish([], { ...base, outcome: "unavailable", trace: [interruption] });
       recordDiagnostics(candidateDiagnostics, "alternate_dom_immediate", available);
       if (complete(available)) {
         return finish(available, {
@@ -171,11 +177,12 @@
     }
 
     const settle = clampInteger(settleMs ?? strategy?.settleMs, 100, 2_000, 700);
+    const retryInterruption = cancellationReason();
     if (
       !strategy ||
       typeof strategy.extractCandidates !== "function" ||
       attemptsAvailable < 1 ||
-      Date.now() >= deadlineAtMs ||
+      retryInterruption ||
       (mediaEvidence || guarded) && Date.now() + settle >= deadlineAtMs
     ) {
       return finish([], {
@@ -183,7 +190,7 @@
         outcome: "unavailable",
         ...foregroundRequirement(strategy, captureVisibilityMode),
         limitation: "Rendered media was detected but no bounded acquisition attempt was available.",
-        trace: ["primary_missing", "media_root_detected", "attempt_unavailable"],
+        trace: ["primary_missing", "media_root_detected", retryInterruption || "attempt_unavailable"],
       });
     }
 
@@ -193,19 +200,17 @@
     );
     let attempts = 0;
     const trace = ["primary_missing", "media_root_detected", "structured_state_empty"];
-    for (; attempts < maximumAttempts && Date.now() < deadlineAtMs && !cancelled(); attempts += 1) {
+    const recordInterruption = reason => {
+      if (!reason) return false;
+      attempts += 1;
+      trace.push(reason);
+      return true;
+    };
+    for (; attempts < maximumAttempts && !cancellationReason(); attempts += 1) {
       await delay(settle);
-      if (cancelled() || mediaEvidence && Date.now() >= deadlineAtMs) {
-        attempts += 1;
-        break;
-      }
-      if (!ownerValid()) {
-        attempts += 1;
-        trace.push("media_owner_changed");
-        break;
-      }
+      if (recordInterruption(((guarded || mediaEvidence) && cancellationReason()) || ownerFailure())) break;
       const hydrated = normalizeMedia(source, extractPrimary?.() ?? []);
-      if (guarded && !ownerValid()) { attempts += 1; break; }
+      if (recordInterruption(guardFailure())) break;
       recordDiagnostics(candidateDiagnostics, "primary_hydration", hydrated);
       if (complete(hydrated)) {
         return finish(hydrated, {
@@ -222,7 +227,7 @@
       trace.push("primary_hydration_empty");
       if (strategy.isComplete) {
         const retried = normalizeMedia(source, await structuredLookup() ?? []);
-        if (cancelled() || !ownerValid()) { attempts += 1; break; }
+        if (recordInterruption(guardFailure())) break;
         const enriched = mediaPostProcessor.process(source, partial, retried);
         partial = enriched.media;
         if (complete(partial)) return finish(partial, {
@@ -231,7 +236,7 @@
           trace: [...trace, "structured_enrichment_complete"],
         });
       }
-      if (guarded && !ownerValid()) { attempts += 1; break; }
+      if (recordInterruption(guardFailure())) break;
       const alternateCandidates = mediaEvidence
         ? observe({ source, container, candidateId, excludeRoot: adapter.findQuotedRoot?.(container) ?? null })
           .readAvailableCandidates()
@@ -241,7 +246,7 @@
           uniqueElements,
         });
       const alternate = normalizeMedia(source, alternateCandidates);
-      if (guarded && !ownerValid()) { attempts += 1; break; }
+      if (recordInterruption(guardFailure())) break;
       recordDiagnostics(candidateDiagnostics, "alternate_dom", alternate);
       if (complete(alternate)) {
         return finish(alternate, {
@@ -257,7 +262,8 @@
       if (!partial.length && alternate.length) partial = alternate;
       trace.push("alternate_dom_empty");
     }
-    if (Date.now() >= deadlineAtMs) trace.push("deadline_exhausted");
+    const cancellation = cancellationReason();
+    if (cancellation && !trace.includes(cancellation)) trace.push(cancellation);
     return finish([], {
       ...base,
       outcome: "unavailable",

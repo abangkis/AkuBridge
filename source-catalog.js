@@ -1,5 +1,5 @@
 import "./source-feed-routes.js";
-import { X_DOM_SHADOW_SCRIPTS, INSTAGRAM_DOM_SHADOW_SCRIPTS, LINKEDIN_DOM_SHADOW_SCRIPTS, DIAGNOSTIC_SCRIPTS, LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, ANCHOR_GEOMETRY_SCRIPT } from "./source-access-policy.js";
+import { X_DOM_SHADOW_SCRIPTS, INSTAGRAM_DOM_SHADOW_SCRIPTS, LINKEDIN_DOM_SHADOW_SCRIPTS, DIAGNOSTIC_SCRIPTS, X_REPLY_DIAGNOSTIC_SCRIPT, LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, ANCHOR_GEOMETRY_SCRIPT } from "./source-access-policy.js";
 
 const { routes: feedRoutes } = globalThis.AkuSourceFeedRoutes;
 const SOURCE_DEFINITIONS = Object.freeze([
@@ -8,7 +8,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     displayName: "X",
     adapterVersion: "x-dom-v25",
     adapterScript: "adapters/x-adapter.js",
-    supportScripts: Object.freeze(["x-media-evidence-runtime.js", ...X_DOM_SHADOW_SCRIPTS]),
+    supportScripts: Object.freeze([X_REPLY_DIAGNOSTIC_SCRIPT, "x-media-evidence-runtime.js", ...X_DOM_SHADOW_SCRIPTS]),
     ...feedRoutes.x,
     matchPatterns: Object.freeze(["https://x.com/*"]),
     nativePostPath: /\/status\//,

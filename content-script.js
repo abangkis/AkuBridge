@@ -15,6 +15,7 @@
   const mediaAcquisitionEngine = globalThis.AkuMediaAcquisitionEngine;
   const mediaPostProcessor = globalThis.AkuMediaPostProcessor;
   let captureProgress;
+  const xReplyDOM = new WeakMap();
   const activeProgress = new Map();
   try { captureProgress = newCaptureProgress(); } catch { /* Diagnostics are optional. */ }
   if (!capturePolicy) throw new Error("AkuBridge bounded-capture policy was not loaded.");
@@ -502,18 +503,28 @@
       );
     }
 
-    if (source === "x" && typeof structuredMediaRuntime?.lookupReplyTo === "function") {
+    const xReplyDiagnostics = source === "x" ? globalThis.AkuXReplyDiagnostics : null;
+    const replyReport = xReplyDiagnostics?.createReport();
+    if (source === "x" && (replyReport || typeof structuredMediaRuntime?.lookupReplyTo === "function")) {
       const parents = new Map();
-      for (const { blocks } of snapshots) {
-        for (const [id, index] of capturePrimitives.xReplySnapshotOwners(blocks)) {
+      for (const { index: snapshotIndex, blocks } of snapshots) {
+        for (const [id, blockIndex] of capturePrimitives.xReplySnapshotOwners(blocks)) {
           if (!parents.has(id)) {
-            try { parents.set(id, structuredMediaRuntime.lookupReplyTo(`x:status:${id}`)); }
+            try {
+              parents.set(id, xReplyDiagnostics?.lookup(structuredMediaRuntime, `x:status:${id}`)
+                ?? { parentId: structuredMediaRuntime.lookupReplyTo(`x:status:${id}`) });
+            }
             catch { parents.set(id, null); }
           }
-          blocks[index] = capturePrimitives.mergeXResponseReply(blocks[index], parents.get(id));
+          const entry = parents.get(id);
+          const block = blocks[blockIndex];
+          const merged = capturePrimitives.mergeXResponseReply(block, entry?.parentId);
+          blocks[blockIndex] = merged;
+          replyReport?.record({ snapshotIndex, id, dom: xReplyDOM.get(block), lookupStatus: entry?.status, post: merged });
         }
       }
     }
+    const xReplyReport = replyReport?.snapshot();
 
     const candidateCount = uniqueCandidates.size;
     const observedBlockCount = snapshots.reduce((sum, snapshot) => sum + snapshot.blocks.length, 0);
@@ -542,6 +553,7 @@
         observedBlockCount,
         browserAdapter: "aku-bridge",
         captureMethod: "native_dom",
+        ...(xReplyReport ? { xReplyDiagnostics: xReplyReport } : {}),
         ...(xRecaptureSelection ? { xRecaptureSelection } : {}),
         ...(["x", "instagram", "linkedin"].includes(source) && payload.sourceReadiness?.sharedDOMShadow
           ? { sharedDOMShadow: payload.sourceReadiness.sharedDOMShadow } : {}),
@@ -1385,18 +1397,20 @@
     }
     const contentRoot = findContentRoot(container, source);
     const media = findMedia(container, source, { excludeRoot: quotedRoot });
-    let directContext = [];
+    let directContext = [], replyDOM;
     try {
       const observed = adapter.extractDirectContext?.(container, {
         compactText, structuredText, normalizeHttpUrl, permalink, quotedPost,
+        ...(source === "x" ? { recordReplyDOM: value => { replyDOM = value; } } : {}),
       }) ?? [];
       if (!Array.isArray(observed)) throw new Error("Invalid direct context result");
       directContext = observed.slice(0, 8);
     } catch {
       // Context is optional evidence. Its failure must not discard the post.
       presentation.directContextStatus = "extraction_failed";
+      replyDOM ??= "error";
     }
-    return {
+    const block = {
       text,
       author: sourceAdapters.get(source).findAuthor(container, { compactText }),
       avatarUrl: findAvatar(container, source),
@@ -1425,6 +1439,8 @@
         .filter((link, index, all) => all.findIndex((candidate) => candidate.href === link.href) === index)
         .slice(0, 10),
     };
+    if (source === "x" && replyDOM) xReplyDOM.set(block, replyDOM);
+    return block;
   }
 
   function normalizeQuotedPost(value) {

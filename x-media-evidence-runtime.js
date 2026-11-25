@@ -202,27 +202,7 @@
     const lastPublished = new Map();
     let observer = null;
     let flushPending = false;
-    const responseEvidence = {
-      observerReady: false,
-      fetchHookActive: false,
-      xhrHookActive: false,
-      graphqlResponseCount: 0,
-      filteredOperationCount: 0,
-      unsuccessfulResponseCount: 0,
-      messagesReceived: 0,
-      messagesRejected: 0,
-      acceptedCandidateCount: 0,
-      acceptedAvatarCandidateCount: 0,
-      acceptedPersistentAvatarCount: 0,
-      observedResponseCount: 0,
-      parsedResponseCount: 0,
-      rejectedResponseCount: 0,
-      lastCandidateCount: 0,
-      lastMediaCount: 0,
-      lastAvatarCount: 0,
-      lastTraversedNodeCount: 0,
-      lastBounded: false,
-    };
+    const observerReport = globalThis.AkuXReplyDiagnostics?.createObserver();
 
     function start() {
       if (observer || !documentObject || typeof MutationObserverConstructor !== "function") {
@@ -295,11 +275,14 @@
       return cache.get(candidateIdFromContainer(container));
     }
 
-    function lookupReplyTo(candidateId) {
+    function lookupReplyTarget(candidateId) {
       const entry = replyTargets.get(normalizeCandidateId(candidateId));
-      if (!entry || entry.expiresAt < Date.now()) return null;
-      return entry.id;
+      if (!entry) return { status: "miss", parentId: null };
+      if (entry.expiresAt < Date.now()) return { status: "expired", parentId: null };
+      return { status: "hit", parentId: entry.id };
     }
+
+    const lookupReplyTo = candidateId => lookupReplyTarget(candidateId).parentId;
 
     function lookup(candidateId) {
       return cache.get(candidateId);
@@ -330,27 +313,16 @@
     }
 
     function ingestResponseEvidence(payload) {
-      responseEvidence.messagesReceived += 1;
       if (!validResponseEvidenceEnvelope(payload)) {
-        responseEvidence.messagesRejected += 1;
+        observerReport?.rejected();
         return 0;
       }
-      const diagnostics = payload.diagnostics ?? {};
-      for (const key of [...observerFlags, ...observerCounts]) {
-        if (Object.hasOwn(diagnostics, key)) responseEvidence[key] = diagnostics[key];
-      }
-      responseEvidence.observedResponseCount = diagnostics.observedResponseCount ?? 0;
-      responseEvidence.parsedResponseCount = diagnostics.parsedResponseCount ?? 0;
-      responseEvidence.rejectedResponseCount = diagnostics.rejectedResponseCount ?? 0;
-      responseEvidence.lastCandidateCount = diagnostics.candidateCount ?? 0;
-      responseEvidence.lastMediaCount = diagnostics.mediaCount ?? 0;
-      responseEvidence.lastAvatarCount = diagnostics.avatarCount ?? 0;
-      responseEvidence.lastTraversedNodeCount = diagnostics.traversedNodeCount ?? 0;
-      responseEvidence.lastBounded = diagnostics.bounded === true;
       const accepted = ingestCandidates(payload, "x_response_graphql");
       let acceptedAvatars = 0;
+      let acceptedReplies = 0;
       for (const candidate of payload.candidates) {
         if (candidate.replyToId) {
+          acceptedReplies++;
           replyTargets.delete(candidate.candidateId);
           replyTargets.set(candidate.candidateId, { id: candidate.replyToId, expiresAt: Date.now() + defaults.ttlMs });
           while (replyTargets.size > defaults.maxCandidates) replyTargets.delete(replyTargets.keys().next().value);
@@ -364,8 +336,7 @@
           );
         }
       }
-      responseEvidence.acceptedCandidateCount += accepted;
-      responseEvidence.acceptedAvatarCandidateCount += acceptedAvatars;
+      observerReport?.accepted(payload.diagnostics ?? {}, { media: accepted, avatars: acceptedAvatars, replies: acceptedReplies });
       return accepted;
     }
 
@@ -384,15 +355,8 @@
         if (!entry || typeof entry !== "object") continue;
         if (avatarCache.put(entry.key, entry.url)) accepted += 1;
       }
-      responseEvidence.acceptedPersistentAvatarCount += accepted;
+      observerReport?.persistentAvatars(accepted);
       return accepted;
-    }
-
-    function responseDiagnostics() {
-      return Object.freeze({
-        runtimeRevision: responseEvidenceRevision,
-        ...responseEvidence,
-      });
     }
 
     function storeEvidence(candidateId, values, provenance) {
@@ -425,6 +389,7 @@
       captureContainer,
       lookupContainer,
       lookupReplyTo,
+      lookupReplyTarget,
       lookup,
       lookupAvatarContainer,
       lookupAvatar,
@@ -432,7 +397,7 @@
       ingestPersistentAvatarEvidence,
       ingestStructured,
       ingestResponseEvidence,
-      responseDiagnostics,
+      responseDiagnostics: () => observerReport?.snapshot(responseEvidenceRevision) ?? null,
       diagnostics: cache.diagnostics,
       avatarDiagnostics: avatarCache.diagnostics,
     });
@@ -652,7 +617,10 @@
   function normalizeMedia(value, provenance, observedAtMs) {
     if (!value || typeof value !== "object") return null;
     const primary = safeXMediaUrl(value.posterUrl || value.url);
-    const playbackUrl = safeXMediaUrl(value.playbackUrl);
+    let playbackUrl = safeXMediaUrl(value.playbackUrl);
+    if (provenance === "x_response_graphql" && playbackUrl) {
+      playbackUrl = globalThis.AkuBoundedCapturePolicy?.xPlaybackUrl(primary, playbackUrl) ?? null;
+    }
     if (!primary && !playbackUrl) return null;
     const primaryUrl = primary ?? playbackUrl;
     const kind = value.kind === "video" || playbackUrl?.startsWith("https://video.twimg.com/")

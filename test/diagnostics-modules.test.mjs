@@ -5,6 +5,42 @@ import vm from "node:vm";
 import { registeredScriptsForSources, DIAGNOSTIC_SCRIPTS } from "../source-access-policy.js";
 import { sourceRuntimeScripts } from "../source-catalog.js";
 
+test("X reply diagnostic rows are bounded and snapshot copies cannot alter the recording", () => {
+  const realm = vm.createContext({});
+  for (const file of ["state-core.js", "recorder.js", "x-reply.js"]) {
+    vm.runInContext(readFileSync(new URL("../diagnostics/" + file, import.meta.url), "utf8"), realm);
+  }
+  const report = realm.AkuXReplyDiagnostics.createReport();
+  for (let index = 0; index < 65; index++) {
+    report.record({ snapshotIndex: 0, id: String(12345 + index), dom: "marker_only", lookupStatus: "miss", post: {
+      directContext: [{ kind: "replies_to", target: { kind: "post", id: "" }, observedText: "Private marker text" }],
+    } });
+  }
+  const snapshot = report.snapshot();
+  assert.equal(snapshot.complete, false);
+  assert.equal(snapshot.candidates.length, 64);
+  assert.equal(snapshot.candidates[0].dom, "marker_only");
+  assert.equal(snapshot.candidates[0].merge, "unresolved");
+  assert.equal(JSON.stringify(snapshot).includes("Private"), false);
+  snapshot.candidates.pop();
+  assert.equal(report.snapshot().candidates.length, 64);
+});
+
+test("optional X reply diagnostics yield to the Bridge request byte limit", () => {
+  const realm = vm.createContext({ TextEncoder });
+  vm.runInContext(readFileSync(new URL("../diagnostics/x-reply.js", import.meta.url), "utf8"), realm);
+  const { serializeBridgeRequest } = realm.AkuXReplyDiagnostics;
+  const payload = { runId: "fixture", observation: { text: "", coverage: { status: "partial" } } };
+  const overhead = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  payload.observation.text = "é".repeat(Math.floor((1_000_001 - overhead) / 2));
+  const expected = JSON.stringify(payload);
+  payload.observation.coverage.xReplyDiagnostics = { complete: true };
+  assert.equal(serializeBridgeRequest(payload), expected);
+  assert.equal(payload.observation.coverage.xReplyDiagnostics.complete, true);
+  payload.observation.text = "short text";
+  assert.equal(serializeBridgeRequest(payload), JSON.stringify(payload));
+});
+
 function runtime() {
   const realm = vm.createContext({});
   for (const file of DIAGNOSTIC_SCRIPTS) vm.runInContext(readFileSync(new URL("../" + file, import.meta.url), "utf8"), realm);

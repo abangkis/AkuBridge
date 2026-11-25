@@ -360,3 +360,34 @@ test("LinkedIn acquisition preserves cover without starting a wait beyond deadli
     assert.equal(r.requests.length, cancelled ? 0 : 1);
   }
 });
+
+test("LinkedIn media records ownership, deadline, and abort separately around structured lookup", async () => {
+  for (const stage of ["before", "after"]) {
+    for (const reason of ["owner_unverified", "deadline_exceeded", "acquisition_aborted"]) {
+      const post = reconstructedPost();
+      const abort = new AbortController();
+      let now = 1000;
+      const deadlineAtMs = now + 500;
+      function interrupt() {
+        if (reason === "owner_unverified") post.owner = null;
+        if (reason === "deadline_exceeded") now = deadlineAtMs;
+        if (reason === "acquisition_aborted") abort.abort();
+      }
+      const r = runtime(async () => {
+        interrupt();
+        return response(target);
+      });
+      r.context.Date = class extends Date { static now() { return now; } };
+      if (stage === "before") interrupt();
+      const result = await r.context.AkuMediaAcquisitionEngine.acquire({
+        source: "linkedin", container: post, candidateId: target, contentKind: "video",
+        initialMedia: clone(persisted.block.media), deadlineAtMs, signal: abort.signal,
+      });
+      assert.deepEqual([...result.audit.trace], [reason, "video_stream_not_resolved"]);
+      assert.equal(result.media[0].url, persisted.block.media[0].url);
+      assert.equal(result.media[0].playbackUrl ?? null, null);
+      assert.equal(r.requests.length, stage === "before" ? 0 : 1);
+      assert.equal(r.context.AkuMediaAcquisitionEngine.summarize([result.audit]).stageCounts[reason], 1);
+    }
+  }
+});

@@ -5,6 +5,7 @@ export const SOURCE_DISCLOSURE_VERSION = 1;
 export const DIAGNOSTIC_SCRIPTS = Object.freeze([
   "diagnostics/state-core.js", "diagnostics/recorder.js", "diagnostics/bridge-contract.js", "diagnostics/chrome-transport.js",
 ]);
+export const X_REPLY_DIAGNOSTIC_SCRIPT = "diagnostics/x-reply.js";
 export const LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT = "diagnostics/linkedin-recovery.js";
 export const ANCHOR_GEOMETRY_SCRIPT = "anchor-geometry.js";
 export const X_DOM_SHADOW_SCRIPTS = Object.freeze([
@@ -35,7 +36,7 @@ const SOURCE_ACCESS = Object.freeze({
       Object.freeze({
         id: "aku-source-x-media-isolated",
         matches: ["https://x.com/home*", "https://x.com/*/status/*"],
-        js: ["x-media-evidence-runtime.js"],
+        js: ["bounded-capture-policy.js", X_REPLY_DIAGNOSTIC_SCRIPT, "x-media-evidence-runtime.js"],
         runAt: "document_start",
         world: "ISOLATED",
       }),
@@ -53,6 +54,7 @@ const SOURCE_ACCESS = Object.freeze({
           "source-freshness-runtime.js",
           "media-acquisition-engine.js",
           ...DIAGNOSTIC_SCRIPTS,
+          X_REPLY_DIAGNOSTIC_SCRIPT,
           "content-script.js",
         ],
         runAt: "document_idle",

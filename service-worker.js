@@ -5,6 +5,7 @@ import "./diagnostics/state-core.js";
 import "./diagnostics/recorder.js";
 import "./diagnostics/bridge-contract.js";
 import "./diagnostics/chrome-transport.js";
+import "./diagnostics/x-reply.js";
 import { openSourceWindow } from "./source-window-runtime.js";
 import {
   chooseSourceTab,
@@ -1516,7 +1517,7 @@ async function postBridgeResult(endpoint, token, commandId, kind, payload) {
     {
       method: "POST",
       headers: { ...bridgeHeaders(token), "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload),
     },
   );
   if (!response.ok) throw new Error(await responseError(response, `Could not submit ${kind}`));
@@ -1528,7 +1529,7 @@ async function postMediaRecaptureResult(endpoint, token, id, kind, payload) {
     {
       method: "POST",
       headers: { ...bridgeHeaders(token), "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload),
     },
   );
   if (!response.ok) throw new Error(await responseError(response, `Could not submit media recapture ${kind}`));

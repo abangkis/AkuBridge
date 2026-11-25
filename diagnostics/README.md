@@ -18,7 +18,11 @@ controllers.
   `stage`, allowed detail fields and `updatedAt` response. Unknown is not zero.
 - `chrome-transport.js` owns best-effort sampling, bounded push delivery and a
   volatile receiver cache. It has no capture, retry, navigation or cleanup API.
-
+- `x-reply.js` owns X response-observer counters and the per-candidate reply
+  report. Bridge and Headless use the same report projection and shared
+  recorder. The observer envelope retains its existing fields. The Bridge
+  summary separately counts accepted reply candidates, including reply-only
+  candidates and repeat deliveries.
 - `linkedin-recovery.js` owns the bounded pre-recovery menu and dialog sample.
   It reports allowlisted component and action codes, trigger relations and
   target hit tests. The adapter retains every recovery decision and effect.
