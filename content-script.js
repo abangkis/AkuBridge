@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v131";
+  const runtimeRevision = "source-adapters-v138";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -505,7 +505,18 @@
 
     const xReplyDiagnostics = source === "x" ? globalThis.AkuXReplyDiagnostics : null;
     const replyReport = xReplyDiagnostics?.createReport();
-    if (source === "x" && (replyReport || typeof structuredMediaRuntime?.lookupReplyTo === "function")) {
+    let detailDiagnostics = null;
+    if (source === "x") {
+      const detailId = payload.mode === "capture_single_post" ? xRecaptureStatusID(payload.targetUrl) : null;
+      let detailReply = null;
+      if (detailId && xRecaptureStatusID(window.location.href) === detailId) {
+        const early = globalThis.AkuXDetailDocumentReply?.lookup(detailId);
+        const current = capturePrimitives.xDetailReplyTarget(document, detailId);
+        detailDiagnostics = { documentStart: globalThis.AkuXDetailDocumentReply?.diagnostics() ?? null,
+          remainingInlineMatch: Boolean(current) };
+        detailReply = early && current && early.parentId !== current.parentId
+          ? { ambiguous: true } : early ?? current;
+      }
       const parents = new Map();
       for (const { index: snapshotIndex, blocks } of snapshots) {
         for (const [id, blockIndex] of capturePrimitives.xReplySnapshotOwners(blocks)) {
@@ -518,7 +529,15 @@
           }
           const entry = parents.get(id);
           const block = blocks[blockIndex];
-          const merged = capturePrimitives.mergeXResponseReply(block, entry?.parentId);
+          let merged = capturePrimitives.mergeXResponseReply(block, entry?.parentId);
+          if (id === detailId && detailReply) {
+            if (detailReply.ambiguous || entry?.status === "ambiguous" ||
+                (entry?.parentId && entry.parentId !== detailReply.parentId)) {
+              merged = capturePrimitives.markXReplyContextAmbiguous(merged);
+            } else {
+              merged = capturePrimitives.mergeXResponseReply(merged, detailReply.parentId);
+            }
+          }
           blocks[blockIndex] = merged;
           replyReport?.record({ snapshotIndex, id, dom: xReplyDOM.get(block), lookupStatus: entry?.status, post: merged });
         }
@@ -554,6 +573,7 @@
         browserAdapter: "aku-bridge",
         captureMethod: "native_dom",
         ...(xReplyReport ? { xReplyDiagnostics: xReplyReport } : {}),
+        ...(detailDiagnostics ? { xDetailReply: detailDiagnostics } : {}),
         ...(xRecaptureSelection ? { xRecaptureSelection } : {}),
         ...(["x", "instagram", "linkedin"].includes(source) && payload.sourceReadiness?.sharedDOMShadow
           ? { sharedDOMShadow: payload.sourceReadiness.sharedDOMShadow } : {}),

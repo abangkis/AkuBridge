@@ -14,7 +14,7 @@ const surfacePolicy = await captureSurfacePolicyIdentity();
 const origin = "http://127.0.0.1:11122";
 const extensionOrigin = `chrome-extension://${"a".repeat(32)}`;
 const observedAt = "2026-11-04T00:00:00.000Z";
-const readiness = { x: { permissionGranted: true, readinessState: "readable" } };
+const readiness = [{ source: "x", permissionGranted: true, scriptRegistered: true, ready: true, reason: "ready" }];
 const wire = (value) => JSON.parse(JSON.stringify(value));
 const baseCapabilities = () => ({ ...createBridgeCapabilities(manifest), futureReadOnlyField: { retained: true } });
 const completeCapabilities = () => ({
@@ -58,7 +58,7 @@ function loopback(capabilities, pageOrigin = origin, failure) {
   };
 }
 
-function background(protocolMajor, response = { ok: true, status: 202 }) {
+function background(protocolMajor, response = { ok: true, status: 202 }, initialSources = readiness) {
   const requests = [], effects = [];
   const owner = "1".repeat(64), token = "synthetic-bridge-token-".repeat(3);
   const context = {
@@ -68,7 +68,11 @@ function background(protocolMajor, response = { ok: true, status: 202 }) {
     splitCaptureClient: { headers: () => ({ "X-Aku-Capture-Instance": owner }) },
     createBridgeCapabilities: baseCapabilities,
     captureSurfacePolicyIdentity: async () => wire(surfacePolicy),
-    sourceAccessReadiness: async () => wire(readiness),
+    sourceAccessReadiness: async () => wire(initialSources),
+    scheduleSourceAccessReconciliation: async () => {
+      effects.push(["reconcile"]);
+      return { sources: wire(readiness) };
+    },
     sourcesForGrantedOrigins: (origins) => { assert.deepEqual(wire(origins), ["https://x.com/*"]); return ["x"]; },
     Date: class extends Date { constructor() { super(observedAt); } },
     chrome: {
@@ -90,6 +94,13 @@ function background(protocolMajor, response = { ok: true, status: 202 }) {
     refresh: () => context.refreshBackgroundHeartbeat({ endpoint: origin, token, sidecarProtocolMajor: protocolMajor }),
   };
 }
+
+test("heartbeat repairs missing registered X scripts before advertising readiness", async () => {
+  const heartbeat = background(2, undefined, [{ ...readiness[0], scriptRegistered: false, ready: false }]);
+  assert.equal(await heartbeat.refresh(), true);
+  assert.deepEqual(heartbeat.effects, [["reconcile"]]);
+  assert.deepEqual(JSON.parse(heartbeat.requests[0].options.body).capabilities.sourceAccess.sources, readiness);
+});
 
 test("background heartbeat binds the shared ESM projector without replacing the classic relay", () => {
   assert.match(worker, /import\s*\{[^}]*\bbridgeCapabilitiesForProtocol\b[^}]*\}\s*from "\.\/bridge-capabilities\.js"/);

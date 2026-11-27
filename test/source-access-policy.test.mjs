@@ -61,6 +61,7 @@ test("registered scripts contain packaged logic only for approved sources", () =
   assert.deepEqual(scripts.map((script) => script.id), [
     "aku-source-x-response-main",
     "aku-source-x-media-isolated",
+    "aku-source-x-detail-reply",
     "aku-source-x-feed",
   ]);
   assert.equal(scripts.every((script) => script.persistAcrossSessions === true), true);

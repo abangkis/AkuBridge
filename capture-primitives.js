@@ -250,6 +250,49 @@
     return markReplyContextAmbiguous(post, directContext.filter(relation => relation?.kind !== 'replies_to'));
   }
 
+  // X embeds detail responses as JSON strings in the hydration stream.
+  // Read only the focal result and top-level thread entries, never a quoted tweet.
+  function xDetailReplyTarget(doc, targetId) {
+    if (typeof targetId !== 'string' || !/^\d{5,30}$/.test(targetId)) return null;
+    const parents = new Set();
+    function consider(result) {
+      const tweet = result?.__typename === 'TweetWithVisibilityResults' ? result.tweet : result;
+      if (tweet?.__typename !== 'Tweet' || tweet.rest_id !== targetId) return;
+      const parent = tweet.reply_to_results?.rest_id;
+      if (typeof parent === 'string' && /^\d{5,30}$/.test(parent) && parent !== targetId) parents.add(parent);
+    }
+    const scripts = doc?.scripts;
+    let remaining = 2 * 1024 * 1024;
+    for (let i = 0; i < Math.min(scripts?.length ?? 0, 160); i++) {
+      const script = scripts[i];
+      if (script.src) continue;
+      const source = script.textContent ?? '';
+      if (!(source.startsWith('(self.$R=self.$R||{})["tsr"]') || source.startsWith('($R=>$R['))) continue;
+      remaining -= source.length;
+      if (remaining < 0) return null;
+      if (!source.includes(targetId) || !source.includes('reply_to_results')) continue;
+      // Consume entire string tokens so text inside one cannot masquerade as a value field.
+      for (const match of source.matchAll(/([,{]\s*value\s*:\s*)?"(?:[^"\\]|\\.)*"/g)) {
+        if (!match[1]) continue;
+        let data;
+        try {
+          const value = JSON.parse(match[0].slice(match[1].length));
+          if (!value.startsWith('{')) continue;
+          data = JSON.parse(value)?.data;
+        } catch { continue; }
+        consider(data?.tweet_result_by_rest_id?.result);
+        const instructions = data?.threaded_conversation_with_injections_v2?.instructions;
+        if (!Array.isArray(instructions)) continue;
+        for (const instruction of instructions) {
+          if (!Array.isArray(instruction?.entries)) continue;
+          for (const entry of instruction.entries) consider(entry?.content?.content?.tweet_results?.result);
+        }
+      }
+    }
+    if (parents.size === 0) return null;
+    return parents.size === 1 ? { parentId: [...parents][0] } : { ambiguous: true };
+  }
+
   function mergeXResponseReply(post, replyToId) {
     const ownerId = xReplyOwnerId(post);
     if (!ownerId || typeof replyToId !== 'string' || !/^\d{5,30}$/.test(replyToId) || replyToId === ownerId) return post;
@@ -699,6 +742,7 @@
     xPostIdentityClaims,
     xReplyOwnerId,
     xReplySnapshotOwners,
+    xDetailReplyTarget,
     mergeXReplyDirectContext,
     markXReplyContextAmbiguous,
     mergeXResponseReply,

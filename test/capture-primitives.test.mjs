@@ -15,6 +15,49 @@ function primitives() {
   return context.AkuCapturePrimitives;
 }
 
+test("detail hydration resolves only the target tweet's own reply and rejects conflicting parents", () => {
+  const api = primitives();
+  const target = "2126070293995340203";
+  const parent = "2125974501984985491";
+  const tweet = (id, to) => ({ __typename: "Tweet", rest_id: id, reply_to_results: { rest_id: to } });
+  const focal = result => ({ tweet_result_by_rest_id: { result } });
+  const thread = result => ({ threaded_conversation_with_injections_v2: {
+    instructions: [{ entries: [{ content: { content: { tweet_results: { result } } } }] }],
+  } });
+  const script = data => ({ textContent: '($R=>$R[48].next({kind:1,value:' + JSON.stringify(JSON.stringify({ data })) + '}))($R)' });
+  const lookup = (...scripts) => api.xDetailReplyTarget({ scripts }, target);
+  const brian = tweet(target, parent);
+  assert.equal(lookup(script(focal(brian)), script(thread(brian))).parentId, parent);
+  assert.equal(lookup(script(thread(brian))).parentId, parent);
+  assert.equal(lookup(script(focal(brian)), script(thread(tweet(target, "123456")))).ambiguous, true);
+  assert.equal(lookup(script(focal({ ...tweet(parent, "123456"), quoted_status_result: { result: brian } }))), null);
+  assert.equal(lookup(script(focal(tweet(target, target))), script(thread(tweet(target, 123456)))), null);
+  assert.equal(lookup({ ...script(focal(brian)), src: "external.js" }), null);
+});
+
+test("document-start capture retains a self-removed script only for its original detail ID", () => {
+  const window = { addEventListener(_, finish) { this.finish = finish; } };
+  window.top = window;
+  const records = [];
+  let disconnected = false;
+  class MutationObserver {
+    observe() {}
+    takeRecords() { return records.splice(0); }
+    disconnect() { disconnected = true; }
+  }
+  const context = vm.createContext({ window, document: { readyState: "loading" }, MutationObserver,
+    location: new URL("https://x.com/owner/status/12345"), AkuCapturePrimitives: primitives() });
+  vm.runInContext(fs.readFileSync(path.join(projectRoot, "x-detail-reply-document.js"), "utf8"), context);
+  const data = { tweet_result_by_rest_id: { result: { __typename: "Tweet", rest_id: "12345", reply_to_results: { rest_id: "67890" } } } };
+  const script = { nodeName: "SCRIPT", textContent: '($R=>$R[48].next({value:' +
+    JSON.stringify(JSON.stringify({ data })) + '}))($R);document.currentScript.remove()' };
+  records.push({ target: {}, addedNodes: [script] }, { target: {}, addedNodes: [] });
+  window.finish();
+  assert.equal(disconnected, true);
+  assert.equal(context.AkuXDetailDocumentReply.lookup("12345").parentId, "67890");
+  assert.equal(context.AkuXDetailDocumentReply.lookup("67890"), null);
+});
+
 test("source readiness preserves login blocking and availability precedence", () => {
   const api = primitives();
   assert.equal(api.sourceReadinessState({ loginRequired: true }), "login_required");

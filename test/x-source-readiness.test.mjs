@@ -566,7 +566,7 @@ async function captureXRecaptureFixture(candidates, options = {}) {
   const context = vm.createContext({
     URL, performance,
     window: { location: new URL(options.pageURL ?? targetURL) },
-    document: { querySelectorAll: selector => (delays.length && options.afterDelay || candidates)
+    document: { scripts: options.scripts ?? [], querySelectorAll: selector => (delays.length && options.afterDelay || candidates)
       .filter(article => selector !== 'article[data-testid="tweet"]' || article.primary) },
     isVisibleInViewport: article => article.visible,
     assertNoXAccessChallenge: () => {}, updateCaptureProgress: () => {},
@@ -606,6 +606,7 @@ async function captureXRecaptureFixture(candidates, options = {}) {
   }
   context.sourceAdapters = context.AkuSourceAdapters;
   context.capturePolicy = context.AkuBoundedCapturePolicy;
+  context.capturePrimitives = context.AkuCapturePrimitives;
   const source = fs.readFileSync(new URL("../content-script.js", import.meta.url), "utf8");
   for (const [start, end] of [
     ["  async function collectBoundedObservation(", "  async function captureVisibleSnapshot("],
@@ -621,3 +622,16 @@ async function captureXRecaptureFixture(candidates, options = {}) {
   });
   return { observation, extracted, delays };
 }
+
+test("single-post capture attaches the exact parent from the detail document without a network lookup", async () => {
+  const data = { tweet_result_by_rest_id: { result: {
+    __typename: "Tweet", rest_id: "12345", reply_to_results: { rest_id: "67890" },
+  } } };
+  const textContent = '($R=>$R[48].next({value:' + JSON.stringify(JSON.stringify({ data })) + '}))($R)';
+  const { observation } = await captureXRecaptureFixture([new DetailArticle()], {
+    mode: "capture_single_post", scripts: [{ textContent }],
+  });
+  const reply = observation.snapshots[0].blocks[0].directContext[0];
+  assert.equal(reply.target.id, "67890");
+  assert.equal(reply.provenance, "observed_response");
+});

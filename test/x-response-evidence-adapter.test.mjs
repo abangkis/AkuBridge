@@ -10,6 +10,7 @@ const installXResponseEvidenceAdapterInMainWorld =
   globalThis.__akuInstallXResponseEvidenceAdapterInMainWorld;
 
 const HOME_URL = "https://x.com/i/api/graphql/query/HomeTimeline";
+const API_HOME_URL = "https://api.x.com/graphql/abc-123_X/HomeTimeline?variables=%7B%7D";
 
 test("fetch observation emits only sanitized owning and quoted Tweet evidence without consuming the native response", async () => {
   const payload = timelinePayload({
@@ -245,6 +246,12 @@ test("only exact X GraphQL timeline operations are observed", async () => {
     "https://x.com.evil.example/i/api/graphql/query/HomeTimeline",
     "https://x.com@evil.example/i/api/graphql/query/HomeTimeline",
     "https://api.x.com/i/api/graphql/query/HomeTimeline",
+    "https://api.x.com/graphql/query/TweetDetail",
+    "https://api.x.com/graphql/query/HomeLatestTimeline",
+    "https://api.x.com/graphql/query/HomeTimeline/extra",
+    "https://api.x.com.evil.example/graphql/query/HomeTimeline",
+    "https://name@api.x.com/graphql/query/HomeTimeline",
+    "http://api.x.com/graphql/query/HomeTimeline",
     "http://x.com/i/api/graphql/query/HomeTimeline",
     "https://x.com/i/api/graphql/query/SearchTimeline",
     "https://x.com/i/api/1.1/statuses/home_timeline.json",
@@ -266,6 +273,26 @@ test("only exact X GraphQL timeline operations are observed", async () => {
     await settle();
     assert.equal(harness.messages.length, 4);
     assert.equal(harness.messages.at(-1).diagnostics.graphqlResponseCount, 4);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("API HomeTimeline forwards the exact reply parent through the response bridge", async () => {
+  const payload = timelinePayload({ outerId: "12345", outerMedia: [] });
+  payload.data.home.instructions[0].entries[0].content.itemContent.tweet_results.result
+    .legacy.in_reply_to_status_id_str = "67890";
+  const harness = installHarness(() => Promise.resolve(jsonResponse(payload, API_HOME_URL)));
+  try {
+    await globalThis.fetch(API_HOME_URL);
+    await settle();
+    assert.equal(harness.messages.length, 1);
+    const [message] = harness.messages;
+    assert.equal(message.diagnostics.parsedResponseCount, 1);
+    assert.deepEqual(message.candidates, [{ candidateId: "x:status:12345", media: [], replyToId: "67890" }]);
+    const runtime = globalThis.AkuXMediaEvidence.createRuntime();
+    runtime.ingestResponseEvidence(message);
+    assert.equal(runtime.lookupReplyTo("x:status:12345"), "67890");
   } finally {
     harness.restore();
   }
@@ -650,4 +677,29 @@ test("passive reply evidence forwards only exact bounded parent identity, includ
     harness.ready();
     assert.equal(harness.messages.at(-1).candidates[0].replyToId, "67890");
   } finally { harness.restore(); }
+});
+
+test("HomeTimeline conversation items link each reply to its immediate parent", async () => {
+  const root = tweet("12345", []);
+  const reply = tweet("23456", []);
+  const followup = tweet("34567", []);
+  root.reply_to_results = { rest_id: root.rest_id };
+  reply.reply_to_results = { rest_id: root.rest_id };
+  followup.reply_to_results = { rest_id: reply.rest_id };
+  followup.legacy.conversation_id_str = root.rest_id;
+  const results = [root, reply, { __typename: "TweetWithVisibilityResults", tweet: followup }];
+  const items = results.map(result => ({ item: { content: { tweet_results: { result } } } }));
+  const instructions = [{ entries: [{ content: { items } }] }];
+  const payload = { data: { home_timeline: { home_timeline_urt: { instructions } } } };
+  const harness = installHarness(() => Promise.resolve(jsonResponse(payload, API_HOME_URL)));
+  try {
+    await globalThis.fetch(API_HOME_URL);
+    await settle();
+    const pairs = harness.messages.flatMap(message => message.candidates)
+      .filter(candidate => candidate.replyToId)
+      .map(candidate => [candidate.candidateId, candidate.replyToId]);
+    assert.deepEqual(pairs, [["x:status:23456", "12345"], ["x:status:34567", "23456"]]);
+  } finally {
+    harness.restore();
+  }
 });

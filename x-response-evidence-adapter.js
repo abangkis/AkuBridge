@@ -9,7 +9,9 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
   const MAX_MEDIA_PER_CANDIDATE = 4;
   const maxBodyBytes = clamp(configuration.maxBodyBytes, 16_384, 4_194_304, 2_097_152);
   const maxTraversalNodes = clamp(configuration.maxTraversalNodes, 100, 20_000, 5_000);
-  const maxDepth = clamp(configuration.maxDepth, 3, 20, 12);
+  // A HomeTimeline module's item.content.tweet_results.result is at depth 14.
+  // TweetWithVisibilityResults adds one more level before the owning Tweet.
+  const maxDepth = clamp(configuration.maxDepth, 3, 20, 15);
   const maxProperties = clamp(configuration.maxProperties, 8, 200, 100);
   const maxCandidatesPerResponse = clamp(configuration.maxCandidatesPerResponse, 1, 24, 24);
   const maxCandidatesPerPayload = Math.max(
@@ -283,8 +285,10 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
         const media = mediaForTweet(value, tweetId);
         const avatar = avatarForTweet(value);
         const avatarUrl = avatar?.url ?? null;
-        const rawReply = dataProperty(dataProperty(value, "legacy"), "in_reply_to_status_id_str");
-        const replyToId = typeof rawReply === "string" && /^\d{5,30}$/.test(rawReply) && rawReply !== tweetId ? rawReply : null;
+        const replyToId = [
+          dataProperty(dataProperty(value, "reply_to_results"), "rest_id"),
+          dataProperty(dataProperty(value, "legacy"), "in_reply_to_status_id_str"),
+        ].find(id => typeof id === "string" && /^\d{5,30}$/.test(id) && id !== tweetId);
         if (media.length > 0 || avatarUrl || replyToId) {
           candidateIds.add(tweetId);
           candidates.push(Object.freeze({
@@ -521,7 +525,11 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
     if (typeof value !== "string" && !(value instanceof URL)) return null;
     try {
       const url = new URL(value, pageHref);
-      if (url.origin !== "https://x.com" || url.username || url.password) return null;
+      if (url.username || url.password) return null;
+      if (url.origin === "https://api.x.com" && /^\/graphql\/[A-Za-z0-9_-]+\/HomeTimeline$/.test(url.pathname)) {
+        return url.pathname;
+      }
+      if (url.origin !== "https://x.com") return null;
       return /^\/(?:i\/)?api\/graphql\/[^/]+\/[^/]+$/.test(url.pathname) ? url.pathname : null;
     } catch {
       return null;

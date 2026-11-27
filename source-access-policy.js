@@ -41,6 +41,13 @@ const SOURCE_ACCESS = Object.freeze({
         world: "ISOLATED",
       }),
       Object.freeze({
+        id: "aku-source-x-detail-reply",
+        matches: ["https://x.com/*/status/*"],
+        js: ["capture-primitives.js", "x-detail-reply-document.js"],
+        runAt: "document_start",
+        world: "ISOLATED",
+      }),
+      Object.freeze({
         id: "aku-source-x-feed",
         matches: ["https://x.com/home*", "https://x.com/*/status/*"],
         js: [
