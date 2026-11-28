@@ -7,6 +7,21 @@ const endpoint = "http://127.0.0.1:11122";
 const sender = { url: `${endpoint}/split-capture-host#${key}`, tab: { id: 42 } };
 const response = (status, value = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => value });
 
+test("development CONNECT receipt is scoped to a validated document before bootstrap succeeds", async () => {
+  const chrome = chromeFixture();
+  const receipts = [];
+  chrome.tabs.sendMessage = async (...args) => { receipts.push(args); throw Error("document gone"); };
+  const client = createSplitCaptureClient({ chrome, startupReceipts: true, diagnostic() {}, fetch: async () => response(403) });
+  const doc = { ...sender, documentId: "original" };
+  await assert.rejects(client.connect({ key: "invalid" }, doc), /Invalid capture host/);
+  assert.equal(receipts.length, 0);
+  for (const source of [doc, doc, sender, { ...doc, documentId: "reloaded" }]) {
+    await assert.rejects(client.connect({ key }, source), /bootstrap rejected/);
+  }
+  assert.deepEqual(receipts, ["original", "reloaded"].map(documentId =>
+    [42, { type: "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT" }, { documentId }]));
+});
+
 for (const [factory, bootstrap, envelope] of [[true, true, true], [false, true, true], [true, false, true], [true, true, false]]) {
   test(`host-only retirement preserves every ordinary target with negotiation ${factory}/${bootstrap}/${envelope}`, async () => {
     const chrome = chromeFixture();

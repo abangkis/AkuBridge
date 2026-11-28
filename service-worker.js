@@ -204,6 +204,7 @@ const SOURCE_SCRIPT_FILES = [
 const NATIVE_RUNTIME_DISTRIBUTION = nativeRuntimeDistribution(BRIDGE_DEPLOYMENT);
 
 const splitCaptureClient = createSplitCaptureClient({ chrome, captureHostOnlyRetirement: true,
+  startupReceipts: BRIDGE_DEPLOYMENT.mode === "development",
   run: operation => reloadCoordinator.run(operation),
   reload: { complete: id => reloadCoordinator.complete(id), cancel: id => reloadCoordinator.cancel(id) },
   handlers: {

@@ -13,6 +13,21 @@
   // bootstraps only this process; source content pages cannot invoke it.
   if (window.location.pathname === "/split-capture-host") {
     const key = window.location.hash.slice(1);
+    // Document-scoped receipts survive a worker failure and disappear on navigation.
+    const mark = (name) => {
+      const write = () => {
+        const status = document.getElementById("split-capture-status");
+        if (status) status.dataset[name] = "1";
+      };
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", write, { once: true });
+      else write();
+    };
+    mark("akuScriptStarted");
+    chrome.runtime.onMessage.addListener((message, sender) => {
+      if (sender.id === chrome.runtime.id && message?.type === "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT") {
+        mark("akuWorkerReceived");
+      }
+    });
     let failures = 0;
     let inFlight = false;
     let wakeStream = null;

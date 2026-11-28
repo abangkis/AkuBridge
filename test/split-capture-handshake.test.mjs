@@ -5,19 +5,30 @@ import vm from "node:vm";
 
 const script = fs.readFileSync(new URL("../aku-browser-tab-bridge.js", import.meta.url), "utf8");
 function hostFixture(send, request = () => new Promise(() => {})) {
-  let tick, stopped = false;
+  let tick, onMessage, stopped = false;
   const status = { dataset: {}, textContent: "" };
   vm.runInNewContext(script, {
     window: { location: { origin: "http://127.0.0.1:11122", pathname: "/split-capture-host", hash: `#${"a".repeat(64)}` }, addEventListener: () => {} },
     document: { readyState: "complete", getElementById: () => status },
-    chrome: { runtime: { sendMessage: send } },
+    chrome: { runtime: { id: "bridge", sendMessage: send, onMessage: { addListener(fn) { onMessage = fn; } } } },
     setInterval: (fn) => { tick = fn; return 1; },
     clearInterval: () => { stopped = true; },
     setTimeout: () => 2, clearTimeout: () => {},
     fetch: request, AbortController, TextDecoder,
   });
-  return { status, tick: () => tick(), stopped: () => stopped };
+  return { status, onMessage, tick: () => tick(), stopped: () => stopped };
 }
+
+test("startup receipts distinguish script entry from worker delivery while bootstrap is pending", () => {
+  const f = hostFixture(() => new Promise(() => {}));
+  assert.equal(f.status.dataset.akuScriptStarted, "1");
+  const receipt = { type: "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT" };
+  f.onMessage(receipt, { id: "other" });
+  assert.equal(f.status.dataset.akuWorkerReceived, undefined);
+  f.onMessage(receipt, { id: "bridge" });
+  assert.equal(f.status.dataset.akuWorkerReceived, "1");
+  assert.equal(f.status.dataset.state, undefined);
+});
 
 test("pre-split worker's undefined response becomes a bounded visible failure", async () => {
   let calls = 0;

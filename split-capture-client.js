@@ -2,12 +2,13 @@
 // capture-host page supplies its instance capability or that session is restored.
 import { BRIDGE_CONTRACT_VERSION, BRIDGE_ID } from "./bridge-capabilities.js";
 const SESSION_KEY = "akuWindowsSplitCaptureSession";
-export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, run = operation => operation(), captureHostOnlyRetirement = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic = (event) => console.info("aku_split_capture_poll", event) }) {
+export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic = (event) => console.info("aku_split_capture_poll", event) }) {
   let config = null;
   let polling = false;
   let connecting = null;
   let heartbeat = null;
   let activePoll = null;
+  let receiptDocument = null;
   function clearHeartbeat() {
     if (heartbeat !== null) cancelEvery(heartbeat);
     heartbeat = null;
@@ -237,6 +238,13 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       || url.pathname !== "/split-capture-host" || !Number.isInteger(sender?.tab?.id)
       || !/^[a-f0-9]{64}$/.test(message.key ?? "") || url.hash !== `#${message.key}`) {
       throw new Error("Invalid capture host capability.");
+    }
+    // A restored session has no sender.documentId. Only a live CONNECT can
+    // acknowledge this specific document. Delivery never gates bootstrap.
+    if (startupReceipts && sender.documentId && receiptDocument !== sender.documentId) {
+      receiptDocument = sender.documentId;
+      void Promise.resolve().then(() => chrome.tabs.sendMessage(sender.tab.id,
+        { type: "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT" }, { documentId: sender.documentId })).catch(() => {});
     }
     if (connecting) {
       report({ phase: "connect_pending" });
