@@ -213,6 +213,7 @@ test("split capture rejects source pages, wrong fragments and missing tab owners
 
 test("typed action roundtrip uses bootstrapped token and instance fencing, never UI-supplied credentials", async () => {
   const calls = [];
+  const actionId = "split_" + "a".repeat(32);
   const diagnostics = [];
   let finish;
   const finished = new Promise((r) => { finish = r; });
@@ -225,20 +226,20 @@ test("typed action roundtrip uses bootstrapped token and instance fencing, never
     calls.push({ url, options });
     if (url.endsWith("/bootstrap")) return response(200, { token: "t".repeat(64), instanceEpoch: "epoch-123" });
     if (url.endsWith("/next")) {
-      if (nextCount++ === 0) return response(200, { instanceEpoch: "epoch-123", action: { id: "one", type: "probe_source_sessions", token: "untrusted" } });
+      if (nextCount++ === 0) return response(200, { instanceEpoch: "epoch-123", action: { id: actionId, type: "probe_source_sessions", token: "untrusted" } });
       await finished; return response(410);
     }
-    if (url.endsWith("/results/one")) { finish(); return response(204); }
+    if (url.endsWith(`/results/${actionId}`)) { finish(); return response(204); }
     throw new Error(`unexpected URL: ${url}`);
   } });
   assert.deepEqual(await client.connect({ key }, sender), { ok: true });
   await finished;
   assert.equal(seenConfig.token, "t".repeat(64));
-  const result = calls.find((c) => c.url.endsWith("/results/one"));
+  const result = calls.find((c) => c.url.endsWith(`/results/${actionId}`));
   assert.equal(result.options.headers["X-Aku-Capture-Instance"], key);
   assert.equal(result.options.headers["X-Aku-Bridge-Token"], "t".repeat(64));
   assert.deepEqual(JSON.parse(result.options.body), { ok: true, result: { sessions: { x: { state: "ready" } } } });
-  assert.ok(diagnostics.some(event => event.phase === "action_claimed" && event.actionId === "one"));
+  assert.ok(diagnostics.some(event => event.phase === "action_claimed" && event.actionId === actionId && event.actionType === "probe_source_sessions"));
   assert.ok(!JSON.stringify(diagnostics).includes(key));
   assert.ok(!JSON.stringify(diagnostics).includes("t".repeat(64)));
 });
@@ -259,7 +260,9 @@ test("poll diagnostics record a timeout before retrying without exposing credent
   } });
   await client.connect({ key }, sender);
   await finished;
-  assert.ok(diagnostics.some(event => event.phase === "request_error" && event.kind === "timeout"));
+  assert.deepEqual(diagnostics[0], { operation: "capture_worker", phase: "connect_start", sequence: 1 });
+  assert.ok(diagnostics.every((event, i) => event.sequence === i + 1));
+  assert.ok(diagnostics.some(event => event.phase === "request_error" && event.kind === "timeout" && event.elapsed_ms >= 0));
   assert.ok(diagnostics.some(event => event.phase === "poll_stopped" && event.status === 410));
   assert.ok(!JSON.stringify(diagnostics).includes("private endpoint"));
 });
@@ -306,13 +309,15 @@ test("failed background handshake is retried rather than cached as connected", a
 
 test("only explicit reader action receives authenticated prepare and foreground capability", async () => {
   const calls = [];
+  const actionId = "split_" + "b".repeat(32);
+  const diagnostics = [];
   let finish;
   const finished = new Promise((resolve) => { finish = resolve; });
   let next = 0;
-  const client = createSplitCaptureClient({ chrome: chromeFixture(), handlers: {
+  const client = createSplitCaptureClient({ chrome: chromeFixture(), diagnostic: event => diagnostics.push(event), handlers: {
     configure_background: async (_a, c) => { assert.equal(c.readerIntent, undefined); },
     open_native_post: async (_a, c) => {
-      assert.equal(c.readerIntent.url, `${endpoint}/split-reader-intent?id=split_reader`);
+      assert.equal(c.readerIntent.url, `${endpoint}/split-reader-intent?id=${actionId}`);
       await c.readerIntent.prepare();
       await c.readerIntent.foreground();
       return { state: "native_post_opened" };
@@ -321,16 +326,21 @@ test("only explicit reader action receives authenticated prepare and foreground 
     calls.push({ url, options });
     if (url.endsWith("/bootstrap")) return response(200, { token: "t".repeat(64), instanceEpoch: "epoch" });
     if (url.endsWith("/next")) {
-      if (next++ === 0) return response(200, { instanceEpoch: "epoch", action: { id: "split_reader", type: "open_native_post" } });
+      if (next++ === 0) return response(200, { instanceEpoch: "epoch", action: { id: actionId, type: "open_native_post" } });
       await finished; return response(410);
     }
     if (url.includes("/reader/")) return response(200);
-    if (url.endsWith("/results/split_reader")) { finish(); return response(204); }
+    if (url.endsWith(`/results/${actionId}`)) { finish(); return response(204); }
     throw new Error(`unexpected ${url}`);
   } });
   await client.connect({ key }, sender);
   await finished;
   const native = calls.filter((c) => c.url.includes("/reader/"));
+  const claims = diagnostics.filter(event => event.phase === "action_claimed");
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].operation, "capture_worker");
+  assert.equal(claims[0].actionId, actionId);
+  assert.equal(claims[0].actionType, "open_native_post");
   assert.equal(native.length, 2);
   for (const call of native) {
     assert.equal(call.options.headers["X-Aku-Capture-Instance"], key);

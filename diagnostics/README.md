@@ -18,6 +18,10 @@ controllers.
   `stage`, allowed detail fields and `updatedAt` response. Unknown is not zero.
 - `chrome-transport.js` owns best-effort sampling, bounded push delivery and a
   volatile receiver cache. It has no capture, retry, navigation or cleanup API.
+- `split-capture.js` projects CONNECT, poll and action observations from the
+  worker client to the local console under `capture_activity`. A client has one
+  sequence across retries. Measured durations appear as `elapsed_ms`; the
+  Sidecar-generated `actionId` correlates claims with the Sidecar poll record.
 - `x-reply.js` owns X response-observer counters and the per-candidate reply
   report. Bridge and Headless use the same report projection and shared
   recorder. The observer envelope retains its existing fields. The Bridge

@@ -1,8 +1,9 @@
 // Optional Windows split transport. Nothing runs until the explicitly launched
 // capture-host page supplies its instance capability or that session is restored.
 import { BRIDGE_CONTRACT_VERSION, BRIDGE_ID } from "./bridge-capabilities.js";
+import { createSplitCaptureReporter } from "./diagnostics/split-capture.js";
 const SESSION_KEY = "akuWindowsSplitCaptureSession";
-export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic = (event) => console.info("aku_split_capture_poll", event) }) {
+export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
   let config = null;
   let polling = false;
   let connecting = null;
@@ -40,7 +41,7 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       })().catch(() => undefined);
     }, 20_000);
   }
-  const report = (event) => { try { diagnostic(event); } catch { /* Diagnostics cannot interrupt capture. */ } };
+  const report = createSplitCaptureReporter(handlers, diagnostic);
   const headers = () => config ? { "X-Aku-Capture-Instance": config.key } : {};
   const bridgeHeaders = (c) => ({
     "Content-Type": "application/json", "X-Aku-Capture-Instance": c.key,
