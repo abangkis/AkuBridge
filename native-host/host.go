@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"sync"
 	"time"
 )
 
@@ -15,12 +12,13 @@ type Host struct {
 }
 
 func (host Host) Handle(ctx context.Context, request Request) Response {
+	started := time.Now()
 	if validationError := validateRequest(request); validationError != nil {
 		status := "error"
 		if validationError.Code == "protocol_incompatible" {
 			status = "incompatible"
 		}
-		host.log("warn", "request_rejected", map[string]any{"code": validationError.Code})
+		host.Diagnostic.request("warn", "request_rejected", "", "", validationError, started)
 		return errorResponse(request, status, nil, UpdateState{Phase: "idle"}, validationError)
 	}
 
@@ -38,10 +36,7 @@ func (host Host) Handle(ctx context.Context, request Request) Response {
 		if state == nil {
 			status = "ready"
 		}
-		host.log("info", "request_completed", map[string]any{
-			"action": request.Action,
-			"status": status,
-		})
+		host.Diagnostic.request("info", "request_completed", request.Action, status, state, started)
 		return Response{
 			SchemaVersion: responseProtocolVersion(request),
 			Kind:          "response",
@@ -66,14 +61,7 @@ func (host Host) Handle(ctx context.Context, request Request) Response {
 	case "shutdown_if_idle":
 		outcome = host.Controller.ShutdownIfIdle(ctx, request.Extension)
 	}
-	fields := map[string]any{
-		"action": request.Action,
-		"status": outcome.Status,
-	}
-	if outcome.Error != nil {
-		fields["code"] = outcome.Error.Code
-	}
-	host.log("info", "request_completed", fields)
+	host.Diagnostic.request("info", "request_completed", request.Action, outcome.Status, outcome.Error, started)
 	return Response{
 		SchemaVersion: responseProtocolVersion(request),
 		Kind:          "response",
@@ -84,37 +72,4 @@ func (host Host) Handle(ctx context.Context, request Request) Response {
 		Update:        outcome.Update,
 		Error:         outcome.Error,
 	}
-}
-
-func (host Host) log(level, event string, fields map[string]any) {
-	if host.Diagnostic != nil {
-		host.Diagnostic.Log(level, event, fields)
-	}
-}
-
-type DiagnosticWriter struct {
-	mu      sync.Mutex
-	encoder *json.Encoder
-	now     func() time.Time
-}
-
-func NewDiagnosticWriter(writer io.Writer) *DiagnosticWriter {
-	return &DiagnosticWriter{
-		encoder: json.NewEncoder(writer),
-		now:     time.Now,
-	}
-}
-
-func (writer *DiagnosticWriter) Log(level, event string, fields map[string]any) {
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
-	entry := map[string]any{
-		"time":  writer.now().UTC().Format(time.RFC3339Nano),
-		"level": level,
-		"event": event,
-	}
-	for key, value := range fields {
-		entry[key] = value
-	}
-	_ = writer.encoder.Encode(entry)
 }

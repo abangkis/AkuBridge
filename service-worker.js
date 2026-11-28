@@ -1,3 +1,4 @@
+import { reportWorkerIssue } from "./diagnostics/worker-operations.js";
 import { createCaptureSurfaceReporter } from "./capture-surface-reporting.js";
 import { createSplitCaptureClient } from "./split-capture-client.js";
 import { createReloadCoordinator } from "./reload-coordinator.js";
@@ -239,40 +240,40 @@ const { postCaptureSurfaceEvents, captureSurfaceEvent } = createCaptureSurfaceRe
 });
 
 void resumePendingSelfReload().catch((error) => {
-  console.error("AkuBridge could not resume the pending AkuBrowser tab reload.", error);
+  reportWorkerIssue("resume_self_reload", error);
 });
 void splitCaptureClient.restore().catch(() => false).then(() => restoreBackgroundDispatch())
   .then((restored) => {
     if (!restored) return;
     void pollBackgroundDispatch().catch((error) => {
-      console.warn("AkuBridge background dispatch startup poll deferred.", error);
+      reportWorkerIssue("startup_dispatch_poll", error);
     });
   })
   .catch((error) => {
-    console.error("AkuBridge could not restore background dispatch configuration.", error);
+    reportWorkerIssue("restore_dispatch", error);
   });
 void nativeRuntimeScheduler.restore().catch(() => {
-  console.warn("AkuBridge could not restore the native runtime update schedule.");
+  reportWorkerIssue("restore_update_schedule");
 });
 void resumePendingInstalledAkuBrowserTabRecovery().catch((error) => {
-  console.warn("AkuBridge could not resume the pending install tab recovery.", error);
+  reportWorkerIssue("resume_install_recovery", error);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AKU_BROWSER_INSTALL_RECOVERY_ALARM) {
     void expireInstalledAkuBrowserTabRecovery().catch((error) => {
-      console.warn("AkuBridge could not expire the install tab recovery.", error);
+      reportWorkerIssue("expire_install_recovery", error);
     });
     return;
   }
   if (alarm.name === NATIVE_RUNTIME_CHECK_ALARM) {
     void nativeRuntimeScheduler.checkNow("scheduled_alarm").catch(() => {
-      console.warn("AkuBridge could not complete the scheduled native runtime check.");
+      reportWorkerIssue("scheduled_runtime_check");
     });
     return;
   }
   if (alarm.name !== BACKGROUND_DISPATCH_ALARM) return;
-  void pollBackgroundDispatch().catch((error) => console.warn("AkuBridge background dispatch deferred.", error));
+  void pollBackgroundDispatch().catch((error) => reportWorkerIssue("alarm_dispatch_poll", error));
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -281,7 +282,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   // When it is available, reject foreign pages before touching storage; the
   // recovery query below remains restricted to the two loopback URL patterns.
   if (tab?.url && !isTrustedAkuBrowserTab({ ...tab, id: tabId })) return;
-  queueInstalledAkuBrowserTabRecovery(() => recoverPendingInstalledAkuBrowserTabs());
+  void queueInstalledAkuBrowserTabRecovery(() => recoverPendingInstalledAkuBrowserTabs())
+    .catch(error => reportWorkerIssue("recover_updated_tab", error));
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
@@ -291,19 +293,19 @@ chrome.runtime.onInstalled.addListener((details) => {
   });
   if (details.reason === "install") {
     void nativeRuntimeScheduler.scheduleInitial().catch(() => {
-      console.warn("AkuBrowser could not schedule the first native runtime update check.");
+      reportWorkerIssue("schedule_initial_check");
     });
   }
   void executeNativeRuntimeLifecycle(plan, {
     scheduleNext: details.reason !== "install",
   }).catch(() => {
-    console.warn("AkuBrowser could not record native runtime installation state.");
+    reportWorkerIssue("record_install_state");
   });
   void beginInstalledAkuBrowserTabRecovery(details).catch((error) => {
-    console.warn("AkuBridge could not recover the first AkuBrowser tab after install.", error);
+    reportWorkerIssue("recover_installed_tab", error);
   });
   void scheduleSourceAccessReconciliation().catch(() => {
-    console.warn("AkuBrowser could not reconcile approved source access.");
+    reportWorkerIssue("reconcile_install_permissions");
   });
 });
 
@@ -311,22 +313,22 @@ chrome.runtime.onStartup.addListener(() => {
   void executeNativeRuntimeLifecycle(planNativeRuntimeLifecycle("startup", {
     distribution: NATIVE_RUNTIME_DISTRIBUTION,
   }), { scheduleNext: true }).catch(() => {
-    console.warn("AkuBrowser could not record native runtime startup state.");
+    reportWorkerIssue("record_startup_state");
   });
   void resumePendingInstalledAkuBrowserTabRecovery().catch((error) => {
-    console.warn("AkuBridge could not resume the startup tab recovery.", error);
+    reportWorkerIssue("resume_startup_recovery", error);
   });
   void scheduleSourceAccessReconciliation().catch(() => {
-    console.warn("AkuBrowser could not reconcile approved source access.");
+    reportWorkerIssue("reconcile_startup_permissions");
   });
 });
 
 chrome.permissions.onAdded.addListener(() => {
-  void reconcileSourceAccessAndRefreshHeartbeat();
+  void reconcileSourceAccessAndRefreshHeartbeat().catch(error => reportWorkerIssue("reconcile_changed_permissions", error));
 });
 
 chrome.permissions.onRemoved.addListener(() => {
-  void reconcileSourceAccessAndRefreshHeartbeat();
+  void reconcileSourceAccessAndRefreshHeartbeat().catch(error => reportWorkerIssue("reconcile_changed_permissions", error));
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -528,7 +530,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   reloadCoordinator.run(() => dispatchRun(message))
     .then(() => {
       void queueBackgroundSessionPump(message.endpoint, message.token).catch((error) => {
-        console.warn("AkuBridge session pump deferred after page dispatch.", error);
+        reportWorkerIssue("pump_after_dispatch", error);
       });
       return bridgeCapabilitiesWithSourceAccess();
     })
@@ -652,7 +654,7 @@ async function recoverPendingInstalledAkuBrowserTabs() {
         await persist();
       }
     } catch (error) {
-      console.warn(`AkuBridge could not install the relay in trusted AkuBrowser tab ${tab.id}.`, error);
+      reportWorkerIssue("inject_tab_relay", error);
     }
   }
 }
@@ -833,7 +835,7 @@ async function dispatchRun(message) {
 async function observeNativeRuntime(trigger) {
   const outcome = await nativeRuntimeClient.ensureRuntime({ trigger });
   if (outcome.state === "runtime_failed") {
-    console.warn("AkuBrowser native runtime check failed.", outcome.errorCode);
+    reportWorkerIssue("native_runtime_check", outcome.errorCode);
   }
   return outcome;
 }
@@ -1092,7 +1094,7 @@ async function pollBackgroundDispatch() {
       await queueBackgroundSessionPump(config.endpoint, config.token);
     } catch (error) {
       if (error?.message === "No queued browser command was available for this run.") return;
-      console.error("AkuBridge background command failed.", error);
+      reportWorkerIssue("background_command", error);
     }
   } finally {
     backgroundDispatching = false;

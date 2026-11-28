@@ -85,6 +85,12 @@ const ERROR_CODES = new Set([
   "codex_not_found",
   "codex_check_failed",
 ]);
+// Includes local transport outcomes which never arrive in a host response.
+export function isNativeRuntimeDiagnosticCode(value) {
+  return ERROR_CODES.has(value) || value === "native_host_not_found" ||
+    value === "native_host_forbidden" || value === "native_message_failed" ||
+    value === "invalid_native_response";
+}
 const REMEDIATIONS = new Set([
   "retry",
   "wait",

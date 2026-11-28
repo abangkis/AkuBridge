@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,8 +36,41 @@ func TestHostPreservesRequestCorrelationAndStructuredDiagnostics(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(diagnostics.Bytes()), &entry); err != nil {
 		t.Fatalf("stderr diagnostic is not JSON: %v", err)
 	}
-	if entry["event"] != "request_completed" || entry["status"] != "ready" {
+	if entry["event"] != "request_completed" || entry["status"] != "ready" || entry["operation"] != "native_host" || entry["action"] != "status" || entry["time"] != "2026-07-28T10:00:00Z" {
 		t.Fatalf("unexpected diagnostic: %#v", entry)
+	}
+}
+
+type unavailableSink struct{}
+
+func (unavailableSink) Write([]byte) (int, error) { return 0, errors.New("sink unavailable") }
+
+func TestHostDiagnosticFailurePreservesProtocolAndRedactsPrivateInputs(t *testing.T) {
+	var stderr bytes.Buffer
+	request := validRequest("check_codex")
+	request.RequestID = "private-request-id-1234"
+	failure := protocolError("private-code", "private text", true, "retry")
+	host := Host{Diagnostic: NewDiagnosticWriter(&stderr), CodexChecker: fixedCodexChecker{err: failure}}
+	response := host.Handle(context.Background(), request)
+	if response.RequestID != request.RequestID || response.Error != failure {
+		t.Fatal("response lost its request or failure")
+	}
+	var row hostDiagnostic
+	if err := json.Unmarshal(stderr.Bytes(), &row); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr.String(), "private") || row.Code != "unknown" || row.ElapsedMS == nil || *row.ElapsedMS < 0 {
+		t.Fatal("invalid diagnostic", stderr.String())
+	}
+	request.Action = "private-action"
+	stderr.Reset()
+	response = host.Handle(context.Background(), request)
+	if response.Error == nil || response.Error.Code != "invalid_request" || strings.Contains(stderr.String(), "private") {
+		t.Fatal("rejection contract changed")
+	}
+	host.Diagnostic = NewDiagnosticWriter(unavailableSink{})
+	if got := host.Handle(context.Background(), request); got.RequestID != request.RequestID || got.Error.Code != response.Error.Code {
+		t.Fatal("stderr failure changed response")
 	}
 }
 

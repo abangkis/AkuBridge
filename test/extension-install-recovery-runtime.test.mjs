@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { reportWorkerIssue } from "../diagnostics/worker-operations.js";
 import * as policy from "../extension-install-recovery-policy.js";
 
 const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
@@ -10,15 +11,16 @@ const recoveryCode = worker.slice(
   worker.indexOf("async function expireInstalledAkuBrowserTabRecovery()"),
 );
 
-function fixture({ execute, getTab, tabs } = {}) {
+function fixture({ execute, getTab, tabs, report = () => {} } = {}) {
   const tab = { id: 1, url: "http://127.0.0.1:11122/", status: "complete" };
   const key = policy.AKU_BROWSER_INSTALL_RECOVERY_STORAGE_KEY;
   const storage = { [key]: policy.createInstalledAkuBrowserTabRecovery({ reason: "install", version: "0.9.0" }) };
   const executions = [];
+  const issues = [];
   const context = vm.createContext({
     ...policy,
     URL,
-    console: { warn() {} },
+    reportWorkerIssue(phase, failure) { issues.push(phase); report(phase, failure); },
     BRIDGE_DEPLOYMENT: { mode: "production-app" },
     retryInstalledAkuBrowserTabRecovery: (recover, options) => policy.retryInstalledAkuBrowserTabRecovery(recover, {
       ...options, wait: async () => {},
@@ -40,7 +42,7 @@ function fixture({ execute, getTab, tabs } = {}) {
     },
   });
   vm.runInContext(recoveryCode, context);
-  return { run: () => context.recoverPendingInstalledAkuBrowserTabs(), storage, key, executions };
+  return { run: () => context.recoverPendingInstalledAkuBrowserTabs(), storage, key, executions, issues };
 }
 
 test("worker retries a failed relay injection and pings on the same recovery event", async () => {
@@ -67,12 +69,15 @@ test("worker revalidates the origin before retrying injection", async () => {
   assert.equal(setup.executions.length, 1);
 });
 
-test("worker bounds persistent failure across repeated tab events", async () => {
-  const setup = fixture({ execute: async () => { throw new Error("unavailable"); } });
+test("worker bounds persistent failure across repeated tab events", async t => {
+  const sink = t.mock.method(console, "warn", () => { throw new Error("console unavailable"); });
+  const setup = fixture({ report: reportWorkerIssue, execute: async () => { throw new Error("unavailable"); } });
   await setup.run();
   await setup.run();
   await setup.run();
   assert.equal(setup.executions.length, 6);
+  assert.deepEqual(setup.issues, ["inject_tab_relay", "inject_tab_relay"]);
+  assert.equal(sink.mock.callCount(), 2);
 });
 
 test("worker retries on a later complete event after the first event exhausts its attempts", async () => {

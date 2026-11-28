@@ -38,6 +38,28 @@ required. The last prepared v131 development candidate predates this shared-core
 increment. This source change has not been built or activated; release identity,
 module-graph refresh and live qualification remain separate.
 
+## Service worker and native messaging host
+
+In the extension service-worker console, filter for `bridge_activity`. The
+`service_worker` operation reports a bounded phase, reason, original severity
+and worker-local sequence. A deferred background poll can include its failed
+step. Unknown causes use `unavailable`. The adapter emits on the issue paths
+and reads no message text, tab URL, tokens or stack trace. Split capture
+continues to use `capture_activity` and its existing action correlation.
+
+The Go native host uses AI4UDiagnostics `v0.1.0-alpha.4`, which requires Go
+1.25.0 or later. Read its stderr as newline-delimited JSON. Filter by
+`operation=native_host` and the existing `event` name. Request events include
+elapsed milliseconds measured from entry into `Host.Handle`. Actions,
+statuses and error codes use protocol vocabularies. Startup and framing
+failures can precede a request and have no request duration. The native
+messaging channel on stdout uses the existing length-prefixed response schema.
+
+The updater keeps its separate durable `update-audit.jsonl` contract with
+`time`, `fromVersion`, `targetVersion`, `phase` and `code`. Before the next
+append, a file larger than 1 MiB rotates to `.previous`, replacing the prior
+generation.
+
 ## Native Node adapter
 
 Sidecar's `worker/vendor/diagnostic-state-core.js` carries byte-identical runtime

@@ -22,8 +22,8 @@ test("AkuBridge has a narrow read-only permission contract", () => {
     fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"),
   );
   assert.equal(manifest.version_name, packageJson.version);
-  assert.equal(manifest.version, "0.9.14.0");
-  assert.equal(manifest.version_name, "0.9.14");
+  assert.equal(manifest.version, "0.9.15.0");
+  assert.equal(manifest.version_name, "0.9.15");
   assert.equal(manifest.name, "AkuBrowser");
   const publicKey = Buffer.from(manifest.key, "base64");
   assert.equal(publicKey.toString("base64"), manifest.key);
@@ -187,7 +187,7 @@ test("AkuBridge recognizes the current LinkedIn feed container", () => {
   assert.match(contentScript, /findMedia/);
   assert.match(xAdapter, /tweetPhoto/);
   assert.match(xAdapter, /previewInterstitial/);
-  assert.match(contentScript, /source-adapters-v141/);
+  assert.match(contentScript, /source-adapters-v142/);
   assert.match(contentScript, /AKU_BROWSER_RECOVER_SOURCE_READINESS/);
   assert.match(serviceWorker, /recoverSourceReadiness/);
   assert.match(contentScript, /candidateDiagnostics: normalizeCandidateDiagnostics/);
@@ -556,10 +556,10 @@ test("AkuBridge exposes additive read-only capabilities and structured failures"
   assert.match(tabBridge, /if \(protocolMajor === 2\) return capabilities/);
   assert.match(tabBridge, /updateCapabilities: _updateCapabilities/);
   assert.match(tabBridge, /protocolMajor: sidecarProtocolMajor/);
-  const capabilities = createBridgeCapabilities({ version: "0.9.14.0", version_name: "0.9.14", manifest_version: 3 });
-  assert.equal(capabilities.extensionVersion, "0.9.14");
-  assert.equal(capabilities.runtimeRevision, "source-adapters-v141");
-  assert.equal(capabilities.buildId, "aku-bridge-0.9.14-source-adapters-v141");
+  const capabilities = createBridgeCapabilities({ version: "0.9.15.0", version_name: "0.9.15", manifest_version: 3 });
+  assert.equal(capabilities.extensionVersion, "0.9.15");
+  assert.equal(capabilities.runtimeRevision, "source-adapters-v142");
+  assert.equal(capabilities.buildId, "aku-bridge-0.9.15-source-adapters-v142");
   assert.equal(capabilities.focusPolicyRevision, "quiet-containment-only-v2");
   assert.equal(capabilities.contractVersion, "aku-browser.bridge.v2");
   assert.equal(capabilities.protocolMajor, 2);
@@ -601,9 +601,9 @@ test("AkuBridge exposes additive read-only capabilities and structured failures"
   assert.ok(capabilities.actions.includes("dispatch_background_commands"));
   assert.match(tabBridge, /AKU_BRIDGE_CONFIGURE_BACKGROUND_DISPATCH/);
   assert.match(worker, /pollBackgroundDispatch/);
-  assert.match(worker, /could not restore background dispatch configuration/);
-  assert.match(worker, /background dispatch startup poll deferred/);
-  assert.match(worker, /AkuBridge background command failed/);
+  assert.match(worker, /reportWorkerIssue\("restore_dispatch", error\)/);
+  assert.match(worker, /reportWorkerIssue\("startup_dispatch_poll", error\)/);
+  assert.match(worker, /reportWorkerIssue\("background_command", error\)/);
   assert.match(worker, /backgroundDispatchStageError\("heartbeat_refresh"/);
   assert.match(worker, /backgroundDispatchStageError\("lease_reconciliation"/);
   assert.match(worker, /backgroundDispatchStageError\("pending_command_poll"/);

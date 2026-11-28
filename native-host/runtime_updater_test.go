@@ -572,3 +572,52 @@ func readJSONFileForTest(t *testing.T, path string, target any) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpdateAuditAppendAndRotationContract(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
+	updater := SignedRuntimeUpdater{RuntimeRoot: root, Now: func() time.Time { return now }}
+	path := filepath.Join(root, "update-audit.jsonl")
+	updater.audit("0.9.13", "0.9.14", "checking", "")
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err = json.Unmarshal(first, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 || got["time"] != now.Format(time.RFC3339Nano) || got["fromVersion"] != "0.9.13" || got["targetVersion"] != "0.9.14" || got["phase"] != "checking" {
+		t.Fatal("invalid audit record", got)
+	}
+	if code, ok := got["code"]; !ok || code != "" {
+		t.Fatal("missing audit code", got)
+	}
+	// Fill the last valid JSON line with whitespace up to the rotation threshold.
+	boundary := append(bytes.TrimSuffix(first, []byte("\n")), bytes.Repeat([]byte(" "), (1<<20)-len(first))...)
+	boundary = append(boundary, '\n')
+	if err = os.WriteFile(path, boundary, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path+".previous", []byte("older generation"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	updater.audit("0.9.13", "0.9.14", "complete", "")
+	before, err := os.ReadFile(path)
+	if err != nil || len(before) <= len(boundary) || !bytes.HasPrefix(before, boundary) {
+		t.Fatal("expected append at threshold", err)
+	}
+	updater.audit("0.9.14", "0.9.15", "rolling_back", "candidate_health_failed")
+	previous, err := os.ReadFile(path + ".previous")
+	if err != nil || !bytes.Equal(previous, before) {
+		t.Fatal("previous generation lost", err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err = json.Unmarshal(current, &got); err != nil || len(got) != 5 || got["phase"] != "rolling_back" || got["code"] != "candidate_health_failed" || bytes.Count(current, []byte("\n")) != 1 {
+		t.Fatal("invalid new generation", got, err)
+	}
+}

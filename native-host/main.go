@@ -15,31 +15,31 @@ func run(stdin *os.File, stdout *os.File, stderr *os.File, arguments []string) i
 	diagnostic := NewDiagnosticWriter(stderr)
 	executablePath, err := os.Executable()
 	if err != nil {
-		diagnostic.Log("error", "executable_resolution_failed", nil)
+		diagnostic.log("error", "executable_resolution_failed")
 		return 2
 	}
 	manifestPath := filepath.Join(filepath.Dir(executablePath), nativeHostName+".json")
 	manifest, err := loadNativeHostManifest(manifestPath, executablePath)
 	if err != nil {
-		diagnostic.Log("error", "manifest_validation_failed", nil)
+		diagnostic.log("error", "manifest_validation_failed")
 		return 3
 	}
 	if len(arguments) < 2 {
-		diagnostic.Log("warn", "origin_missing", nil)
+		diagnostic.log("warn", "origin_missing")
 		return 4
 	}
 	if err := authorizeOrigin(manifest, arguments[1]); err != nil {
-		diagnostic.Log("warn", "origin_rejected", nil)
+		diagnostic.log("warn", "origin_rejected")
 		return 5
 	}
 	request, err := readRequest(stdin)
 	if err != nil {
-		diagnostic.Log("warn", "request_read_failed", nil)
+		diagnostic.log("warn", "request_read_failed")
 		return 6
 	}
 	platform, err := resolveRuntimePlatform(executablePath)
 	if err != nil {
-		diagnostic.Log("error", "platform_layout_unavailable", nil)
+		diagnostic.log("error", "platform_layout_unavailable")
 		response := errorResponse(request, "error", nil, UpdateState{Phase: "idle"}, protocolError(
 			"internal_error",
 			"AkuBrowser platform storage layout is unavailable.",
@@ -78,7 +78,7 @@ func run(stdin *os.File, stdout *os.File, stderr *os.File, arguments []string) i
 			IdleQuietPeriod:   30 * time.Second,
 		}
 	} else {
-		diagnostic.Log("error", "runtime_control_initialization_failed", nil)
+		diagnostic.log("error", "runtime_control_initialization_failed")
 	}
 	timeout := 15 * time.Second
 	if request.Action == "ensure_runtime" || request.Action == "reconcile_runtime" {
@@ -97,7 +97,7 @@ func run(stdin *os.File, stdout *os.File, stderr *os.File, arguments []string) i
 		Diagnostic: diagnostic,
 	}).Handle(ctx, request)
 	if err := writeResponse(stdout, response); err != nil {
-		diagnostic.Log("error", "response_write_failed", nil)
+		diagnostic.log("error", "response_write_failed")
 		return 7
 	}
 	return 0
