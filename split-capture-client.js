@@ -64,6 +64,7 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
   }
   async function executeAction(action, c, capabilities = {}) {
     let response;
+    let readerNavigation;
     try {
       const handler = Object.hasOwn(handlers, action.type) ? handlers[action.type] : null;
       if (!handler) throw new Error("Unsupported split capture action.");
@@ -89,6 +90,17 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       const context = action.type === "open_native_post" ? {
         ...c,
         readerIntent: {
+          observeTab: async (phase, operation) => {
+            const started = performance.now();
+            let outcome = "rejected";
+            try {
+              const tab = await operation();
+              outcome = "accepted";
+              return tab;
+            } finally {
+              readerNavigation = { phase, outcome, durationMs: Math.round(performance.now() - started) };
+            }
+          },
           url: `${c.endpoint}/split-reader-intent?id=${encodeURIComponent(action.id)}`,
           prepare: () => readerRequest("prepare", action, c),
           foreground: () => readerRequest("foreground", action, c),
@@ -116,6 +128,7 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       response = { ok: false, message: String(error?.message ?? error).slice(0, 600) };
     }
     // No result/action is retried across a new capture instance or epoch.
+    if (capabilities.readerNavigation === true && readerNavigation) response.readerNavigation = readerNavigation;
     if (config !== c) {
       if (action.type === "reload_self") await reload?.cancel(action.actionId);
       return;

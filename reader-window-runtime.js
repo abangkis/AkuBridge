@@ -47,6 +47,7 @@ async function openReaderTab(chromeApi, url, options = {}) {
   let window = null;
   let tab = null;
   let created = false;
+  const observeTab = options.readerIntent?.observeTab ?? ((_phase, operation) => operation());
   // Only the explicit split Open native post handler supplies this handshake.
   // Register its exact HWND before asking Chrome to foreground it, so native
   // background containment can never race that foreground request.
@@ -60,13 +61,13 @@ async function openReaderTab(chromeApi, url, options = {}) {
     if (prepareForeground) await prepareForeground(windowId);
     tab = (window.tabs ?? []).find((candidate) => candidate.url === normalizedUrl) ?? null;
     if (tab) {
-      tab = await chromeApi.tabs.update(tab.id, { active: true });
+      tab = await observeTab("reuse_post_tab", () => chromeApi.tabs.update(tab.id, { active: true }));
     } else {
-      tab = await chromeApi.tabs.create({
+      tab = await observeTab("create_post_tab", () => chromeApi.tabs.create({
         windowId,
         url: normalizedUrl,
         active: true,
-      });
+      }));
     }
     if (prepareForeground) await chromeApi.windows.update(windowId, { state: "normal" });
     await chromeApi.windows.update(windowId, { focused: true });
@@ -92,7 +93,7 @@ async function openReaderTab(chromeApi, url, options = {}) {
     if (prepareForeground) {
       await options.readerIntent.prepare();
       // Reuse the bound marker tab: never close the only tab in a new window.
-      tab = await chromeApi.tabs.update(tab.id, { url: normalizedUrl, active: true });
+      tab = await observeTab("navigate_marker_tab", () => chromeApi.tabs.update(tab.id, { url: normalizedUrl, active: true }));
       await chromeApi.windows.update(window.id, { state: "normal" });
       await chromeApi.windows.update(window.id, { focused: true });
     }

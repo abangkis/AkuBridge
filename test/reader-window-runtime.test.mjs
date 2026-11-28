@@ -248,3 +248,21 @@ test("cold reader binding failure never navigates or focuses an unbound window",
   assert.equal(chrome.updatedWindows.length, 0);
   assert.equal(foregrounded, false);
 });
+
+test("split reader observes only the post tab operation on each click", async () => {
+  const reader = createReaderWindowRuntime(fakeChrome());
+  const phases = [];
+  const readerIntent = {
+    url: "http://local/marker",
+    prepare: async () => {},
+    foreground: async () => {},
+    observeTab: (phase, operation) => {
+      phases.push(phase);
+      return operation();
+    },
+  };
+  for (const post of ["101", "102", "101"]) {
+    await reader.open("https://x.com/aku/status/" + post, { readerIntent });
+  }
+  assert.deepEqual(phases, ["navigate_marker_tab", "create_post_tab", "reuse_post_tab"]);
+});
