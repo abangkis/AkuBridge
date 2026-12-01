@@ -156,6 +156,21 @@
     return canonicalizeXPermalink(value.startsWith("/") ? `https://x.com${value}` : value);
   }
 
+  const xHomeListRowSelector = 'main section[aria-labelledby] ul > li > div[role="link"]';
+
+  function xHomeListPermalinks(root) {
+    if (root?.tagName !== "DIV" || globalThis.location?.pathname !== "/home" ||
+        !root.matches?.(xHomeListRowSelector) || root.parentElement?.parentElement?.closest?.('li, article, [role="link"]')) return [];
+    const boundary = 'article, [role="link"], [data-testid="quoteTweet"], [data-testid="tweetText"], div[dir="auto"].whitespace-pre-wrap';
+    const urls = new Set();
+    for (const anchor of root.querySelectorAll('a[href*="/status/"]')) {
+      if (anchor.closest(boundary) !== root) continue;
+      const url = xExactStatusPermalink(anchor.href);
+      if (url) urls.add(url);
+    }
+    return [...urls];
+  }
+
   function xDetailDatePermalink(root, isExcluded) {
     const parent = root.parentElement;
     const postBoundary = 'article, [data-testid="quoteTweet"], [role="link"]';
@@ -178,6 +193,10 @@
 
   function xPostIdentityClaims(root, { owner = "primary", isExcluded, quoteContentRoot, allowQuoteAnchors = false } = {}) {
     const claims = new Map();
+    // A citation inside authored quote text can point at a different post.
+    const quoteBody = allowQuoteAnchors ? quoteContentRoot?.() : null;
+    const excluded = node => isExcluded?.(node) || (allowQuoteAnchors &&
+      (quoteBody?.contains(node) || node.closest?.('[data-testid="tweetText"], [data-testid="twitterArticleReadView"], div[dir="auto"].whitespace-pre-wrap')));
     const add = (value, provenance) => {
       const locator = canonicalizeXPermalink(value);
       const id = locator?.match(/\/status\/(\d+)$/)?.[1];
@@ -185,8 +204,9 @@
       claims.set(`${locator}:${provenance}`, { key: `x:status:${id}`, owner, provenance, locator });
     };
     add(xWrappedPostPermalink(root), "post-wrapper");
+    for (const url of xHomeListPermalinks(root)) add(url, "home-list-anchor");
     for (const time of root.querySelectorAll("time")) {
-      if (isExcluded?.(time)) continue;
+      if (excluded(time)) continue;
       add(time.closest("a[href]")?.href, "time-anchor");
       if (claims.size > 8) break;
     }
@@ -194,10 +214,9 @@
       add(xDetailDatePermalink(root, isExcluded), "detail-date-anchor");
     }
     if (allowQuoteAnchors && !claims.size) {
-      const contentRoot = quoteContentRoot?.();
       for (const anchor of root.querySelectorAll('a[href*="/status/"]')) {
-        if (isExcluded?.(anchor) || contentRoot?.contains(anchor)) continue;
-        add(anchor.href, "quote-anchor");
+        if (excluded(anchor)) continue;
+        add(xExactStatusPermalink(anchor.href), "quote-anchor");
         if (claims.size > 8) break;
       }
     }
@@ -739,6 +758,8 @@
     detectXAccessChallenge,
     canonicalizeXPermalink,
     xWrappedPostPermalink,
+    xHomeListRowSelector,
+    xHomeListPermalinks,
     xPostIdentityClaims,
     xReplyOwnerId,
     xReplySnapshotOwners,

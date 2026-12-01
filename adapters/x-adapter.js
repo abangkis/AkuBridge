@@ -143,14 +143,20 @@
     discoverCandidates: ({ uniqueElements }) => {
       const primary = [...document.querySelectorAll('article[data-testid="tweet"]')];
       const fallback = [...document.querySelectorAll("main article")];
-      const candidates = uniqueElements([...primary, ...fallback]).filter((article) =>
+      const listRows = globalThis.location?.pathname === "/home"
+        ? [...document.querySelectorAll(capturePrimitives.xHomeListRowSelector)].filter(row => capturePrimitives.xHomeListPermalinks(row).length)
+        : [];
+      const articles = uniqueElements([...primary, ...fallback]).filter((article) =>
         !wrappedPostPermalink(article) || !article.parentElement?.closest?.("article"));
+      const candidates = listRows.length ? uniqueElements([...articles, ...listRows])
+        .filter(node => listRows.includes(node) || !listRows.includes(node.closest(capturePrimitives.xHomeListRowSelector)))
+        .sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : articles;
       return {
         candidates,
         semanticCandidateCount: candidates.length,
         actionAnchoredCandidateCount: 0,
-        strategy: primary.length > 0 ? "tweet_testid" : fallback.length > 0 ? "main_article" : "none",
-        selectorCounts: { tweet_testid: primary.length, main_article: fallback.length },
+        strategy: listRows.length ? "home_list_permalink" : primary.length > 0 ? "tweet_testid" : fallback.length > 0 ? "main_article" : "none",
+        selectorCounts: { tweet_testid: primary.length, main_article: fallback.length, home_list_permalink: listRows.length },
       };
     },
     findAuthor: findXAuthor,
@@ -256,18 +262,18 @@
       const quoted = findQuotedPostContainer(container);
       if (!quoted) return null;
       const wrapped = wrappedPostPermalink(quoted);
-      const textRoot = wrapped ? findXTextRoot(quoted) : quoted.querySelector(legacyTextSelector);
+      const textRoot = wrapped ? findXTextRoot(quoted) : quoted.querySelector(legacyTextSelector) ??
+        (container.matches?.(capturePrimitives.xHomeListRowSelector) ? quoted.querySelector(wrappedTextSelector) : null);
       const text = readXText(textRoot, { compactText, structuredText });
-      const time = quoted.querySelector("time");
-      const quoteIdentity = resolveIdentity(quoted, undefined, true);
+      const quoteIdentity = resolveIdentity(quoted, undefined, true) ??
+        capturePrimitives.resolvePrimaryIdentity({ permalinks: capturePrimitives.xPostIdentityClaims(quoted, {
+          owner: "quote", allowQuoteAnchors: true, quoteContentRoot: () => textRoot,
+        }).map(claim => claim.locator) });
       const primaryIdentity = quoteIdentity?.permalink ? resolveIdentity(container, quoted) : null;
-      const identityConflictReason = quoteIdentity?.status === "conflicting" ? "dom_identity_conflict"
+      const identityConflictReason = ["conflicting", "ambiguous"].includes(quoteIdentity.status) ? "dom_identity_conflict"
         : quoteIdentity?.permalink && statusID(quoteIdentity.permalink) === statusID(primaryIdentity?.permalink)
           ? "primary_self_reference" : null;
-      const permalink = quoteIdentity ? (identityConflictReason ? null : quoteIdentity.permalink) : wrapped ?? canonicalizeXPermalink(
-        time?.closest?.("a[href]")?.href ||
-        [...quoted.querySelectorAll('a[href*="/status/"]')][0]?.href,
-      );
+      const permalink = identityConflictReason ? null : quoteIdentity.permalink;
       const avatar = quoted.querySelector('[data-testid^="UserAvatar-Container-"] img') ??
         (wrapped ? firstOwnElement(quoted, wrappedAvatarSelector) : null);
       const timestamp = identityConflictReason
@@ -634,6 +640,11 @@ function imageUrls(image) {
     const nestedPost = [...(container.querySelectorAll?.("article") ?? [])]
       .find((article) => wrappedPostPermalink(article));
     if (nestedPost) return nestedPost;
+    if (container.tagName === 'DIV' && container.matches?.(capturePrimitives.xHomeListRowSelector)) {
+      const nested = [...container.querySelectorAll('[role="link"]')].find(card =>
+        card.querySelector(wrappedTextSelector) && card.querySelector('a[href*="/status/"]'));
+      if (nested) return nested;
+    }
     const textRoots = [...container.querySelectorAll('[data-testid="tweetText"]')];
     for (const textRoot of textRoots) {
       const quoted = textRoot.closest?.('[role="link"]');
@@ -649,6 +660,8 @@ function imageUrls(image) {
   function alternatePostPermalink(container, quote) {
     const wrapped = wrappedPostPermalink(container);
     if (wrapped) return wrapped;
+    const listURLs = capturePrimitives.xHomeListPermalinks(container);
+    if (listURLs.length) return listURLs.length === 1 ? listURLs[0] : null;
     const identity = resolveIdentity(container, quote);
     return identity?.source === "detail_date_anchor" ? identity.permalink : null;
   }
