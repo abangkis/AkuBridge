@@ -92,13 +92,14 @@ class DetailArticle extends Article {
   }
 }
 
-function createProbe(articles, { entries = [], url = "https://x.com/home", subframe = false, sharedDOM = false } = {}) {
+function createProbe(articles, { entries = [], url = "https://x.com/home", subframe = false, sharedDOM = false, homeRows = [] } = {}) {
   const document = {
     readyState: "complete",
     body: {},
     querySelector: (selector) => selector === "main" ? {} : null,
     querySelectorAll(selector) {
       if (selector === 'article[data-testid="tweet"]') return articles.filter((article) => article.primary);
+      if (selector === 'main section[aria-labelledby] ul > li > div[role="link"]') return homeRows;
       return selector === "main article" ? articles : [];
     },
   };
@@ -109,6 +110,7 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
     URL,
     document,
     window,
+    location: window.location,
     performance: { getEntriesByType: (type) => type === "navigation" ? entries : [] },
     navigator: {
       userAgent: "Private browser fields Chrome/157.0.0.0",
@@ -138,6 +140,7 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
     return result.readiness;
   };
   probe.extract = (article) => context.extractFixtureBlock(article, "x", 4_000, context.window);
+  probe.discover = () => context.AkuSourceAdapters.get("x").discoverCandidates({ uniqueElements: nodes => [...new Set(nodes)] });
   return probe;
 }
 
@@ -236,6 +239,31 @@ test("X readiness preserves real alternative markup and media-only posts", () =>
   assert.deepEqual({ ...readiness.candidateRejections }, {
     visibleRejected: 1, missingAuthor: 1, missingText: 1, missingMediaOrQuote: 1, missingPermalink: 1,
   });
+});
+
+test("Home row and its wrapped primary article yield one readable post with its own author and quote", () => {
+  const href = "https://x.com/owner/status/123";
+  const quote = new Article({ wrapperHref: "/quoted/status/456", profileHref: "https://x.com/quoted",
+    author: "Quoted name", text: "Quoted words" });
+  const owner = new Article({ wrapperHref: href, profileHref: "https://x.com/owner",
+    author: "Owner name", text: "Owner words", quote });
+  const row = owner.parentElement;
+  row.tagName = "DIV";
+  row.matches = selector => selector === '[role="link"][data-href]' || selector === 'main section[aria-labelledby] ul > li > div[role="link"]';
+  const link = { href, closest: () => row };
+  row.querySelectorAll = selector => selector === ":scope > article" ? [owner] : selector === 'a[href*="/status/"]' ? [link] : [];
+  owner.closest = () => row;
+  const probe = createProbe([owner, quote], { homeRows: [row], sharedDOM: true });
+  const discovery = probe.discover();
+  assert.equal(discovery.candidates.length, 1);
+  assert.equal(discovery.candidates[0], owner);
+  assert.equal(probe().state, "feed_ready");
+  const post = probe.extract(discovery.candidates[0]);
+  assert.equal(post.author, "Owner name");
+  assert.equal(post.text, "Owner words");
+  assert.equal(post.quotedPost?.text, "Quoted words");
+  link.href = "https://x.com/other/status/999";
+  assert.equal(probe.discover().candidates[0], row);
 });
 
 test("Windowed X extracts a wrapped post and quote as separate identities and text", () => {

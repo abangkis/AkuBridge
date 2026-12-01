@@ -143,20 +143,23 @@
     discoverCandidates: ({ uniqueElements }) => {
       const primary = [...document.querySelectorAll('article[data-testid="tweet"]')];
       const fallback = [...document.querySelectorAll("main article")];
-      const listRows = globalThis.location?.pathname === "/home"
-        ? [...document.querySelectorAll(capturePrimitives.xHomeListRowSelector)].filter(row => capturePrimitives.xHomeListPermalinks(row).length)
-        : [];
+      const listRows = new Map();
+      if (globalThis.location?.pathname === "/home") {
+        for (const row of document.querySelectorAll(capturePrimitives.xHomeListRowSelector)) {
+          const urls = capturePrimitives.xHomeListPermalinks(row);
+          if (urls.length) listRows.set(row, homeListPostRoot(row, urls));
+        }
+      }
       const articles = uniqueElements([...primary, ...fallback]).filter((article) =>
         !wrappedPostPermalink(article) || !article.parentElement?.closest?.("article"));
-      const candidates = listRows.length ? uniqueElements([...articles, ...listRows])
-        .filter(node => listRows.includes(node) || !listRows.includes(node.closest(capturePrimitives.xHomeListRowSelector)))
+      const candidates = listRows.size ? [...articles.filter(node => !listRows.has(node.closest(capturePrimitives.xHomeListRowSelector))), ...listRows.values()]
         .sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : articles;
       return {
         candidates,
         semanticCandidateCount: candidates.length,
         actionAnchoredCandidateCount: 0,
-        strategy: listRows.length ? "home_list_permalink" : primary.length > 0 ? "tweet_testid" : fallback.length > 0 ? "main_article" : "none",
-        selectorCounts: { tweet_testid: primary.length, main_article: fallback.length, home_list_permalink: listRows.length },
+        strategy: listRows.size ? "home_list_permalink" : primary.length > 0 ? "tweet_testid" : fallback.length > 0 ? "main_article" : "none",
+        selectorCounts: { tweet_testid: primary.length, main_article: fallback.length, home_list_permalink: listRows.size },
       };
     },
     findAuthor: findXAuthor,
@@ -632,6 +635,14 @@ function imageUrls(image) {
       target: { kind: "post", id, permalink: reply.permalink, text,
         author: compactText(parent?.querySelector('[data-testid="User-Name"]')?.innerText).slice(0, 300),
         availability: text ? "captured" : "reference_only" } };
+  }
+
+  function homeListPostRoot(row, urls) {
+    // A Home row can wrap its own article. Use that article as the post root
+    // when the row's independent status link corroborates the wrapper identity.
+    const articles = row.querySelectorAll(":scope > article");
+    if (articles.length === 1 && urls.length === 1 && wrappedPostPermalink(articles[0]) === urls[0]) return articles[0];
+    return row;
   }
 
   function findQuotedPostContainer(container) {
