@@ -2566,7 +2566,7 @@ function bridgeCapabilities() {
 async function bridgeCapabilitiesWithSourceAccess() {
   const permissions = await chrome.permissions.getAll();
   let sources = await sourceAccessReadiness(chrome);
-  if (sources.some(source => source.source === "x" && source.permissionGranted && !source.scriptRegistered)) {
+  if (sources.some(source => ["x", "linkedin"].includes(source.source) && source.permissionGranted && !source.scriptRegistered)) {
     // Unpacked updates can wake the worker with the previous registrations and
     // no install/startup event. Repair the granted scripts before admission.
     sources = (await scheduleSourceAccessReconciliation()).sources;

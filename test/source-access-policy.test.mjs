@@ -78,7 +78,7 @@ test("registered scripts contain packaged logic only for approved sources", () =
 test("reconciliation derives authority from Chrome grants, not message input", async () => {
   const unregistered = [];
   const registered = [];
-  const registeredIds = new Set(allRegisteredSourceScriptIds());
+  const existingScripts = new Map(allRegisteredSourceScriptIds().map(id => [id, { id }]));
   const storageWrites = [];
   const chromeApi = {
     permissions: {
@@ -91,15 +91,15 @@ test("reconciliation derives authority from Chrome grants, not message input", a
     },
     scripting: {
       async getRegisteredContentScripts() {
-        return [...registeredIds].map((id) => ({ id }));
+        return [...existingScripts.values()];
       },
       async unregisterContentScripts(value) {
         unregistered.push(...value.ids);
-        value.ids.forEach((id) => registeredIds.delete(id));
+        value.ids.forEach((id) => existingScripts.delete(id));
       },
       async registerContentScripts(value) {
         registered.push(...value);
-        value.forEach((script) => registeredIds.add(script.id));
+        value.forEach((script) => existingScripts.set(script.id, script));
       },
     },
     storage: {
@@ -152,4 +152,15 @@ test("readiness distinguishes granted permission from registered capture scripts
     reason: "content_script_not_registered",
   });
   assert.equal(readiness.find((item) => item.source === "linkedin").ready, true);
+});
+
+test("a persisted LinkedIn registration from before promotion extraction needs repair", async () => {
+  const [current] = registeredScriptsForSources(["linkedin"]);
+  const stale = { ...current, js: current.js.filter(file => file !== "linkedin-promotion-policy.js") };
+  const chromeApi = {
+    permissions: { getAll: async () => ({ origins: ["https://www.linkedin.com/*"] }) },
+    scripting: { getRegisteredContentScripts: async () => [stale] },
+  };
+  const sources = await sourceAccessReadiness(chromeApi);
+  assert.equal(sources.find(source => source.source === "linkedin").ready, false);
 });
