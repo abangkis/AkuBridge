@@ -244,7 +244,7 @@
 
   // Separate from the legacy guard sample. Dialog reads here never feed its
   // short-circuited decision, and structural hints grant no recovery authority.
-  function inspectSurfaces(menus, dialogs, owner) {
+  function inspectSurfaces(menus, dialogs, owner, sidebarMismatches) {
     const dialogCandidates = dialogs.slice(0, 8);
     const shownDialogs = dialogCandidates.filter(node => {
       const rect = node.getBoundingClientRect();
@@ -263,7 +263,10 @@
         const post = (trigger ?? node).closest(postRoot);
         const ownerRelation = trigger === owner.button || owner.container.contains(trigger ?? node) ? "candidate_post"
           : post ? "other_post" : "unknown";
-        surfaces.push({ kind, slot: surfaces.length, trail: componentTrail(node), ...actionHints(node),
+        const trail = componentTrail(node);
+        const mismatch = kind === "menu" && trail.includes("sidebar") && sidebarMismatches?.get(node);
+        surfaces.push({ kind, slot: surfaces.length, trail, ...actionHints(node),
+          ...(mismatch ? { sidebarPromotionMismatch: mismatch } : {}),
           ownerRelation, triggerBinding: binding, triggerTrail: trigger ? componentTrail(trigger) : [],
           triggerExpanded: expanded === "true" ? true : expanded === "false" ? false : null,
           openState: openState(node, parent, expanded), controlOcclusion: controlOcclusion(node, owner.button) });

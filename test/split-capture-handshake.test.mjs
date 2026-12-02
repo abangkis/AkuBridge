@@ -135,10 +135,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Chrome patch upgrade selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.17.0");
-  assert.equal(manifest.version_name, "0.9.17");
+  assert.equal(manifest.version, "0.9.18.0");
+  assert.equal(manifest.version_name, "0.9.18");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v16.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v17.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);

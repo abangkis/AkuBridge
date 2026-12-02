@@ -594,23 +594,24 @@
       actionLabels.some(label => label === "copy link to post" || label === "embed this post");
   }
 
-  function isLinkedInSidebarPromotion(menu) {
+  function sidebarPromotionMismatch(menu) {
     // LinkedIn renders these inline promotions with menu semantics. Only the
     // verified single-link wrappers in the feed sidebar can be skipped.
-    if (!menu.matches?.('div:not([id], [aria-labelledby], [aria-controls], [aria-owns])') ||
-        !menu.closest('main aside[aria-label="Sidebar"]') ||
-        menu.closest(`nav, article, [role="article"], [role="listitem"], [popover], ${linkedinDialogSelector}`) ||
-        menu.parentElement?.closest('[role="menu"]')) return false;
+    if (!menu.matches?.('div:not([id], [aria-labelledby], [aria-controls], [aria-owns])')) return "wrapper";
+    if (!menu.closest('main aside[aria-label="Sidebar"]')) return "sidebar_scope";
+    if (menu.closest(`nav, article, [role="article"], [role="listitem"], [popover], ${linkedinDialogSelector}`) ||
+        menu.parentElement?.closest('[role="menu"]')) return "interactive_context";
 
     const actions = menu.querySelectorAll('a, button, input, select, textarea, summary, [role^="menuitem"], ' +
       '[role="option"], [role="link"], [role="button"], [role="menu"], [popover], [contenteditable="true"], [tabindex]');
-    if (actions.length !== 1 || !actions[0].matches('a[href]')) return false;
+    if (actions.length !== 1 || !actions[0].matches('a[href]')) return "action_shape";
     try {
       const url = new URL(actions[0].href);
-      return url.origin === "https://www.linkedin.com" && !url.username && !url.password &&
-        (url.pathname === "/campaignmanager/claim-promo/" || url.pathname === "/premium/products/");
+      if (url.origin !== "https://www.linkedin.com" || url.username || url.password) return "link_origin";
+      if (url.pathname !== "/campaignmanager/claim-promo/" && url.pathname !== "/premium/products/") return "link_path";
+      return null;
     } catch {
-      return false;
+      return "invalid_link";
     }
   }
 
@@ -629,7 +630,12 @@
     const allMenus = () => [...document.querySelectorAll('[role="menu"]')];
     const allDialogs = () => [...document.querySelectorAll(linkedinDialogSelector)];
     const visible = nodes => nodes.filter(node => helpers.isVisibleInViewport(node));
-    const visibleRecoveryMenus = () => visible(allMenus()).filter(menu => !isLinkedInSidebarPromotion(menu));
+    const sidebarMismatches = new WeakMap();
+    const visibleRecoveryMenus = () => visible(allMenus()).filter(menu => {
+      const mismatch = sidebarPromotionMismatch(menu);
+      if (mismatch) sidebarMismatches.set(menu, mismatch);
+      return Boolean(mismatch);
+    });
     const menuEntries = (menu, visibleOnly = true) => [...menu.querySelectorAll('a[href], [role="menuitem"][href]')]
       .filter(node => !visibleOnly || helpers.isVisibleInViewport(node))
       .map(node => ({ url: globalThis.AkuLinkedInPermalinkPolicy?.canonicalFromEvidence(node.href),
@@ -672,7 +678,7 @@
         const result = unavailable("An existing menu or dialog prevents exclusive post recovery.");
         try {
           result.blockerDiagnostic = diagnostic?.recordBlocker(visibleMenus, visibleDialogs, owner, helpers, diagnosticCandidateIndex,
-            () => diagnostic.inspectSurfaces(visibleMenus, visibleDialogs ?? allDialogs(), owner));
+            () => diagnostic.inspectSurfaces(visibleMenus, visibleDialogs ?? allDialogs(), owner, sidebarMismatches));
           const priorRecoveryMenus = helpers.diagnosticMenuTracker?.correlate(visibleMenus, owner);
           if (priorRecoveryMenus?.length && result.blockerDiagnostic) result.blockerDiagnostic.priorRecoveryMenus = priorRecoveryMenus;
         }
