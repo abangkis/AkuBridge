@@ -250,6 +250,7 @@ test("generic platform-origin contract preserves kind and object scope", () => {
 test("every source exposes platform origin labels through one presentation field", () => {
   const context = createBrowserContext();
   runScript(context, "source-adapter-runtime.js");
+  runScript(context, "linkedin-promotion-policy.js");
   runScript(context, path.join("adapters", "x-adapter.js"));
   runScript(context, path.join("adapters", "linkedin-adapter.js"));
   runScript(context, path.join("adapters", "facebook-adapter.js"));

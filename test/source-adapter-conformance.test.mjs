@@ -21,6 +21,7 @@ for (const source of ["x", "linkedin"]) {
     } }, URL });
     context.globalThis = context;
     run(context, "source-adapter-runtime.js");
+    if (source === "linkedin") run(context, "linkedin-promotion-policy.js");
     run(context, `adapters/${source}-adapter.js`);
     const adapter = context.AkuSourceAdapters.get(source);
     const discovery = adapter.discoverCandidates({ compactText, uniqueElements: (items) => [...new Set(items)] });

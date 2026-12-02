@@ -86,6 +86,7 @@ const SOURCE_ACCESS = Object.freeze({
           "capture-primitives.js",
           "bounded-capture-policy.js",
           "capture-quality-policy.js",
+          "linkedin-promotion-policy.js",
           "linkedin-permalink-policy.js",
           "linkedin-timestamp-policy.js",
           LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT,

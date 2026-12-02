@@ -29,7 +29,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     displayName: "LinkedIn",
     adapterVersion: "linkedin-dom-v24",
     adapterScript: "adapters/linkedin-adapter.js",
-    supportScripts: Object.freeze(["linkedin-permalink-policy.js", "linkedin-timestamp-policy.js", LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, ANCHOR_GEOMETRY_SCRIPT, ...LINKEDIN_DOM_SHADOW_SCRIPTS]),
+    supportScripts: Object.freeze(["linkedin-promotion-policy.js", "linkedin-permalink-policy.js", "linkedin-timestamp-policy.js", LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, ANCHOR_GEOMETRY_SCRIPT, ...LINKEDIN_DOM_SHADOW_SCRIPTS]),
     ...feedRoutes.linkedin,
     matchPatterns: Object.freeze(["https://www.linkedin.com/*"]),
     nativePostPath: /\/(?:posts\/|feed\/update\/)/,

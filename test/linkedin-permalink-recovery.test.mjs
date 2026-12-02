@@ -72,6 +72,7 @@ test("LinkedIn recovers a native permalink through bounded embed dialog evidence
   };
   const context = browserContext(document);
   run(context, "source-adapter-runtime.js");
+  run(context, "linkedin-promotion-policy.js");
   run(context, "linkedin-permalink-policy.js");
   run(context, "anchor-geometry.js");
   run(context, path.join("adapters", "linkedin-adapter.js"));
@@ -135,6 +136,7 @@ test("LinkedIn keeps direct menu URN recovery ahead of embed interaction", async
   };
   const context = browserContext(document);
   run(context, "source-adapter-runtime.js");
+  run(context, "linkedin-promotion-policy.js");
   run(context, "linkedin-permalink-policy.js");
   run(context, "anchor-geometry.js");
   run(context, path.join("adapters", "linkedin-adapter.js"));

@@ -223,7 +223,7 @@
       const attributionText = afterAuthor.find((line) =>
         /\b(?:Promoted|Partnership with)\b/i.test(line) || /^with\s+.+?\s*[\u2022\u00b7]/i.test(line),
       ) ?? "";
-      const promoted = lines.some((line) => /\bPromoted\b/i.test(line));
+      const promoted = globalThis.AkuLinkedInPromotionPolicy.isPromotedPost(lines);
       const socialAvatar = socialContext
         ? [...container.querySelectorAll('a[href*="/in/"] img')]
             .find((image) => {
@@ -594,27 +594,6 @@
       actionLabels.some(label => label === "copy link to post" || label === "embed this post");
   }
 
-  function sidebarPromotionMismatch(menu) {
-    // LinkedIn renders these inline promotions with menu semantics. Only the
-    // verified single-link wrappers in the feed sidebar can be skipped.
-    if (!menu.matches?.('div:not([id], [aria-labelledby], [aria-controls], [aria-owns])')) return "wrapper";
-    if (!menu.closest('main aside[aria-label="Sidebar"]')) return "sidebar_scope";
-    if (menu.closest(`nav, article, [role="article"], [role="listitem"], [popover], ${linkedinDialogSelector}`) ||
-        menu.parentElement?.closest('[role="menu"]')) return "interactive_context";
-
-    const actions = menu.querySelectorAll('a, button, input, select, textarea, summary, [role^="menuitem"], ' +
-      '[role="option"], [role="link"], [role="button"], [role="menu"], [popover], [contenteditable="true"], [tabindex]');
-    if (actions.length !== 1 || !actions[0].matches('a[href]')) return "action_shape";
-    try {
-      const url = new URL(actions[0].href);
-      if (url.origin !== "https://www.linkedin.com" || url.username || url.password) return "link_origin";
-      if (url.pathname !== "/campaignmanager/claim-promo/" && url.pathname !== "/premium/products/") return "link_path";
-      return null;
-    } catch {
-      return "invalid_link";
-    }
-  }
-
   function validateLinkedInRecoveredPermalink(container, recovered) {
     const proof = permalinkRecoveryOwners.get(recovered);
     if (!proof || proof.url !== recovered.url || proof.owner.container !== container ||
@@ -632,7 +611,7 @@
     const visible = nodes => nodes.filter(node => helpers.isVisibleInViewport(node));
     const sidebarMismatches = new WeakMap();
     const visibleRecoveryMenus = () => visible(allMenus()).filter(menu => {
-      const mismatch = sidebarPromotionMismatch(menu);
+      const mismatch = globalThis.AkuLinkedInPromotionPolicy.sidebarPromotionMismatch(menu, linkedinDialogSelector);
       if (mismatch) sidebarMismatches.set(menu, mismatch);
       return Boolean(mismatch);
     });
