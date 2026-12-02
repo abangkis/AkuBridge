@@ -4,14 +4,21 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { CAPTURE_DECISION_SCRIPTS } from "../source-access-policy.js";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const source = fs.readFileSync(path.join(projectRoot, "capture-primitives.js"), "utf8");
 
-function primitives() {
+function primitives(messages) {
   const context = vm.createContext({ URL, setTimeout });
   context.globalThis = context;
   vm.runInContext(source, context, { filename: "capture-primitives.js" });
+  if (messages) {
+    context.chrome = { runtime: { sendMessage: async message => { messages.push(message); return { ok: true }; } } };
+    for (const file of CAPTURE_DECISION_SCRIPTS) {
+      vm.runInContext(fs.readFileSync(path.join(projectRoot, file), "utf8"), context);
+    }
+  }
   return context.AkuCapturePrimitives;
 }
 
@@ -355,8 +362,9 @@ test("primary and quote identity helpers report ambiguity and conflicts without 
   assert.equal(api.resolveQuoteIdentity({ primaryId: "1", explicitQuoteIds: [{ toString: () => "2" }] }).status, "unknown");
 });
 
-test("X Home root selection requires one corroborated article and excludes quoted elements", () => {
-  const api = primitives();
+test("X Home root selection requires one corroborated article and excludes quoted elements", async () => {
+  const messages = [];
+  const api = primitives(messages);
   const url = "https://x.com/author/status/123";
   const quote = { contains: node => node === quotedText };
   const quotedText = {}, ownText = {};
@@ -373,4 +381,9 @@ test("X Home root selection requires one corroborated article and excludes quote
   assert.equal(api.xHomeListPostRoot(row, ["https://x.com/other/status/456"]), row);
   assert.equal(api.xQuotedPostRoot(article), quote);
   assert.equal(api.xFirstOwnElement(article, '[data-testid="tweetText"]'), ownText);
+  await new Promise(setImmediate);
+  assert.deepEqual(messages.map(({ type, event }) => [type, event.operation, event.outcome, event.sequence]),
+    ["matched_article", "row_link_count", "row_identity_mismatch", "explicit_quote"].map((outcome, i) =>
+      ["AKU_BRIDGE_CAPTURE_DECISION", "x_post_roots", outcome, i + 1]));
+  assert.doesNotMatch(JSON.stringify(messages), /x\.com|author|123|456/);
 });

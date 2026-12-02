@@ -64,7 +64,10 @@ test("recovery trusts only the two exact AkuBrowser loopback origins", () => {
     "http://127.0.0.1:11122/*",
     "http://localhost:11122/*",
   ]);
-  assert.deepEqual(AKU_BROWSER_TAB_BRIDGE_FILES, ["split-capture-host.js", "aku-browser-tab-bridge.js"]);
+  assert.deepEqual(AKU_BROWSER_TAB_BRIDGE_FILES, [
+    "diagnostics/state-core.js", "diagnostics/recorder.js", "diagnostics/capture-decisions.js",
+    "split-capture-host.js", "aku-browser-tab-bridge.js",
+  ]);
   assert.equal(isTrustedAkuBrowserTab({ id: 1, url: "http://127.0.0.1:11122/" }), true);
   assert.equal(isTrustedAkuBrowserTab({ id: 2, url: "http://localhost:11122/settings" }), true);
   for (const url of [

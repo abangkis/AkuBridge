@@ -6,21 +6,27 @@ import vm from "node:vm";
 const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
 const script = manifest.content_scripts.find(entry => entry.js.includes("aku-browser-tab-bridge.js")).js
   .map(file => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8")).join("\n");
-function hostFixture(send, request = () => new Promise(() => {})) {
-  let tick, onMessage, stopped = false;
+function hostFixture(send, request = () => new Promise(() => {}), diagnosticReply = { ok: true }) {
+  let tick, onMessage, onTimeout, stopped = false;
   const status = { dataset: {}, textContent: "" };
+  const diagnostics = [], local = [];
   const context = vm.createContext({
     window: { location: { origin: "http://127.0.0.1:11122", pathname: "/split-capture-host", hash: `#${"a".repeat(64)}` }, addEventListener: () => {} },
     document: { readyState: "complete", getElementById: () => status },
-    chrome: { runtime: { id: "bridge", sendMessage: send, onMessage: { addListener(fn) { onMessage = fn; } } } },
+    chrome: { runtime: { id: "bridge", sendMessage(message) {
+      if (message.type !== "AKU_BRIDGE_CAPTURE_DECISION") return send(message);
+      diagnostics.push(message.event);
+      return Promise.resolve(diagnosticReply);
+    }, onMessage: { addListener(fn) { onMessage = fn; } } } },
+    console: { info: (...row) => local.push(row) },
     setInterval: (fn) => { tick = fn; return 1; },
     clearInterval: () => { stopped = true; },
-    setTimeout: () => 2, clearTimeout: () => {},
+    setTimeout: fn => { onTimeout = fn; return 2; }, clearTimeout: () => {},
     fetch: request, AbortController, TextDecoder,
   });
   const inject = () => vm.runInContext(script, context);
   inject();
-  return { status, onMessage, inject, tick: () => tick(), stopped: () => stopped };
+  return { status, onMessage, inject, diagnostics, local, tick: () => tick(), timeout: () => onTimeout(), stopped: () => stopped };
 }
 
 test("startup receipts distinguish script entry from worker delivery while bootstrap is pending", () => {
@@ -42,6 +48,15 @@ test("reinjection into the same capture document keeps its pending handshake", (
   assert.equal(f.status.dataset.akuScriptStarted, "1");
 });
 
+test("a worker receipt without a CONNECT response still records a timeout", async () => {
+  const f = hostFixture(() => new Promise(() => {}));
+  f.onMessage({ type: "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT" }, { id: "bridge" });
+  f.timeout();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.diagnostics.map(event => event.outcome), ["started", "pending", "received", "timeout", "scheduled"]);
+  assert.equal(f.status.dataset.state, "retrying");
+});
+
 test("pre-split worker's undefined response becomes a bounded visible failure", async () => {
   let calls = 0;
   const f = hostFixture(async () => { calls++; return undefined; });
@@ -53,6 +68,27 @@ test("pre-split worker's undefined response becomes a bounded visible failure", 
   assert.equal(f.status.dataset.state, "failed");
   assert.match(f.status.textContent, /reload AkuBridge/);
   assert.doesNotMatch(f.status.textContent, /a{64}/);
+  assert.deepEqual(f.diagnostics.map(e => [e.sequence, e.outcome]), [
+    [1, "started"], [2, "pending"], [3, "not_acknowledged"], [4, "scheduled"], [5, "exhausted"],
+  ]);
+  assert.doesNotMatch(JSON.stringify(f.diagnostics), /a{64}|127\.0\.0\.1/);
+});
+
+test("host retains local diagnostics if the worker rejects telemetry and recovers from send failure", async () => {
+  let calls = 0;
+  const f = hostFixture(async () => {
+    if (!calls++) throw Error("private failure detail");
+    return { ok: true };
+  }, undefined, { ok: false });
+  await new Promise(setImmediate);
+  f.onMessage({ type: "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT" }, { id: "bridge" });
+  await f.tick();
+  await new Promise(setImmediate);
+  assert.equal(f.status.dataset.state, "connected");
+  assert.deepEqual(f.local.map(([marker, e]) => [marker, e.operation, e.outcome]),
+    ["started", "pending", "send_failed", "scheduled", "received", "accepted", "recovered"]
+      .map(outcome => ["bridge_activity", "capture_host", outcome]));
+  assert.doesNotMatch(JSON.stringify(f.local), /private failure detail|a{64}/);
 });
 
 test("network wake reconnects a suspended worker without running any host timer", async () => {
@@ -99,10 +135,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Chrome patch upgrade selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.16.0");
-  assert.equal(manifest.version_name, "0.9.16");
+  assert.equal(manifest.version, "0.9.17.0");
+  assert.equal(manifest.version_name, "0.9.17");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v15.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v16.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);

@@ -1,0 +1,69 @@
+(() => {
+  if (globalThis.AkuCaptureDecisionDiagnostics) return;
+  const phases = {
+    x_post_roots: {
+      post_root: ["matched_article", "row_article_count", "row_link_count", "row_identity_mismatch"],
+      quote_root: ["explicit_quote", "wrapped_article", "home_card", "text_link", "none"],
+    },
+    background_lease: {
+      inspect: ["nonterminal", "terminal", "missing", "auth_denied", "request_failed", "invalid_response"],
+      source_cleanup: ["verified", "unverified"],
+      decision: ["continue", "wait", "retire", "release"],
+      terminal_cleanup: ["verified", "unverified"],
+    },
+    capture_host: {
+      entry: ["started"],
+      worker_receipt: ["received"],
+      connect: ["pending", "accepted", "not_acknowledged", "timeout", "send_failed"],
+      retry: ["scheduled", "exhausted", "recovered"],
+    },
+  };
+
+  const messageType = "AKU_BRIDGE_CAPTURE_DECISION";
+  function write(event) {
+    try { console.info("bridge_activity", event); } catch { /* Best effort. */ }
+  }
+
+  function publish(event) {
+    if (event.operation === "background_lease" || !globalThis.chrome?.runtime?.sendMessage) {
+      write(event);
+      return;
+    }
+    // Defer the observation until after the caller dispatches the real CONNECT.
+    void Promise.resolve().then(() => chrome.runtime.sendMessage({ type: messageType, event }))
+      .then(reply => { if (reply?.ok !== true) write(event); }, () => write(event));
+  }
+
+  function receive(event, expectedOperation) {
+    if (!["capture_host", "x_post_roots"].includes(expectedOperation) || event?.operation !== expectedOperation) return false;
+    const { phase, outcome, sequence } = event;
+    const vocabulary = phases[expectedOperation];
+    if (typeof phase !== "string" || !Object.hasOwn(vocabulary, phase) || !vocabulary[phase].includes(outcome) ||
+        !Number.isSafeInteger(sequence) || sequence < 1) return false;
+    write({ operation: expectedOperation, phase, sequence, outcome });
+    return true;
+  }
+
+  function create(operation) {
+    if (!Object.hasOwn(phases, operation)) return;
+    const vocabulary = phases[operation];
+    const observed = new Map();
+    let recorder;
+    return (phase, outcome) => {
+      try {
+        if (!Object.hasOwn(vocabulary, phase) || !vocabulary[phase].includes(outcome)) return;
+        // A document can inspect the same DOM shapes hundreds of times. For
+        // lifecycle operations retain transitions, including failure recovery.
+        const key = operation === "x_post_roots" ? outcome : phase;
+        if (observed.get(key) === outcome) return;
+        recorder ??= globalThis.AkuDiagnosticRecorder.create(operation);
+        recorder.advance(phase);
+        recorder.disposition(outcome);
+        const { location, sequence, disposition } = recorder.snapshot();
+        publish({ ...location, sequence, outcome: disposition });
+        observed.set(key, outcome);
+      } catch { /* Diagnostics cannot interrupt capture or cleanup. */ }
+    };
+  }
+  globalThis.AkuCaptureDecisionDiagnostics = Object.freeze({ create, receive, messageType });
+})();

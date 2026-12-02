@@ -171,31 +171,40 @@
     return [...urls];
   }
 
+  let rootReporter;
+  function observedRoot(phase, outcome, element) {
+    rootReporter ??= globalThis.AkuCaptureDecisionDiagnostics?.create("x_post_roots");
+    rootReporter?.(phase, outcome);
+    return element;
+  }
+
   function xHomeListPostRoot(row, urls) {
     // A Home row can wrap its own article. Use that article as the post root
     // when the row's independent status link corroborates the wrapper identity.
     const articles = row.querySelectorAll(":scope > article");
-    if (articles.length === 1 && urls.length === 1 && xWrappedPostPermalink(articles[0]) === urls[0]) return articles[0];
-    return row;
+    if (articles.length !== 1) return observedRoot("post_root", "row_article_count", row);
+    if (urls.length !== 1) return observedRoot("post_root", "row_link_count", row);
+    if (xWrappedPostPermalink(articles[0]) === urls[0]) return observedRoot("post_root", "matched_article", articles[0]);
+    return observedRoot("post_root", "row_identity_mismatch", row);
   }
 
   function xQuotedPostRoot(container) {
     const explicit = container.querySelector('[data-testid="quoteTweet"]');
-    if (explicit) return explicit;
+    if (explicit) return observedRoot("quote_root", "explicit_quote", explicit);
     const nestedPost = [...(container.querySelectorAll?.("article") ?? [])]
       .find((article) => xWrappedPostPermalink(article));
-    if (nestedPost) return nestedPost;
+    if (nestedPost) return observedRoot("quote_root", "wrapped_article", nestedPost);
     if (container.tagName === 'DIV' && container.matches?.(xHomeListRowSelector)) {
       const nested = [...container.querySelectorAll('[role="link"]')].find(card =>
         card.querySelector('div[dir="auto"].whitespace-pre-wrap') && card.querySelector('a[href*="/status/"]'));
-      if (nested) return nested;
+      if (nested) return observedRoot("quote_root", "home_card", nested);
     }
     const textRoots = [...container.querySelectorAll('[data-testid="tweetText"]')];
     for (const textRoot of textRoots) {
       const quoted = textRoot.closest?.('[role="link"]');
-      if (quoted && quoted !== container && container.contains(quoted)) return quoted;
+      if (quoted && quoted !== container && container.contains(quoted)) return observedRoot("quote_root", "text_link", quoted);
     }
-    return null;
+    return observedRoot("quote_root", "none", null);
   }
 
   function xFirstOwnElement(container, selector, quote = xQuotedPostRoot(container)) {

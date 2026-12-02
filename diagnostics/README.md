@@ -47,6 +47,25 @@ step. Unknown causes use `unavailable`. The adapter emits on the issue paths
 and reads no message text, tab URL, tokens or stack trace. Split capture
 continues to use `capture_activity` and its existing action correlation.
 
+### Capture decisions
+
+Filter the extension service-worker console for `bridge_activity` and inspect
+`operation`. The three components use `capture-decisions.js`, backed by
+`AkuDiagnosticRecorder` and the shared state core.
+
+| Operation | What to inspect | Scope of sequence |
+| --- | --- | --- |
+| `x_post_roots` | `post_root` explains why the Home row or its article was selected. `quote_root` identifies the first matching quote shape or `none`. | One document. Each distinct shape or fallback is sampled once. |
+| `background_lease` | `inspect` records the session check. `decision` records the selected action. `source_cleanup` and `terminal_cleanup` report whether the corresponding receipt passed validation. | One active lease in a worker instance. |
+| `capture_host` | `worker_receipt=received` means the worker received CONNECT. `connect=accepted` means the host received a positive response. Failures distinguish timeout, message failure and missing acknowledgement. `retry` records scheduling, exhaustion or recovery. | One capture-host document, including retries. |
+
+The host and lease reporters suppress repeated outcomes within each phase.
+The content scripts forward events to the worker on a best-effort basis.
+When delivery fails or the worker declines the event, inspect the originating
+tab's console using the same filter. The receiver checks the sending extension,
+top-level tab and allowed origin for the operation. It projects only
+`operation`, `phase`, `outcome` and `sequence`. The console trace is volatile.
+
 The Go native host uses AI4UDiagnostics `v0.1.0-alpha.4`, which requires Go
 1.25.0 or later. Read its stderr as newline-delimited JSON. Filter by
 `operation=native_host` and the existing `event` name. Request events include

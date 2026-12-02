@@ -33,7 +33,7 @@ test("worker entry reports startup, installation, permission and alarm failures 
   const previous = globalThis.chrome;
   t.after(() => { if (previous === undefined) delete globalThis.chrome; else globalThis.chrome = previous; });
   globalThis.chrome = {
-    runtime: { id: "fixture", getManifest: () => ({ version: "0.9.16" }),
+    runtime: { id: "fixture", getManifest: () => ({ version: "0.9.17" }),
       sendNativeMessage: unavailable, onInstalled: on("install"), onStartup: on("startup"), onMessage: on("message") },
     alarms: { create: async () => {}, clear: async () => {}, onAlarm: on("alarm") },
     storage: { local: { get: unavailable, set: unavailable }, session: { get: async () => ({}), set: async () => {} } },
@@ -59,4 +59,27 @@ test("worker entry reports startup, installation, permission and alarm failures 
     assert.ok(phases.includes(expected), expected);
   }
   assert.doesNotMatch(JSON.stringify(rows), /private tab/);
+  await t.test("worker routes content diagnostics by sender and projects only allowed fields", sub => {
+    const info = sub.mock.method(console, "info", () => {});
+    const source = { id: "fixture", frameId: 0, tab: { id: 11 }, url: "https://x.com/home" };
+    const host = { ...source, url: "http://localhost:11122/split-capture-host#private" };
+    const event = { operation: "x_post_roots", phase: "quote_root", outcome: "none", sequence: 2 };
+    const send = (payload, sender) => {
+      let result;
+      listeners.message({ type: "AKU_BRIDGE_CAPTURE_DECISION", event: payload }, sender, response => { result = response; });
+      return result.ok;
+    };
+    assert.equal(send({ ...event, url: "private" }, source), true);
+    assert.equal(send(event, host), false);
+    assert.equal(send({ ...event, outcome: "private" }, source), false);
+    assert.equal(send({ ...event, sequence: -1 }, source), false);
+    assert.equal(send(event, { ...source, frameId: 1 }), false);
+    assert.equal(send(event, { ...source, id: "foreign" }), false);
+    const handshake = { operation: "capture_host", phase: "entry", outcome: "started", sequence: 1 };
+    assert.equal(send(handshake, host), true);
+    assert.equal(send(handshake, { ...host, url: "http://localhost:11122/settings" }), false);
+    assert.deepEqual(info.mock.calls.map(call => call.arguments), [
+      ["bridge_activity", event], ["bridge_activity", handshake],
+    ]);
+  });
 });

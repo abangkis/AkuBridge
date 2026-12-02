@@ -2,8 +2,11 @@ export const SOURCE_ACCESS_STATE_KEY = "akuBrowserSourceAccess";
 export const SOURCE_ACCESS_SELECTION_KEY = "akuBrowserSourceAccessSelection";
 export const SOURCE_ACCESS_SELECTION_SCHEMA_VERSION = 2;
 export const SOURCE_DISCLOSURE_VERSION = 1;
+export const CAPTURE_DECISION_SCRIPTS = Object.freeze([
+  "diagnostics/state-core.js", "diagnostics/recorder.js", "diagnostics/capture-decisions.js",
+]);
 export const DIAGNOSTIC_SCRIPTS = Object.freeze([
-  "diagnostics/state-core.js", "diagnostics/recorder.js", "diagnostics/bridge-contract.js", "diagnostics/chrome-transport.js",
+  ...CAPTURE_DECISION_SCRIPTS, "diagnostics/bridge-contract.js", "diagnostics/chrome-transport.js",
 ]);
 export const X_REPLY_DIAGNOSTIC_SCRIPT = "diagnostics/x-reply.js";
 export const LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT = "diagnostics/linkedin-recovery.js";

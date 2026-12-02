@@ -20,9 +20,12 @@
     else write();
   };
   mark("akuScriptStarted");
+  const report = globalThis.AkuCaptureDecisionDiagnostics?.create("capture_host");
+  report?.("entry", "started");
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (sender.id === chrome.runtime.id && message?.type === "AKU_BRIDGE_SPLIT_CONNECT_RECEIPT") {
       mark("akuWorkerReceived");
+      report?.("worker_receipt", "received");
     }
   });
   let failures = 0;
@@ -74,23 +77,35 @@
     if (inFlight) return;
     inFlight = true;
     let timeout;
+    let failure = "send_failed";
     try {
       const response = await Promise.race([
         chrome.runtime.sendMessage({ type: "AKU_BRIDGE_SPLIT_CAPTURE_CONNECT", key }),
-        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("capture handshake timeout")), 8000); }),
+        new Promise((_, reject) => { timeout = setTimeout(() => {
+          failure = "timeout";
+          reject(new Error("capture handshake timeout"));
+        }, 8000); }),
       ]);
-      if (response?.ok !== true) throw new Error("capture handshake not acknowledged");
+      if (response?.ok !== true) {
+        failure = "not_acknowledged";
+        throw new Error("capture handshake not acknowledged");
+      }
+      report?.("connect", "accepted");
+      if (failures) report?.("retry", "recovered");
       failures = 0;
       showStatus("connected", "Capture extension connected. Keep this host window open.");
       void watchWake();
     } catch {
+      report?.("connect", failure);
       failures++;
       if (failures >= 6) {
+        report?.("retry", "exhausted");
         clearInterval(retryTimer);
         stopped = true;
         wakeStream?.abort();
         showStatus("failed", "Capture extension could not connect. Update or reload AkuBridge in this capture profile, then restart AkuBrowser. Sign-ins have been preserved.");
       } else {
+        report?.("retry", "scheduled");
         showStatus("retrying", `Capture extension not ready; retry ${failures}/6. The running extension may need an update or reload.`);
       }
     } finally {
@@ -104,5 +119,6 @@
     clearInterval(retryTimer);
     wakeStream?.abort();
   }, { once: true });
+  report?.("connect", "pending");
   void connect();
 })();

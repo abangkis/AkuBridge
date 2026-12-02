@@ -333,6 +333,15 @@ chrome.permissions.onRemoved.addListener(() => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === globalThis.AkuCaptureDecisionDiagnostics.messageType) {
+    let operation;
+    if (sender.id === chrome.runtime.id && sender.frameId === 0 && Number.isInteger(sender.tab?.id)) {
+      if (isTrustedXSourceContentSender(sender)) operation = "x_post_roots";
+      else if (isAkuBrowserOrigin(sender.url) && new URL(sender.url).pathname === "/split-capture-host") operation = "capture_host";
+    }
+    sendResponse({ ok: globalThis.AkuCaptureDecisionDiagnostics.receive(message.event, operation) });
+    return false;
+  }
   if (message?.type === "AKU_BRIDGE_CAPTURE_JOURNAL") {
     if (sender.frameId !== 0 || !isAkuBrowserOrigin(sender.url)) {
       sendResponse({ ok: false, message: "Capture journal request rejected: invalid AkuBrowser page." });

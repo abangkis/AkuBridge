@@ -1496,7 +1496,9 @@ function bindBackgroundLeaseRelease(realm) {
 test("background polling after worker restart reaches pending commands only after the old lease is verified", async (t) => {
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const poll = worker.slice(worker.indexOf("async function pollBackgroundDispatch("), worker.indexOf("function backgroundDispatchStageError("));
-  for (const pending of [false, true]) await t.test(pending ? "ambiguous old lease remains blocked" : "retired old lease no longer starves dispatch", async () => {
+  for (const pending of [false, true]) await t.test(pending ? "ambiguous old lease remains blocked" : "retired old lease no longer starves dispatch", async subtest => {
+    const rows = [];
+    subtest.mock.method(console, "info", (...args) => rows.push(args));
     const chrome = fakeChrome();
     const runtime = createManagedCaptureWindowRuntime(chrome);
     const old = (await runtime.prepare("x", { leaseId: "lease-A" })).tab;
@@ -1519,6 +1521,9 @@ test("background polling after worker restart reaches pending commands only afte
     assert.equal(paths.some(path => path.endsWith("/commands/pending")), !pending);
     const config = (await chrome.storage.local.get(key))[key];
     assert.equal(config.activeLeaseId, pending ? "lease-A" : undefined);
+    assert.deepEqual(rows, [
+      ["inspect", "terminal"], ["decision", "release"], ["terminal_cleanup", pending ? "unverified" : "verified"],
+    ].map(([phase, outcome], i) => ["bridge_activity", { operation: "background_lease", sequence: i + 1, phase, outcome }]));
     assert.equal((await chrome.tabs.get(81)).id, 81);
     assert.deepEqual((await chrome.storage.local.get(CAPTURE_WINDOW_STORAGE_KEY))[CAPTURE_WINDOW_STORAGE_KEY], current);
   });
