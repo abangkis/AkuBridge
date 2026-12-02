@@ -1,3 +1,4 @@
+import { createBackgroundLeaseReleaser, nextLeaseAction } from "../background-lease-release.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1471,9 +1472,29 @@ test("successful inventory retires absent old-generation records during readines
   assert.equal(rows.filter(row => row.leaseId === "lease-A").every(row => row.status === "closed"), true);
 });
 
+test("background lease decisions distinguish pending source cleanup from terminal retirement", () => {
+  const native = { runs: [{ captureCollector: "headless" }] };
+  assert.equal(nextLeaseAction(native, false, false), "continue");
+  assert.equal(nextLeaseAction(native, false, true), "wait");
+  assert.equal(nextLeaseAction(native, true, false), "retire");
+  assert.equal(nextLeaseAction({ runs: [] }, true, false), "release");
+  assert.equal(nextLeaseAction(null, true, false), "release");
+});
+
+function bindBackgroundLeaseRelease(realm) {
+  return createBackgroundLeaseReleaser({
+    chrome: realm.chrome,
+    managedCaptureWindow: realm.managedCaptureWindow,
+    bridgeHeaders: realm.bridgeHeaders,
+    postCaptureSurfaceEvents: realm.postCaptureSurfaceEvents,
+    configKey: realm.BACKGROUND_DISPATCH_CONFIG_KEY,
+    alarmName: realm.BACKGROUND_DISPATCH_ALARM,
+    request: realm.fetch,
+  });
+}
+
 test("background polling after worker restart reaches pending commands only after the old lease is verified", async (t) => {
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
-  const release = worker.slice(worker.indexOf("async function releaseTerminalBackgroundLease("), worker.indexOf("async function refreshBackgroundHeartbeat("));
   const poll = worker.slice(worker.indexOf("async function pollBackgroundDispatch("), worker.indexOf("function backgroundDispatchStageError("));
   for (const pending of [false, true]) await t.test(pending ? "ambiguous old lease remains blocked" : "retired old lease no longer starves dispatch", async () => {
     const chrome = fakeChrome();
@@ -1488,11 +1509,12 @@ test("background polling after worker restart reaches pending commands only afte
     const realm = vm.createContext({ chrome, managedCaptureWindow: createManagedCaptureWindowRuntime(chrome),
       BACKGROUND_DISPATCH_CONFIG_KEY: key, backgroundDispatching: false,
       bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => true,
-      isVerifiedSurfaceCleanupReceipt, postCaptureSurfaceEvents: async () => {}, sessionUsesBrowserCapture: () => true,
+      postCaptureSurfaceEvents: async () => {},
       fetch: async url => { paths.push(url); return url.endsWith("/commands/pending")
         ? { status: 204 } : { status: 200, ok: true, json: async () => ({ session: { status: "completed", runs: [] } }) }; },
     });
-    vm.runInContext(release + poll, realm);
+    realm.releaseTerminalBackgroundLease = bindBackgroundLeaseRelease(realm);
+    vm.runInContext(poll, realm);
     await vm.runInContext("pollBackgroundDispatch()", realm);
     assert.equal(paths.some(path => path.endsWith("/commands/pending")), !pending);
     const config = (await chrome.storage.local.get(key))[key];
@@ -1513,7 +1535,6 @@ test("restored background polling dispatches a new capture while the previous of
   await chrome.storage.local.set({ [key]: { endpoint, token: "x".repeat(32), activeLeaseId: "old" } });
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const restoreAndPoll = worker.slice(worker.indexOf("async function restoreBackgroundDispatch("), worker.indexOf("function backgroundDispatchStageError("));
-  const release = worker.slice(worker.indexOf("async function releaseTerminalBackgroundLease("), worker.indexOf("async function refreshBackgroundHeartbeat("));
   let alarmRestored = false;
   chrome.alarms = { create: async () => { alarmRestored = true; } };
   let next;
@@ -1521,8 +1542,8 @@ test("restored background polling dispatches a new capture while the previous of
     chrome, BACKGROUND_DISPATCH_CONFIG_KEY: key, BACKGROUND_DISPATCH_ALARM: "dispatch",
     managedCaptureWindow: createManagedCaptureWindowRuntime(chrome), backgroundDispatching: false,
     assertEndpoint: () => {}, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => true,
-    postCaptureSurfaceEvents: async () => {}, sessionUsesBrowserCapture: () => true,
-    isVerifiedSurfaceCleanupReceipt, reloadCoordinator: { run: task => task() }, queueBackgroundSessionPump: async () => {},
+    postCaptureSurfaceEvents: async () => {},
+    reloadCoordinator: { run: task => task() }, queueBackgroundSessionPump: async () => {},
     fetch: async path => ({ status: 200, ok: true, json: async () => path.endsWith("/commands/pending")
       ? { runId: "next-run" } : { session: { status: "completed", runs: [] } } }),
     dispatchRun: async ({ runId }) => {
@@ -1530,7 +1551,8 @@ test("restored background polling dispatches a new capture while the previous of
       next = (await runtime.prepare("instagram", { leaseId: "next" })).tab;
     },
   });
-  vm.runInContext(release + restoreAndPoll, realm);
+  realm.releaseTerminalBackgroundLease = bindBackgroundLeaseRelease(realm);
+  vm.runInContext(restoreAndPoll, realm);
   assert.equal(await vm.runInContext("restoreBackgroundDispatch()", realm), true);
   await vm.runInContext("pollBackgroundDispatch()", realm);
   assert.ok(alarmRestored);

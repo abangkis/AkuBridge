@@ -33,7 +33,7 @@ test("worker entry reports startup, installation, permission and alarm failures 
   const previous = globalThis.chrome;
   t.after(() => { if (previous === undefined) delete globalThis.chrome; else globalThis.chrome = previous; });
   globalThis.chrome = {
-    runtime: { id: "fixture", getManifest: () => ({ version: "0.9.15" }),
+    runtime: { id: "fixture", getManifest: () => ({ version: "0.9.16" }),
       sendNativeMessage: unavailable, onInstalled: on("install"), onStartup: on("startup"), onMessage: on("message") },
     alarms: { create: async () => {}, clear: async () => {}, onAlarm: on("alarm") },
     storage: { local: { get: unavailable, set: unavailable }, session: { get: async () => ({}), set: async () => {} } },

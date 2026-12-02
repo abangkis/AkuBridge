@@ -52,8 +52,8 @@ test("worker retries a failed relay injection and pings on the same recovery eve
   } });
   await setup.run();
   assert.equal(setup.executions.length, 3);
-  assert.equal(setup.executions[0].files[0], policy.AKU_BROWSER_TAB_BRIDGE_FILE);
-  assert.equal(setup.executions[1].files[0], policy.AKU_BROWSER_TAB_BRIDGE_FILE);
+  assert.deepEqual(setup.executions[0].files, policy.AKU_BROWSER_TAB_BRIDGE_FILES);
+  assert.deepEqual(setup.executions[1].files, policy.AKU_BROWSER_TAB_BRIDGE_FILES);
   assert.equal(setup.executions[2].args[0], "http://127.0.0.1:11122");
   await setup.run();
   assert.equal(setup.executions.length, 3, "completed event remains idempotent");

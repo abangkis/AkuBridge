@@ -1,3 +1,4 @@
+import { AKU_BROWSER_TAB_BRIDGE_FILES } from "../extension-install-recovery-policy.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,8 +23,8 @@ test("AkuBridge has a narrow read-only permission contract", () => {
     fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"),
   );
   assert.equal(manifest.version_name, packageJson.version);
-  assert.equal(manifest.version, "0.9.15.0");
-  assert.equal(manifest.version_name, "0.9.15");
+  assert.equal(manifest.version, "0.9.16.0");
+  assert.equal(manifest.version_name, "0.9.16");
   assert.equal(manifest.name, "AkuBrowser");
   const publicKey = Buffer.from(manifest.key, "base64");
   assert.equal(publicKey.toString("base64"), manifest.key);
@@ -58,6 +59,8 @@ test("AkuBridge has a narrow read-only permission contract", () => {
     "http://127.0.0.1:11122/*",
     "http://localhost:11122/*",
   ]);
+  assert.deepEqual(browserRelay.js, AKU_BROWSER_TAB_BRIDGE_FILES);
+  assert.equal(browserRelay.run_at, "document_start");
   assert.equal(manifest.content_scripts.length, 1);
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.options_page, undefined);
@@ -82,6 +85,7 @@ test("AkuBridge has a narrow read-only permission contract", () => {
     "adapters/linkedin-adapter.js",
     "adapters/facebook-adapter.js",
     "adapters/instagram-adapter.js",
+    "split-capture-host.js",
     "aku-browser-tab-bridge.js",
     "x-media-evidence-runtime.js",
     "x-media-evidence-store.js",
@@ -187,7 +191,7 @@ test("AkuBridge recognizes the current LinkedIn feed container", () => {
   assert.match(contentScript, /findMedia/);
   assert.match(xAdapter, /tweetPhoto/);
   assert.match(xAdapter, /previewInterstitial/);
-  assert.match(contentScript, /source-adapters-v142/);
+  assert.match(contentScript, /source-adapters-v143/);
   assert.match(contentScript, /AKU_BROWSER_RECOVER_SOURCE_READINESS/);
   assert.match(serviceWorker, /recoverSourceReadiness/);
   assert.match(contentScript, /candidateDiagnostics: normalizeCandidateDiagnostics/);
@@ -530,7 +534,7 @@ test("first installed-app recovery installs the relay before sending a protocol-
   );
 
   assert.match(recovery, /chrome\.scripting\.executeScript/);
-  assert.match(recovery, /files: \[AKU_BROWSER_TAB_BRIDGE_FILE\]/);
+  assert.match(recovery, /files: AKU_BROWSER_TAB_BRIDGE_FILES/);
   assert.match(recovery, /world: "ISOLATED"/);
   assert.match(recovery, /func: postAkuBrowserBridgePing/);
   assert.match(recovery, /AKU_BROWSER_BRIDGE_PING/);
@@ -556,10 +560,10 @@ test("AkuBridge exposes additive read-only capabilities and structured failures"
   assert.match(tabBridge, /if \(protocolMajor === 2\) return capabilities/);
   assert.match(tabBridge, /updateCapabilities: _updateCapabilities/);
   assert.match(tabBridge, /protocolMajor: sidecarProtocolMajor/);
-  const capabilities = createBridgeCapabilities({ version: "0.9.15.0", version_name: "0.9.15", manifest_version: 3 });
-  assert.equal(capabilities.extensionVersion, "0.9.15");
-  assert.equal(capabilities.runtimeRevision, "source-adapters-v142");
-  assert.equal(capabilities.buildId, "aku-bridge-0.9.15-source-adapters-v142");
+  const capabilities = createBridgeCapabilities({ version: "0.9.16.0", version_name: "0.9.16", manifest_version: 3 });
+  assert.equal(capabilities.extensionVersion, "0.9.16");
+  assert.equal(capabilities.runtimeRevision, "source-adapters-v143");
+  assert.equal(capabilities.buildId, "aku-bridge-0.9.16-source-adapters-v143");
   assert.equal(capabilities.focusPolicyRevision, "quiet-containment-only-v2");
   assert.equal(capabilities.contractVersion, "aku-browser.bridge.v2");
   assert.equal(capabilities.protocolMajor, 2);
@@ -642,7 +646,7 @@ test("AkuBridge exposes additive read-only capabilities and structured failures"
   assert.match(worker, /Last content stage:/);
   assert.match(worker, /message\?\.type === "AKU_BROWSER_CAPTURE_DELAY"/);
   assert.match(worker, /isTrustedSourceContentSender/);
-  assert.match(worker, /files: \[AKU_BROWSER_TAB_BRIDGE_FILE\]/);
+  assert.match(worker, /files: AKU_BROWSER_TAB_BRIDGE_FILES/);
   assert.match(worker, /func: postAkuBrowserBridgePing/);
   assert.doesNotMatch(worker, /chrome\.tabs\.reload\(pending\.tabId\)/);
   assert.doesNotMatch(tabBridge, /setTimeout[\s\S]*location\.reload/);

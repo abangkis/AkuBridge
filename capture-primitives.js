@@ -171,6 +171,37 @@
     return [...urls];
   }
 
+  function xHomeListPostRoot(row, urls) {
+    // A Home row can wrap its own article. Use that article as the post root
+    // when the row's independent status link corroborates the wrapper identity.
+    const articles = row.querySelectorAll(":scope > article");
+    if (articles.length === 1 && urls.length === 1 && xWrappedPostPermalink(articles[0]) === urls[0]) return articles[0];
+    return row;
+  }
+
+  function xQuotedPostRoot(container) {
+    const explicit = container.querySelector('[data-testid="quoteTweet"]');
+    if (explicit) return explicit;
+    const nestedPost = [...(container.querySelectorAll?.("article") ?? [])]
+      .find((article) => xWrappedPostPermalink(article));
+    if (nestedPost) return nestedPost;
+    if (container.tagName === 'DIV' && container.matches?.(xHomeListRowSelector)) {
+      const nested = [...container.querySelectorAll('[role="link"]')].find(card =>
+        card.querySelector('div[dir="auto"].whitespace-pre-wrap') && card.querySelector('a[href*="/status/"]'));
+      if (nested) return nested;
+    }
+    const textRoots = [...container.querySelectorAll('[data-testid="tweetText"]')];
+    for (const textRoot of textRoots) {
+      const quoted = textRoot.closest?.('[role="link"]');
+      if (quoted && quoted !== container && container.contains(quoted)) return quoted;
+    }
+    return null;
+  }
+
+  function xFirstOwnElement(container, selector, quote = xQuotedPostRoot(container)) {
+    return [...container.querySelectorAll(selector)].find((element) => !quote?.contains?.(element));
+  }
+
   function xDetailDatePermalink(root, isExcluded) {
     const parent = root.parentElement;
     const postBoundary = 'article, [data-testid="quoteTweet"], [role="link"]';
@@ -760,6 +791,9 @@
     xWrappedPostPermalink,
     xHomeListRowSelector,
     xHomeListPermalinks,
+    xHomeListPostRoot,
+    xQuotedPostRoot,
+    xFirstOwnElement,
     xPostIdentityClaims,
     xReplyOwnerId,
     xReplySnapshotOwners,

@@ -7,7 +7,7 @@ export const AKU_BROWSER_LOOPBACK_URL_PATTERNS = Object.freeze([
   "http://127.0.0.1:11122/*",
   "http://localhost:11122/*",
 ]);
-export const AKU_BROWSER_TAB_BRIDGE_FILE = "aku-browser-tab-bridge.js";
+export const AKU_BROWSER_TAB_BRIDGE_FILES = Object.freeze(["split-capture-host.js", "aku-browser-tab-bridge.js"]);
 export const AKU_BROWSER_INSTALL_RECOVERY_STORAGE_KEY = "akuBridgeInstallRecovery.v1";
 export const AKU_BROWSER_INSTALL_RECOVERY_ALARM = "akuBridgeInstallRecoveryExpiry";
 export const AKU_BROWSER_INSTALL_RECOVERY_TTL_MS = 30_000;

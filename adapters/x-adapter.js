@@ -10,6 +10,11 @@
   const xArticleRootSelector = '[data-testid="twitterArticleReadView"]';
   const legacyAuthorSelector = '[data-testid="User-Name"]';
   const legacyTextSelector = '[data-testid="tweetText"]';
+  const {
+    xHomeListPostRoot: homeListPostRoot,
+    xQuotedPostRoot: findQuotedPostContainer,
+    xFirstOwnElement: firstOwnElement,
+  } = capturePrimitives;
   const wrappedPostPermalink = capturePrimitives.xWrappedPostPermalink;
   const wrappedTextSelector = 'div[dir="auto"].whitespace-pre-wrap';
   const wrappedAuthorSelector = '.x-middot-group a[href]';
@@ -635,37 +640,6 @@ function imageUrls(image) {
       target: { kind: "post", id, permalink: reply.permalink, text,
         author: compactText(parent?.querySelector('[data-testid="User-Name"]')?.innerText).slice(0, 300),
         availability: text ? "captured" : "reference_only" } };
-  }
-
-  function homeListPostRoot(row, urls) {
-    // A Home row can wrap its own article. Use that article as the post root
-    // when the row's independent status link corroborates the wrapper identity.
-    const articles = row.querySelectorAll(":scope > article");
-    if (articles.length === 1 && urls.length === 1 && wrappedPostPermalink(articles[0]) === urls[0]) return articles[0];
-    return row;
-  }
-
-  function findQuotedPostContainer(container) {
-    const explicit = container.querySelector('[data-testid="quoteTweet"]');
-    if (explicit) return explicit;
-    const nestedPost = [...(container.querySelectorAll?.("article") ?? [])]
-      .find((article) => wrappedPostPermalink(article));
-    if (nestedPost) return nestedPost;
-    if (container.tagName === 'DIV' && container.matches?.(capturePrimitives.xHomeListRowSelector)) {
-      const nested = [...container.querySelectorAll('[role="link"]')].find(card =>
-        card.querySelector(wrappedTextSelector) && card.querySelector('a[href*="/status/"]'));
-      if (nested) return nested;
-    }
-    const textRoots = [...container.querySelectorAll('[data-testid="tweetText"]')];
-    for (const textRoot of textRoots) {
-      const quoted = textRoot.closest?.('[role="link"]');
-      if (quoted && quoted !== container && container.contains(quoted)) return quoted;
-    }
-    return null;
-  }
-
-  function firstOwnElement(container, selector, quote = findQuotedPostContainer(container)) {
-    return [...container.querySelectorAll(selector)].find((element) => !quote?.contains?.(element));
   }
 
   function alternatePostPermalink(container, quote) {

@@ -35,13 +35,9 @@ import {
 } from "./capture-visibility-policy.js";
 import { createManagedCaptureWindowRuntime } from "./capture-window-runtime.js";
 import { captureSurfacePolicyIdentity } from "./capture-surface-policy.js";
-import { isVerifiedSurfaceCleanupReceipt } from "./surface-cleanup-receipt.js";
+import { createBackgroundLeaseReleaser } from "./background-lease-release.js";
 import { createReaderWindowRuntime } from "./reader-window-runtime.js";
 import { inspectCaptureSurface } from "./capture-surface-telemetry.js";
-import {
-  sourceCaptureSurfaceReleasable,
-  sessionUsesBrowserCapture,
-} from "./capture-surface-lifecycle-policy.js";
 import {
   managedSurfaceReleaseAllowsRecreate,
   shouldRecoverManagedSurface,
@@ -66,7 +62,7 @@ import {
   AKU_BROWSER_INSTALL_RECOVERY_ALARM,
   AKU_BROWSER_INSTALL_RECOVERY_MAX_TABS,
   AKU_BROWSER_INSTALL_RECOVERY_STORAGE_KEY,
-  AKU_BROWSER_TAB_BRIDGE_FILE,
+  AKU_BROWSER_TAB_BRIDGE_FILES,
   AKU_BROWSER_LOOPBACK_URL_PATTERNS,
   createInstalledAkuBrowserTabRecovery,
   isCurrentInstalledAkuBrowserTabRecovery,
@@ -237,6 +233,11 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, captureHostOnlyRet
 
 const { postCaptureSurfaceEvents, captureSurfaceEvent } = createCaptureSurfaceReporter({
   bridgeHeaders, responseError,
+});
+const releaseTerminalBackgroundLease = createBackgroundLeaseReleaser({
+  chrome, managedCaptureWindow, bridgeHeaders, responseError, postCaptureSurfaceEvents, captureSurfaceEvent,
+  configKey: BACKGROUND_DISPATCH_CONFIG_KEY,
+  alarmName: BACKGROUND_DISPATCH_ALARM,
 });
 
 void resumePendingSelfReload().catch((error) => {
@@ -635,7 +636,7 @@ async function recoverPendingInstalledAkuBrowserTabs() {
         await chrome.scripting.executeScript({
           target: { tabId: currentTab.id },
           world: "ISOLATED",
-          files: [AKU_BROWSER_TAB_BRIDGE_FILE],
+          files: AKU_BROWSER_TAB_BRIDGE_FILES,
         });
         const origin = new URL(currentTab.url).origin;
         const ping = await chrome.scripting.executeScript({
@@ -761,7 +762,7 @@ async function resumePendingSelfReload() {
   await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     world: "ISOLATED",
-    files: [AKU_BROWSER_TAB_BRIDGE_FILE],
+    files: AKU_BROWSER_TAB_BRIDGE_FILES,
   });
   const origin = new URL(tab.url).origin;
   const ping = await chrome.scripting.executeScript({
@@ -891,88 +892,6 @@ async function rememberBackgroundLease(endpoint, token, leaseId) {
   const next = { ...current, activeLeaseId: leaseId };
   if (current.activeLeaseId !== leaseId) next.releasedSources = [];
   await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
-}
-
-async function releaseTerminalBackgroundLease(config) {
-  if (typeof config.activeLeaseId !== "string" || !config.activeLeaseId) return config;
-  const response = await fetch(
-    `${config.endpoint}/api/sessions/${encodeURIComponent(config.activeLeaseId)}`,
-    { headers: bridgeHeaders(config.token), cache: "no-store" },
-  );
-  if (response.status === 401 || response.status === 403) {
-    await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
-    await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
-    return null;
-  }
-  let terminal = response.status === 404;
-  let session = null;
-  if (response.ok) {
-    session = (await response.json()).session;
-    terminal = ["completed", "partial", "failed", "cancelled"].includes(session?.status);
-  } else if (!terminal) {
-    throw new Error(await responseError(response, "Could not inspect background session lifecycle"));
-  }
-  const releasedSources = new Set(Array.isArray(config.releasedSources) ? config.releasedSources : []);
-  let cleanupPending = false;
-  if (session?.runs && typeof config.activeLeaseId === "string") {
-    for (const run of session.runs) {
-      if (!sourceIds().includes(run?.source) || !sourceCaptureSurfaceReleasable(run) || releasedSources.has(run.source)) continue;
-      await postCaptureSurfaceEvents(
-        config.endpoint,
-        config.token,
-        config.activeLeaseId,
-        run.id,
-        run.source,
-        [captureSurfaceEvent("release_requested", run.source, {
-          outcome: "source_acquisition_closed",
-        })],
-      ).catch(() => undefined);
-      const outcome = await managedCaptureWindow.releaseSource(run.source, config.activeLeaseId).catch(() => null);
-      await postCaptureSurfaceEvents(
-        config.endpoint,
-        config.token,
-        config.activeLeaseId,
-        run.id,
-        run.source,
-        outcome?.events ?? [],
-      ).catch(() => undefined);
-      if (isVerifiedSurfaceCleanupReceipt(outcome, config.activeLeaseId, run.source)) {
-        releasedSources.add(run.source);
-      } else {
-        cleanupPending = true;
-      }
-    }
-  }
-  if (!terminal) {
-    const next = { ...config, releasedSources: [...releasedSources] };
-    await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
-    return cleanupPending ? null : next;
-  }
-  if (session && !sessionUsesBrowserCapture(session)) {
-    const next = { ...config };
-    delete next.activeLeaseId; delete next.releasedSources;
-    await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
-    return next;
-  }
-  const terminalOutcome = await managedCaptureWindow.release(config.activeLeaseId).catch(() => null);
-  await postCaptureSurfaceEvents(
-    config.endpoint,
-    config.token,
-    config.activeLeaseId,
-    "",
-    null,
-    terminalOutcome?.events ?? [],
-  ).catch(() => undefined);
-  if (!isVerifiedSurfaceCleanupReceipt(terminalOutcome, config.activeLeaseId, null)) {
-    const next = { ...config, releasedSources: [...releasedSources] };
-    await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
-    return null;
-  }
-  const next = { ...config };
-  delete next.activeLeaseId;
-  delete next.releasedSources;
-  await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
-  return next;
 }
 
 async function refreshBackgroundHeartbeat(config) {

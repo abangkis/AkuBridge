@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
-const script = fs.readFileSync(new URL("../aku-browser-tab-bridge.js", import.meta.url), "utf8");
+const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+const script = manifest.content_scripts.find(entry => entry.js.includes("aku-browser-tab-bridge.js")).js
+  .map(file => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8")).join("\n");
 function hostFixture(send, request = () => new Promise(() => {})) {
   let tick, onMessage, stopped = false;
   const status = { dataset: {}, textContent: "" };
-  vm.runInNewContext(script, {
+  const context = vm.createContext({
     window: { location: { origin: "http://127.0.0.1:11122", pathname: "/split-capture-host", hash: `#${"a".repeat(64)}` }, addEventListener: () => {} },
     document: { readyState: "complete", getElementById: () => status },
     chrome: { runtime: { id: "bridge", sendMessage: send, onMessage: { addListener(fn) { onMessage = fn; } } } },
@@ -16,7 +18,9 @@ function hostFixture(send, request = () => new Promise(() => {})) {
     setTimeout: () => 2, clearTimeout: () => {},
     fetch: request, AbortController, TextDecoder,
   });
-  return { status, onMessage, tick: () => tick(), stopped: () => stopped };
+  const inject = () => vm.runInContext(script, context);
+  inject();
+  return { status, onMessage, inject, tick: () => tick(), stopped: () => stopped };
 }
 
 test("startup receipts distinguish script entry from worker delivery while bootstrap is pending", () => {
@@ -28,6 +32,14 @@ test("startup receipts distinguish script entry from worker delivery while boots
   f.onMessage(receipt, { id: "bridge" });
   assert.equal(f.status.dataset.akuWorkerReceived, "1");
   assert.equal(f.status.dataset.state, undefined);
+});
+
+test("reinjection into the same capture document keeps its pending handshake", () => {
+  let calls = 0;
+  const f = hostFixture(() => { calls++; return new Promise(() => {}); });
+  f.inject();
+  assert.equal(calls, 1);
+  assert.equal(f.status.dataset.akuScriptStarted, "1");
 });
 
 test("pre-split worker's undefined response becomes a bounded visible failure", async () => {
@@ -87,10 +99,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Chrome patch upgrade selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.15.0");
-  assert.equal(manifest.version_name, "0.9.15");
+  assert.equal(manifest.version, "0.9.16.0");
+  assert.equal(manifest.version_name, "0.9.16");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v14.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v15.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);

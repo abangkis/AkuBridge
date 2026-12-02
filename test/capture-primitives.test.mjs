@@ -354,3 +354,23 @@ test("primary and quote identity helpers report ambiguity and conflicts without 
   assert.equal(api.resolveQuoteIdentity({ primaryId: "1", explicitQuoteIds: ["1"] }).conflictReason, "primary_self_reference");
   assert.equal(api.resolveQuoteIdentity({ primaryId: "1", explicitQuoteIds: [{ toString: () => "2" }] }).status, "unknown");
 });
+
+test("X Home root selection requires one corroborated article and excludes quoted elements", () => {
+  const api = primitives();
+  const url = "https://x.com/author/status/123";
+  const quote = { contains: node => node === quotedText };
+  const quotedText = {}, ownText = {};
+  const article = {
+    tagName: "ARTICLE",
+    parentElement: { matches: () => true, getAttribute: () => url },
+    querySelector: selector => selector === '[data-testid="quoteTweet"]' ? quote : null,
+    querySelectorAll: () => [quotedText, ownText],
+  };
+  const row = { querySelectorAll: () => [article] };
+  assert.equal(api.xHomeListPostRoot(row, [url]), article);
+  assert.equal(api.xHomeListPostRoot(row, []), row);
+  assert.equal(api.xHomeListPostRoot(row, [url, url]), row);
+  assert.equal(api.xHomeListPostRoot(row, ["https://x.com/other/status/456"]), row);
+  assert.equal(api.xQuotedPostRoot(article), quote);
+  assert.equal(api.xFirstOwnElement(article, '[data-testid="tweetText"]'), ownText);
+});
