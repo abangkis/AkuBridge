@@ -14,7 +14,7 @@
     capture_host: {
       entry: ["started"],
       worker_receipt: ["received"],
-      connect: ["pending", "accepted", "not_acknowledged", "timeout", "send_failed"],
+      connect: ["pending", "accepted", "not_acknowledged", "bootstrap_rejected", "timeout", "send_failed"],
       retry: ["scheduled", "exhausted", "recovered"],
     },
   };

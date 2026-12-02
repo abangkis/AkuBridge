@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { createSplitCaptureClient } from "../split-capture-client.js";
 
 const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
 const script = manifest.content_scripts.find(entry => entry.js.includes("aku-browser-tab-bridge.js")).js
@@ -55,6 +56,32 @@ test("a worker receipt without a CONNECT response still records a timeout", asyn
   await new Promise(setImmediate);
   assert.deepEqual(f.diagnostics.map(event => event.outcome), ["started", "pending", "received", "timeout", "scheduled"]);
   assert.equal(f.status.dataset.state, "retrying");
+  assert.equal(f.status.dataset.akuConnectResults, "timeout");
+});
+
+test("document retains startup attempts through recovery and ignores later keepalives", async () => {
+  let attempts = 0;
+  const f = hostFixture(() => {
+    attempts++;
+    if (attempts === 1) return new Promise(() => {});
+    if (attempts === 2) return { ok: false, reason: "bootstrap_rejected" };
+    return { ok: true };
+  });
+  f.timeout();
+  await new Promise(setImmediate);
+  await f.tick();
+  await f.tick();
+  await f.tick();
+  assert.equal(f.status.dataset.akuConnectResults, "timeout,bootstrap_rejected,accepted");
+});
+
+test("only a non-successful bootstrap HTTP response carries the rejection reason", async () => {
+  const key = "b".repeat(64);
+  const sender = { url: `http://localhost:11122/split-capture-host#${key}`, tab: { id: 1 } };
+  const client = fetch => createSplitCaptureClient({ chrome: {}, fetch, handlers: {}, diagnostic() {} });
+  await assert.rejects(client(async () => ({ ok: false })).connect({ key }, sender), { code: "bootstrap_rejected" });
+  await assert.rejects(client(async () => { throw new Error("offline"); }).connect({ key }, sender),
+    error => error.message === "offline" && error.code === undefined);
 });
 
 test("pre-split worker's undefined response becomes a bounded visible failure", async () => {
@@ -64,6 +91,7 @@ test("pre-split worker's undefined response becomes a bounded visible failure", 
   assert.equal(f.status.dataset.state, "retrying");
   for (let i = 0; i < 5; i++) await f.tick();
   assert.equal(calls, 6);
+  assert.equal(f.status.dataset.akuConnectResults, Array(6).fill("not_acknowledged").join(","));
   assert.equal(f.stopped(), true);
   assert.equal(f.status.dataset.state, "failed");
   assert.match(f.status.textContent, /reload AkuBridge/);
@@ -135,10 +163,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Chrome patch upgrade selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.20.0");
-  assert.equal(manifest.version_name, "0.9.20");
+  assert.equal(manifest.version, "0.9.21.0");
+  assert.equal(manifest.version_name, "0.9.21");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v19.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v20.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);

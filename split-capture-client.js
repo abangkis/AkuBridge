@@ -276,7 +276,11 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
         body: JSON.stringify({ sourceWindowLifetime: 1, captureHostClose: 1,
           ...(captureHostOnlyRetirement === true ? { captureHostOnlyRetirement: 1 } : {}) }), signal: AbortSignal.timeout(10_000),
       });
-      if (!response.ok) throw new Error("Capture host bootstrap rejected.");
+      if (!response.ok) {
+        const error = new Error("Capture host bootstrap rejected.");
+        error.code = "bootstrap_rejected";
+        throw error;
+      }
       const value = await response.json();
       if (typeof value.token !== "string" || value.token.length < 32 || typeof value.instanceEpoch !== "string") throw new Error("Invalid capture bootstrap response.");
       clearHeartbeat();

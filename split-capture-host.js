@@ -11,10 +11,10 @@
 
   const key = window.location.hash.slice(1);
   // Document-scoped receipts survive a worker failure and disappear on navigation.
-  const mark = (name) => {
+  const mark = (name, value = "1") => {
     const write = () => {
       const status = document.getElementById("split-capture-status");
-      if (status) status.dataset[name] = "1";
+      if (status) status.dataset[name] = value;
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", write, { once: true });
     else write();
@@ -29,6 +29,12 @@
     }
   });
   let failures = 0;
+  const startupResults = [];
+  const recordStartupResult = (result) => {
+    if (startupResults.length >= 6 || startupResults.includes("accepted")) return;
+    startupResults.push(result);
+    mark("akuConnectResults", startupResults.join(","));
+  };
   let inFlight = false;
   let wakeStream = null;
   let stopped = false;
@@ -87,15 +93,17 @@
         }, 8000); }),
       ]);
       if (response?.ok !== true) {
-        failure = "not_acknowledged";
+        failure = response?.reason === "bootstrap_rejected" ? "bootstrap_rejected" : "not_acknowledged";
         throw new Error("capture handshake not acknowledged");
       }
+      recordStartupResult("accepted");
       report?.("connect", "accepted");
       if (failures) report?.("retry", "recovered");
       failures = 0;
       showStatus("connected", "Capture extension connected. Keep this host window open.");
       void watchWake();
     } catch {
+      recordStartupResult(failure);
       report?.("connect", failure);
       failures++;
       if (failures >= 6) {

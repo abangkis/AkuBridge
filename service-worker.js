@@ -359,7 +359,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "AKU_BRIDGE_SPLIT_CAPTURE_CONNECT") {
     splitCaptureClient.connect(message, sender)
       .then(sendResponse)
-      .catch((error) => sendResponse({ ok: false, message: String(error?.message ?? error) }));
+      .catch((error) => sendResponse({ ok: false, message: String(error?.message ?? error),
+        ...(error?.code === "bootstrap_rejected" ? { reason: "bootstrap_rejected" } : {}) }));
     return true;
   }
   if (message?.type === "AKU_BROWSER_RECONCILE_SOURCE_ACCESS") {
