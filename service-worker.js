@@ -1,4 +1,5 @@
 import { reportWorkerIssue } from "./diagnostics/worker-operations.js";
+import { createHeartbeatDelivery } from "./heartbeat-delivery.js";
 import { createCaptureSurfaceReporter } from "./capture-surface-reporting.js";
 import { createSplitCaptureClient } from "./split-capture-client.js";
 import { createReloadCoordinator } from "./reload-coordinator.js";
@@ -152,7 +153,11 @@ const BACKGROUND_DISPATCH_ALARM = "akuBridgeBackgroundDispatch";
 const BACKGROUND_RELEASE_PUMP_MS = 55_000;
 const BACKGROUND_RELEASE_POLL_MS = 650;
 let backgroundDispatching = false;
+const deliverHeartbeat = createHeartbeatDelivery(sendBackgroundHeartbeat, attempt => {
+  reportWorkerIssue(attempt === 1 ? "heartbeat_retry" : "heartbeat_exhausted", "heartbeat_timeout");
+});
 let sourceAccessReconciliation = Promise.resolve();
+let sourceAccessRevision = 0;
 let installedTabRecoveryQueue = Promise.resolve();
 const commandGuard = createCommandGuard();
 const nativeRuntimeClient = createChromeNativeRuntimeClient(chrome);
@@ -881,6 +886,7 @@ function scheduleSourceAccessReconciliation() {
 
 async function reconcileSourceAccessAndRefreshHeartbeat() {
   const state = await scheduleSourceAccessReconciliation();
+  sourceAccessRevision++;
   const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY).catch(() => ({}));
   const config = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
   if (config) await refreshBackgroundHeartbeat(config).catch(() => undefined);
@@ -904,26 +910,34 @@ async function rememberBackgroundLease(endpoint, token, leaseId) {
 }
 
 async function refreshBackgroundHeartbeat(config, owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"], epoch) {
+  const receipt = await deliverHeartbeat(config, owner, sourceAccessRevision);
+  if (owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return "owner_changed";
+  if (epoch && receipt.epoch && receipt.epoch !== epoch) return "owner_changed";
+  return receipt.outcome;
+}
+
+async function sendBackgroundHeartbeat(config, owner, signal) {
+  if (owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return { outcome: "owner_changed" };
   const currentCapabilities = await bridgeCapabilitiesWithSourceAccess();
+  // Chrome permission APIs cannot be aborted. A late result must never start an expired request.
+  signal.throwIfAborted();
+  if (owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return { outcome: "owner_changed" };
   const capabilities = bridgeCapabilitiesForProtocol(
     currentCapabilities,
     config.sidecarProtocolMajor,
   );
   const response = await fetch(`${config.endpoint}/api/bridge/heartbeat`, {
-    method: "POST",
+    method: "POST", signal,
     headers: { ...bridgeHeaders(config.token, owner ? { "X-Aku-Capture-Instance": owner } : {}), "Content-Type": "application/json" },
     body: JSON.stringify({ capabilities }),
   });
-  if (owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return "owner_changed";
-  if (response.status === 401 || response.status === 403) return "authorization_rejected";
-  if (response.status === 409) return "owner_changed";
+  if (response.status === 401 || response.status === 403) return { outcome: "authorization_rejected" };
+  if (response.status === 409) return { outcome: "owner_changed" };
   if (!response.ok) throw new Error(await responseError(response, "Could not refresh background Bridge heartbeat"));
   const receipt = await response.json().catch(() => null);
-  if (owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return "owner_changed";
   if (typeof receipt?.instanceEpoch !== "string" || !receipt.instanceEpoch ||
-      !["recorded", "status_only"].includes(receipt.heartbeatOutcome)) return "unverified";
-  if (epoch && receipt.instanceEpoch !== epoch) return "owner_changed";
-  return receipt.heartbeatOutcome;
+      !["recorded", "status_only"].includes(receipt.heartbeatOutcome)) return { outcome: "unverified" };
+  return { outcome: receipt.heartbeatOutcome, epoch: receipt.instanceEpoch };
 }
 
 async function configureBackgroundDispatch(endpoint, token, protocolMajor = 0, captureSession = null) {
@@ -987,29 +1001,30 @@ async function restoreBackgroundDispatch() {
 }
 
 async function pollBackgroundDispatch(receipt) {
+  const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
+  let config = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
+  if (!config) return;
+  if (receipt) {
+    if (receipt.endpoint !== config.endpoint || receipt.token !== config.token || receipt.owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return;
+  } else {
+    try {
+      const outcome = await refreshBackgroundHeartbeat(config);
+      if (outcome === "authorization_rejected") {
+        const latest = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))?.[BACKGROUND_DISPATCH_CONFIG_KEY];
+        if (latest?.token === config.token && latest.endpoint === config.endpoint) {
+          await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
+          await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
+        }
+      }
+      if (outcome !== "recorded") throw new Error(`Background dispatch heartbeat: ${outcome}.`);
+    } catch (error) {
+      throw backgroundDispatchStageError("heartbeat_refresh", error);
+    }
+  }
+  // Command admission stays single-flight even when another alarm refreshes the heartbeat.
   if (backgroundDispatching) return;
   backgroundDispatching = true;
   try {
-    const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
-    let config = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
-    if (!config) return;
-    if (receipt) {
-      if (receipt.endpoint !== config.endpoint || receipt.token !== config.token || receipt.owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return;
-    } else {
-      try {
-        const outcome = await refreshBackgroundHeartbeat(config);
-        if (outcome === "authorization_rejected") {
-          const latest = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))?.[BACKGROUND_DISPATCH_CONFIG_KEY];
-          if (latest?.token === config.token && latest.endpoint === config.endpoint) {
-            await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
-            await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
-          }
-        }
-        if (outcome !== "recorded") throw new Error(`Background dispatch heartbeat: ${outcome}.`);
-      } catch (error) {
-        throw backgroundDispatchStageError("heartbeat_refresh", error);
-      }
-    }
     try {
       config = await releaseTerminalBackgroundLease(config);
     } catch (error) {

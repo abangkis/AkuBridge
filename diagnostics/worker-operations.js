@@ -11,6 +11,8 @@ const levels = Object.freeze({
   expire_install_recovery: "warn",
   scheduled_runtime_check: "warn",
   alarm_dispatch_poll: "warn",
+  heartbeat_retry: "warn",
+  heartbeat_exhausted: "warn",
   schedule_initial_check: "warn",
   record_install_state: "warn",
   recover_installed_tab: "warn",
@@ -28,7 +30,7 @@ const levels = Object.freeze({
 
 const dispatchSteps = new Set(["heartbeat_refresh", "lease_reconciliation", "pending_command_poll"]);
 const workerCodes = new Set([
-  "background_dispatch_deferred", "duplicate_command", "challenge_required",
+  "background_dispatch_deferred", "heartbeat_timeout", "duplicate_command", "challenge_required",
   "wrong_page", "tab_stale", "tab_replaced", "cleanup_pending",
 ]);
 

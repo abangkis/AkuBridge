@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { setImmediate as settle } from "node:timers/promises";
+import { createHeartbeatDelivery } from "../heartbeat-delivery.js";
 import {
   BRIDGE_ID, BRIDGE_CONTRACT_VERSION, bridgeCapabilitiesForProtocol, createBridgeCapabilities,
 } from "../bridge-capabilities.js";
@@ -67,6 +69,7 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
     BACKGROUND_DISPATCH_CONFIG_KEY: "syntheticBackgroundConfig",
     BACKGROUND_DISPATCH_ALARM: "syntheticBackgroundAlarm",
     splitCaptureClient: { headers: () => ({ "X-Aku-Capture-Instance": activeOwner }) },
+    sourceAccessRevision: 0,
     assertEndpoint() {},
     pollBackgroundDispatch: async () => effects.push(["poll"]),
     createBridgeCapabilities: baseCapabilities,
@@ -91,10 +94,11 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
     },
   };
   vm.createContext(context);
-  vm.runInContext(["bridgeCapabilities", "bridgeCapabilitiesWithSourceAccess", "bridgeHeaders", "responseError", "refreshBackgroundHeartbeat", "configureBackgroundDispatch"]
+  vm.runInContext(["bridgeCapabilities", "bridgeCapabilitiesWithSourceAccess", "bridgeHeaders", "responseError", "sendBackgroundHeartbeat", "refreshBackgroundHeartbeat", "configureBackgroundDispatch"]
     .map(declaration).join("\n"), context);
+  context.deliverHeartbeat = createHeartbeatDelivery(context.sendBackgroundHeartbeat, attempt => effects.push(["timeout", attempt]));
   return {
-    requests, effects, owner, token,
+    requests, effects, owner, token, context,
     refresh: () => context.refreshBackgroundHeartbeat({ endpoint: origin, token, sidecarProtocolMajor: protocolMajor }),
     configure: () => context.configureBackgroundDispatch(origin, token, protocolMajor, { key: owner, instanceEpoch: "epoch" }),
   };
@@ -238,4 +242,109 @@ test("background heartbeat preserves a delivery failure without clearing authori
   const fixture = background(2, { ok: false, status: 500 });
   await assert.rejects(fixture.refresh(), /synthetic heartbeat failure/);
   assert.deepEqual(fixture.effects, []);
+});
+
+test("startup and an alarm share one receipt; the next alarm still posts during a long dispatch", async () => {
+  const f = background(2), c = f.context;
+  const firstPost = Promise.withResolvers(), dispatch = Promise.withResolvers();
+  let posts = 0, commands = 0, dispatches = 0;
+  const config = { endpoint: origin, token: f.token, sidecarProtocolMajor: 2 };
+  c.chrome.storage.local.get = async () => ({ syntheticBackgroundConfig: config });
+  const reply = { ok: true, status: 202, json: async () => ({ heartbeatOutcome: "recorded", instanceEpoch: "epoch" }) };
+  c.fetch = async url => {
+    if (url.endsWith("/heartbeat")) return ++posts === 1 ? firstPost.promise : reply;
+    assert.ok(url.endsWith("/commands/pending"));
+    commands++;
+    return { ok: true, status: 200, json: async () => ({ runId: "fixture" }) };
+  };
+  Object.assign(c, { backgroundDispatching: false, releaseTerminalBackgroundLease: async value => value,
+    reloadCoordinator: { run: fn => fn() }, dispatchRun: () => { dispatches++; return dispatch.promise; },
+    queueBackgroundSessionPump: async () => {}, backgroundDispatchStageError: (_stage, error) => error });
+  vm.runInContext(declaration("pollBackgroundDispatch"), c);
+  const startup = f.configure();
+  const alarm = c.pollBackgroundDispatch();
+  await settle();
+  assert.equal(posts, 1);
+  firstPost.resolve(reply);
+  await startup;
+  await settle();
+  assert.equal(dispatches, 1);
+  await c.pollBackgroundDispatch();
+  assert.deepEqual([posts, commands, dispatches], [2, 1, 1]);
+  dispatch.resolve();
+  await alarm;
+  await settle();
+  assert.equal(c.backgroundDispatching, false);
+});
+
+test("a stalled HTTP request aborts, retries once after backoff and frees the next tick", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = background(2);
+  let attempts = 0, active = 0, peak = 0;
+  const healthyFetch = f.context.fetch;
+  f.context.fetch = async (_url, { signal }) => {
+    attempts++;
+    peak = Math.max(peak, ++active);
+    return new Promise((_, reject) => signal.addEventListener("abort", () => {
+      active--; reject(signal.reason);
+    }, { once: true }));
+  };
+  const delivery = assert.rejects(f.configure(), { name: "TimeoutError" });
+  await settle();
+  t.mock.timers.tick(3000);
+  await settle();
+  t.mock.timers.tick(749);
+  await settle();
+  assert.deepEqual([attempts, active], [1, 0]);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual([attempts, active], [2, 1]);
+  t.mock.timers.tick(3000);
+  await delivery;
+  assert.equal(peak, 1);
+  assert.deepEqual(f.effects, [["timeout", 1], ["timeout", 2]]);
+  f.context.fetch = healthyFetch;
+  await f.configure();
+  assert.deepEqual(f.effects.slice(2), [["save"], ["alarm"], ["poll"]]);
+});
+
+test("capabilities arriving after timeout cannot send a late duplicate heartbeat", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = background(2), late = Promise.withResolvers();
+  const getAll = f.context.chrome.permissions.getAll;
+  f.context.chrome.permissions.getAll = () => late.promise;
+  const pending = f.configure();
+  t.mock.timers.tick(3000);
+  await settle();
+  f.context.chrome.permissions.getAll = getAll;
+  t.mock.timers.tick(750);
+  await pending;
+  late.resolve({ origins: ["https://x.com/*"] });
+  await settle();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.effects, [["timeout", 1], ["save"], ["alarm"], ["poll"]]);
+});
+
+test("an owner or source-access change waits and obtains a fresh wire receipt", async () => {
+  const receipts = [];
+  const deliver = createHeartbeatDelivery(() => {
+    const pending = Promise.withResolvers();
+    receipts.push(pending);
+    return pending.promise;
+  }, assert.fail);
+  const config = { endpoint: origin, token: "fixture", sidecarProtocolMajor: 2 };
+  const initial = deliver(config, "old", 0);
+  const replacement = deliver(config, "new", 0);
+  const permissions = deliver(config, "new", 1);
+  assert.equal(receipts.length, 1);
+  receipts[0].resolve("initial");
+  assert.equal(await initial, "initial");
+  await settle();
+  assert.equal(receipts.length, 2);
+  receipts[1].resolve("replacement");
+  assert.equal(await replacement, "replacement");
+  await settle();
+  assert.equal(receipts.length, 3);
+  receipts[2].resolve("permissions");
+  assert.equal(await permissions, "permissions");
 });
