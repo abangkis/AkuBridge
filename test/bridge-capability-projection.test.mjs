@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { setImmediate as settle } from "node:timers/promises";
 import { createHeartbeatDelivery } from "../heartbeat-delivery.js";
+import { verifiedSourceAccess } from "../source-registration-readiness.js";
 import {
   BRIDGE_ID, BRIDGE_CONTRACT_VERSION, bridgeCapabilitiesForProtocol, createBridgeCapabilities,
 } from "../bridge-capabilities.js";
@@ -75,6 +76,7 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
     createBridgeCapabilities: baseCapabilities,
     captureSurfacePolicyIdentity: async () => wire(surfacePolicy),
     sourceAccessReadiness: async () => wire(initialSources),
+    verifiedSourceAccess,
     scheduleSourceAccessReconciliation: async () => {
       effects.push(["reconcile"]);
       return { sources: wire(repairedSources) };

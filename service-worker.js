@@ -83,6 +83,7 @@ import {
   sourceAccessGranted,
   sourceAccessReadiness,
 } from "./source-access-policy.js";
+import { verifiedSourceAccess } from "./source-registration-readiness.js";
 import { resolveXStructuredMediaInMainWorld } from "./x-main-world-media-resolver.js";
 import { resolveLinkedInStructuredMediaInMainWorld } from "./linkedin-main-world-media-resolver.js";
 import { resolveFacebookStructuredMediaInMainWorld } from "./facebook-main-world-media-resolver.js";
@@ -2595,18 +2596,13 @@ function bridgeCapabilities() {
 }
 
 async function bridgeCapabilitiesWithSourceAccess() {
-  let sources = await sourceAccessReadiness(chrome);
-  if (sources.some(source => source.permissionGranted && !source.scriptRegistered)) {
-    // Unpacked updates can wake the worker with the previous registrations and
-    // no install/startup event. Repair the granted scripts before admission.
-    sources = (await scheduleSourceAccessReconciliation()).sources;
-  }
+  const sources = await sourceAccessReadiness(chrome);
+  const sourceAccess = await verifiedSourceAccess(sources, scheduleSourceAccessReconciliation);
   return {
     ...bridgeCapabilities(),
     captureSurfacePolicy: await captureSurfacePolicyIdentity(),
     sourceAccess: {
-      grantedSources: sources.filter(source => source.permissionGranted).map(source => source.source),
-      sources,
+      ...sourceAccess,
       observedAt: new Date().toISOString(),
     },
   };

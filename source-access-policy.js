@@ -1,3 +1,5 @@
+import { evaluateSourceRegistrations } from "./source-registration-readiness.js";
+
 export const SOURCE_ACCESS_STATE_KEY = "akuBrowserSourceAccess";
 export const SOURCE_ACCESS_SELECTION_KEY = "akuBrowserSourceAccessSelection";
 export const SOURCE_ACCESS_SELECTION_SCHEMA_VERSION = 2;
@@ -284,23 +286,7 @@ export async function sourceAccessReadiness(chromeApi) {
   const registered = await chromeApi.scripting.getRegisteredContentScripts({
     ids: allRegisteredSourceScriptIds(),
   });
-  const registrations = new Map(registered.map(script => [script.id, script]));
-  return Object.entries(SOURCE_ACCESS).map(([source, definition]) => {
-    const permissionGranted = grantedSources.has(source);
-    const scriptRegistered = definition.scripts.every(script => {
-      const files = registrations.get(script.id)?.js;
-      return Array.isArray(files) && files.length === script.js.length && script.js.every((file, i) => files[i] === file);
-    });
-    return {
-      source,
-      permissionGranted,
-      scriptRegistered,
-      ready: permissionGranted && scriptRegistered,
-      reason: !permissionGranted
-        ? "permission_not_granted"
-        : scriptRegistered ? "ready" : "content_script_not_registered",
-    };
-  });
+  return evaluateSourceRegistrations(SOURCE_ACCESS, grantedSources, registered);
 }
 
 function normalizeSources(sources) {
