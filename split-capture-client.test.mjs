@@ -318,6 +318,8 @@ test("only explicit reader action receives authenticated prepare and foreground 
     configure_background: async (_a, c) => { assert.equal(c.readerIntent, undefined); },
     open_native_post: async (_a, c) => {
       assert.equal(c.readerIntent.url, `${endpoint}/split-reader-intent?id=${actionId}`);
+      c.readerIntent.reuseTrace.bind({ tabs: {}, windows: {} }, 1, 12);
+      c.readerIntent.reuseTrace.mark("marker_created");
       await c.readerIntent.prepare();
       await c.readerIntent.observeTab("reuse_post_tab", async () => ({ id: 12 }));
       await c.readerIntent.foreground();
@@ -327,7 +329,7 @@ test("only explicit reader action receives authenticated prepare and foreground 
     calls.push({ url, options });
     if (url.endsWith("/bootstrap")) return response(200, { token: "t".repeat(64), instanceEpoch: "epoch" });
     if (url.endsWith("/next")) {
-      if (next++ === 0) return response(200, { instanceEpoch: "epoch", readerNavigation: true, action: { id: actionId, type: "open_native_post" } });
+      if (next++ === 0) return response(200, { instanceEpoch: "epoch", readerNavigation: true, readerReuseTrace: true, action: { id: actionId, type: "open_native_post" } });
       await finished; return response(410);
     }
     if (url.includes("/reader/")) return response(200);
@@ -338,7 +340,8 @@ test("only explicit reader action receives authenticated prepare and foreground 
   await finished;
   const native = calls.filter((c) => c.url.includes("/reader/"));
   const claims = diagnostics.filter(event => event.phase === "action_claimed");
-  const { readerNavigation } = JSON.parse(calls.find(call => call.url.endsWith("/results/" + actionId)).options.body);
+  const { readerNavigation, readerReuseTrace } = JSON.parse(calls.find(call => call.url.endsWith("/results/" + actionId)).options.body);
+  assert.deepEqual(readerReuseTrace.samples.map(s => s.phase), ["marker_create_started", "marker_created"]);
   assert.equal(readerNavigation.phase, "reuse_post_tab");
   assert.equal(readerNavigation.outcome, "accepted");
   assert.ok(Number.isSafeInteger(readerNavigation.durationMs) && readerNavigation.durationMs >= 0);

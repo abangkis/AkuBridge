@@ -48,20 +48,31 @@ async function openReaderTab(chromeApi, url, options = {}) {
   let tab = null;
   let created = false;
   const observeTab = options.readerIntent?.observeTab ?? ((_phase, operation) => operation());
+  const reuseTrace = options.readerIntent?.reuseTrace;
   // Only the explicit split Open native post handler supplies this handshake.
   // Register its exact HWND before asking Chrome to foreground it, so native
   // background containment can never race that foreground request.
   const prepareForeground = options.readerIntent ? async (readerId) => {
     const marker = await chromeApi.tabs.create({ windowId: readerId, url: options.readerIntent.url, active: true });
+    reuseTrace?.mark("marker_created");
     try { await options.readerIntent.prepare(); }
-    finally { if (Number.isInteger(marker?.id)) await chromeApi.tabs.remove(marker.id); }
+    finally {
+      if (Number.isInteger(marker?.id)) {
+        reuseTrace?.mark("marker_remove_started");
+        await chromeApi.tabs.remove(marker.id);
+        reuseTrace?.mark("marker_removed");
+      }
+    }
   } : null;
   if (windowId !== null) {
     window = await chromeApi.windows.get(windowId, { populate: true });
-    if (prepareForeground) await prepareForeground(windowId);
     tab = (window.tabs ?? []).find((candidate) => candidate.url === normalizedUrl) ?? null;
+    if (tab) reuseTrace?.bind(chromeApi, windowId, tab.id);
+    if (prepareForeground) await prepareForeground(windowId);
     if (tab) {
+      reuseTrace?.mark("post_select_started");
       tab = await observeTab("reuse_post_tab", () => chromeApi.tabs.update(tab.id, { active: true }));
+      reuseTrace?.mark("post_select_returned");
     } else {
       tab = await observeTab("create_post_tab", () => chromeApi.tabs.create({
         windowId,
@@ -69,8 +80,12 @@ async function openReaderTab(chromeApi, url, options = {}) {
         active: true,
       }));
     }
-    if (prepareForeground) await chromeApi.windows.update(windowId, { state: "normal" });
+    if (prepareForeground) {
+      await chromeApi.windows.update(windowId, { state: "normal" });
+      reuseTrace?.mark("window_normal_returned");
+    }
     await chromeApi.windows.update(windowId, { focused: true });
+    reuseTrace?.mark("window_focus_returned");
   } else {
     window = await chromeApi.windows.create({
       // A cold window starts on the marker itself. Creating a remote post
@@ -98,7 +113,9 @@ async function openReaderTab(chromeApi, url, options = {}) {
       await chromeApi.windows.update(window.id, { focused: true });
     }
   }
+  reuseTrace?.mark("foreground_request_started");
   const foregroundResult = options.readerIntent ? await options.readerIntent.foreground() : null;
+  reuseTrace?.mark("foreground_request_returned");
   return {
     windowId: window?.id ?? windowId,
     tabId: tab?.id ?? null,

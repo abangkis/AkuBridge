@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createReaderReuseTrace } from "../diagnostics/reader-reuse.js";
 import assert from "node:assert/strict";
 import {
   READER_WINDOW_STORAGE_KEY,
@@ -51,6 +52,39 @@ test("native reader discards a binding that collides with a managed capture wind
   assert.equal(opened.created, true);
   assert.equal(opened.windowId, 2);
   assert.deepEqual(chrome.removedStorageKeys, [READER_WINDOW_STORAGE_KEY]);
+});
+
+test("reuse trace distinguishes a post activated during marker removal from explicit selection", async () => {
+  const chrome = fakeChrome();
+  const reader = createReaderWindowRuntime(chrome);
+  const url = "https://www.linkedin.com/feed/update/urn:li:activity:123/";
+  const post = await reader.open(url);
+  const listeners = new Set();
+  chrome.tabs.onActivated = {
+    addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn),
+  };
+  const remove = chrome.tabs.remove;
+  chrome.tabs.remove = async id => {
+    await remove(id);
+    for (const fn of listeners) {
+      fn({ windowId: post.windowId + 1, tabId: post.tabId });
+      fn({ windowId: post.windowId, tabId: post.tabId });
+    }
+  };
+  const reuseTrace = createReaderReuseTrace();
+  const result = await reader.open(url, { readerIntent: {
+    url: "http://local/marker", prepare: async () => {}, foreground: async () => {}, reuseTrace,
+  } });
+  const { startedAtMs, samples } = reuseTrace.finish();
+  assert.equal(result.tabId, post.tabId);
+  assert.equal(listeners.size, 0);
+  assert.ok(Number.isSafeInteger(startedAtMs));
+  assert.deepEqual(samples.map(s => s.phase), [
+    "marker_create_started", "marker_created", "marker_remove_started", "post_activated_event",
+    "marker_removed", "post_select_started", "post_select_returned", "window_normal_returned",
+    "window_focus_returned", "foreground_request_started", "foreground_request_returned",
+  ]);
+  assert.ok(samples.every((s, i) => s.offsetMs >= (samples[i - 1]?.offsetMs ?? 0)));
 });
 
 function fakeChrome() {

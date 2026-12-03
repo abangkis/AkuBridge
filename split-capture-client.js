@@ -2,6 +2,7 @@
 // capture-host page supplies its instance capability or that session is restored.
 import { BRIDGE_CONTRACT_VERSION, BRIDGE_ID } from "./bridge-capabilities.js";
 import { createSplitCaptureReporter } from "./diagnostics/split-capture.js";
+import { createReaderReuseTrace } from "./diagnostics/reader-reuse.js";
 const SESSION_KEY = "akuWindowsSplitCaptureSession";
 export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
   let config = null;
@@ -65,6 +66,8 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
   async function executeAction(action, c, capabilities = {}) {
     let response;
     let readerNavigation;
+    const reuseTrace = action.type === "open_native_post" && capabilities.readerReuseTrace === true
+      ? createReaderReuseTrace() : null;
     try {
       const handler = Object.hasOwn(handlers, action.type) ? handlers[action.type] : null;
       if (!handler) throw new Error("Unsupported split capture action.");
@@ -90,6 +93,7 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       const context = action.type === "open_native_post" ? {
         ...c,
         readerIntent: {
+          reuseTrace,
           observeTab: async (phase, operation) => {
             const started = performance.now();
             let outcome = "rejected";
@@ -126,6 +130,9 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       response = { ok: true, result };
     } catch (error) {
       response = { ok: false, message: String(error?.message ?? error).slice(0, 600) };
+    } finally {
+      const sample = reuseTrace?.finish();
+      if (sample && response) response.readerReuseTrace = sample;
     }
     // No result/action is retried across a new capture instance or epoch.
     if (capabilities.readerNavigation === true && readerNavigation) response.readerNavigation = readerNavigation;
