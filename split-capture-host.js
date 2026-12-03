@@ -36,6 +36,8 @@
     mark("akuConnectResults", startupResults.join(","));
   };
   let inFlight = false;
+  let firstConnect = true;
+  let startupRetry;
   let wakeStream = null;
   let stopped = false;
   // This channel contains only wake hints. Claims still go through the
@@ -81,6 +83,9 @@
   };
   const connect = async () => {
     if (inFlight) return;
+    clearTimeout(startupRetry);
+    const initial = firstConnect;
+    firstConnect = false;
     inFlight = true;
     let timeout;
     let failure = "send_failed";
@@ -115,6 +120,8 @@
       } else {
         report?.("retry", "scheduled");
         showStatus("retrying", `Capture extension not ready; retry ${failures}/6. The running extension may need an update or reload.`);
+        // A fresh document can send before the worker can receive its first message.
+        if (initial && failure === "send_failed" && !stopped) startupRetry = setTimeout(connect, 1000);
       }
     } finally {
       clearTimeout(timeout);
@@ -124,6 +131,7 @@
   const retryTimer = setInterval(connect, 10_000);
   window.addEventListener("pagehide", () => {
     stopped = true;
+    clearTimeout(startupRetry);
     clearInterval(retryTimer);
     wakeStream?.abort();
   }, { once: true });

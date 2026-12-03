@@ -8,11 +8,19 @@ const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.m
 const script = manifest.content_scripts.find(entry => entry.js.includes("aku-browser-tab-bridge.js")).js
   .map(file => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8")).join("\n");
 function hostFixture(send, request = () => new Promise(() => {}), diagnosticReply = { ok: true }) {
-  let tick, onMessage, onTimeout, stopped = false;
+  let tick, onMessage, onPageHide, stopped = false;
+  const timers = new Map();
+  const fireTimer = (ms) => {
+    const fn = timers.get(ms);
+    if (!fn) return false;
+    timers.delete(ms);
+    fn();
+    return true;
+  };
   const status = { dataset: {}, textContent: "" };
   const diagnostics = [], local = [];
   const context = vm.createContext({
-    window: { location: { origin: "http://127.0.0.1:11122", pathname: "/split-capture-host", hash: `#${"a".repeat(64)}` }, addEventListener: () => {} },
+    window: { location: { origin: "http://127.0.0.1:11122", pathname: "/split-capture-host", hash: `#${"a".repeat(64)}` }, addEventListener(name, fn) { if (name === "pagehide") onPageHide = fn; } },
     document: { readyState: "complete", getElementById: () => status },
     chrome: { runtime: { id: "bridge", sendMessage(message) {
       if (message.type !== "AKU_BRIDGE_CAPTURE_DECISION") return send(message);
@@ -22,13 +30,45 @@ function hostFixture(send, request = () => new Promise(() => {}), diagnosticRepl
     console: { info: (...row) => local.push(row) },
     setInterval: (fn) => { tick = fn; return 1; },
     clearInterval: () => { stopped = true; },
-    setTimeout: fn => { onTimeout = fn; return 2; }, clearTimeout: () => {},
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; }, clearTimeout: id => timers.delete(id),
     fetch: request, AbortController, TextDecoder,
   });
   const inject = () => vm.runInContext(script, context);
   inject();
-  return { status, onMessage, inject, diagnostics, local, tick: () => tick(), timeout: () => onTimeout(), stopped: () => stopped };
+  return { status, onMessage, inject, diagnostics, local, tick: () => tick(), timeout: () => fireTimer(8000), fireTimer, hide: () => onPageHide(), stopped: () => stopped };
 }
+
+test("first send failure retries once before the regular tick; overlapping ticks cannot send twice", async () => {
+  let calls = 0, reply;
+  const f = hostFixture(async () => {
+    if (++calls === 1) throw Error("worker starting");
+    return new Promise(resolve => { reply = resolve; });
+  });
+  await new Promise(setImmediate);
+  assert.equal(f.fireTimer(1000), true);
+  await f.tick();
+  assert.equal(calls, 2);
+  reply({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(f.status.dataset.akuConnectResults, "send_failed,accepted");
+  assert.equal(f.fireTimer(1000), false);
+});
+
+test("early retry respects document exit and the existing six-attempt budget", async () => {
+  const fail = async () => { throw Error("send failed"); };
+  const old = hostFixture(fail);
+  await new Promise(setImmediate);
+  old.hide();
+  assert.equal(old.fireTimer(1000), false);
+  const live = hostFixture(fail);
+  await new Promise(setImmediate);
+  assert.equal(live.fireTimer(1000), true);
+  await new Promise(setImmediate);
+  assert.equal(live.fireTimer(1000), false);
+  for (let i = 0; i < 4; i++) await live.tick();
+  assert.equal(live.stopped(), true);
+  assert.equal(live.status.dataset.akuConnectResults, Array(6).fill("send_failed").join(","));
+});
 
 test("startup receipts distinguish script entry from worker delivery while bootstrap is pending", () => {
   const f = hostFixture(() => new Promise(() => {}));
@@ -163,10 +203,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Chrome patch upgrade selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.21.0");
-  assert.equal(manifest.version_name, "0.9.21");
+  assert.equal(manifest.version, "0.9.22.0");
+  assert.equal(manifest.version_name, "0.9.22");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v20.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v21.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);
