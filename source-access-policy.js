@@ -288,10 +288,8 @@ export async function sourceAccessReadiness(chromeApi) {
   return Object.entries(SOURCE_ACCESS).map(([source, definition]) => {
     const permissionGranted = grantedSources.has(source);
     const scriptRegistered = definition.scripts.every(script => {
-      const installed = registrations.get(script.id);
-      if (source !== "linkedin" || !installed) return Boolean(installed);
-      // LinkedIn keeps the same Chrome registration ID across adapter upgrades.
-      return installed.js?.length === script.js.length && script.js.every((file, i) => installed.js[i] === file);
+      const files = registrations.get(script.id)?.js;
+      return Array.isArray(files) && files.length === script.js.length && script.js.every((file, i) => files[i] === file);
     });
     return {
       source,

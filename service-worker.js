@@ -82,7 +82,6 @@ import {
   revokeAllSourceAccess,
   sourceAccessGranted,
   sourceAccessReadiness,
-  sourcesForGrantedOrigins,
 } from "./source-access-policy.js";
 import { resolveXStructuredMediaInMainWorld } from "./x-main-world-media-resolver.js";
 import { resolveLinkedInStructuredMediaInMainWorld } from "./linkedin-main-world-media-resolver.js";
@@ -2596,9 +2595,8 @@ function bridgeCapabilities() {
 }
 
 async function bridgeCapabilitiesWithSourceAccess() {
-  const permissions = await chrome.permissions.getAll();
   let sources = await sourceAccessReadiness(chrome);
-  if (sources.some(source => ["x", "linkedin"].includes(source.source) && source.permissionGranted && !source.scriptRegistered)) {
+  if (sources.some(source => source.permissionGranted && !source.scriptRegistered)) {
     // Unpacked updates can wake the worker with the previous registrations and
     // no install/startup event. Repair the granted scripts before admission.
     sources = (await scheduleSourceAccessReconciliation()).sources;
@@ -2607,7 +2605,7 @@ async function bridgeCapabilitiesWithSourceAccess() {
     ...bridgeCapabilities(),
     captureSurfacePolicy: await captureSurfacePolicyIdentity(),
     sourceAccess: {
-      grantedSources: sourcesForGrantedOrigins(permissions.origins),
+      grantedSources: sources.filter(source => source.permissionGranted).map(source => source.source),
       sources,
       observedAt: new Date().toISOString(),
     },

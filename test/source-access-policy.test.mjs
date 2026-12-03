@@ -164,3 +164,33 @@ test("a persisted LinkedIn registration from before promotion extraction needs r
   const sources = await sourceAccessReadiness(chromeApi);
   assert.equal(sources.find(source => source.source === "linkedin").ready, false);
 });
+
+for (const source of ["x", "linkedin", "facebook", "instagram"]) {
+  test(`${source} readiness requires every registration and its ordered files`, async () => {
+    const scripts = registeredScriptsForSources([source]);
+    const origins = originsForSources([source]);
+    async function read(registered, grants = origins) {
+      const results = await sourceAccessReadiness({
+        permissions: { getAll: async () => ({ origins: grants }) },
+        scripting: { getRegisteredContentScripts: async () => registered },
+      });
+      return results.find(row => row.source === source);
+    }
+    assert.equal((await read([...scripts].reverse())).ready, true);
+    for (const script of scripts) {
+      const others = scripts.filter(entry => entry.id !== script.id);
+      const stale = [undefined, script.js.slice(1), [...script.js, "obsolete.js"], ["obsolete.js", ...script.js.slice(1)]];
+      if (script.js.length > 1) stale.push([script.js[1], script.js[0], ...script.js.slice(2)]);
+      for (const js of stale) {
+        const result = await read([...others, { ...script, js }]);
+        assert.equal(result.scriptRegistered, false, script.id);
+        assert.equal(result.ready, false, script.id);
+      }
+      assert.equal((await read(others)).ready, false, script.id);
+    }
+    const revoked = await read(scripts, []);
+    assert.equal(revoked.scriptRegistered, true);
+    assert.equal(revoked.ready, false);
+    assert.equal(revoked.reason, "permission_not_granted");
+  });
+}

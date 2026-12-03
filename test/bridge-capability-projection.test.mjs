@@ -60,7 +60,7 @@ function loopback(capabilities, pageOrigin = origin, failure) {
   };
 }
 
-function background(protocolMajor, response = { ok: true, status: 202, payload: { heartbeatOutcome: "recorded", instanceEpoch: "epoch" } }, initialSources = readiness) {
+function background(protocolMajor, response = { ok: true, status: 202, payload: { heartbeatOutcome: "recorded", instanceEpoch: "epoch" } }, initialSources = readiness, repairedSources = readiness) {
   const requests = [], effects = [];
   const owner = "1".repeat(64), token = "synthetic-bridge-token-".repeat(3);
   let activeOwner = owner;
@@ -77,9 +77,8 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
     sourceAccessReadiness: async () => wire(initialSources),
     scheduleSourceAccessReconciliation: async () => {
       effects.push(["reconcile"]);
-      return { sources: wire(readiness) };
+      return { sources: wire(repairedSources) };
     },
-    sourcesForGrantedOrigins: (origins) => { assert.deepEqual(wire(origins), ["https://x.com/*"]); return ["x"]; },
     Date: class extends Date { constructor() { super(observedAt); } },
     chrome: {
       runtime: { getManifest: () => manifest },
@@ -104,12 +103,21 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
   };
 }
 
-test("heartbeat repairs missing registered X scripts before advertising readiness", async () => {
-  const heartbeat = background(2, undefined, [{ ...readiness[0], scriptRegistered: false, ready: false }]);
-  assert.equal(await heartbeat.refresh(), "recorded");
-  assert.deepEqual(heartbeat.effects, [["reconcile"]]);
-  assert.deepEqual(JSON.parse(heartbeat.requests[0].options.body).capabilities.sourceAccess.sources, readiness);
-});
+for (const source of ["x", "linkedin", "facebook", "instagram"]) {
+  test(`heartbeat checks the repair readback and current permission for ${source}`, async () => {
+    const ready = { ...readiness[0], source };
+    const stale = { ...ready, scriptRegistered: false, ready: false, reason: "content_script_not_registered" };
+    const denied = { ...stale, permissionGranted: false, reason: "permission_not_granted" };
+    for (const [initial, result, repairs] of [[stale, ready, 1], [stale, stale, 1], [stale, denied, 1], [denied, denied, 0]]) {
+      const heartbeat = background(2, undefined, [initial], [result]);
+      assert.equal(await heartbeat.refresh(), "recorded");
+      assert.equal(heartbeat.effects.length, repairs);
+      const { sourceAccess } = JSON.parse(heartbeat.requests[0].options.body).capabilities;
+      assert.deepEqual(sourceAccess.sources, [result]);
+      assert.deepEqual(sourceAccess.grantedSources, result.permissionGranted ? [source] : []);
+    }
+  });
+}
 
 test("background heartbeat binds the shared ESM projector without replacing the classic relay", () => {
   assert.match(worker, /import\s*\{[^}]*\bbridgeCapabilitiesForProtocol\b[^}]*\}\s*from "\.\/bridge-capabilities\.js"/);
