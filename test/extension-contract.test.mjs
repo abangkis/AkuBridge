@@ -23,8 +23,8 @@ test("AkuBridge has a narrow read-only permission contract", () => {
     fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"),
   );
   assert.equal(manifest.version_name, packageJson.version);
-  assert.equal(manifest.version, "0.9.22.0");
-  assert.equal(manifest.version_name, "0.9.22");
+  assert.equal(manifest.version, "0.9.23.0");
+  assert.equal(manifest.version_name, "0.9.23");
   assert.equal(manifest.name, "AkuBrowser");
   const publicKey = Buffer.from(manifest.key, "base64");
   assert.equal(publicKey.toString("base64"), manifest.key);
@@ -192,7 +192,7 @@ test("AkuBridge recognizes the current LinkedIn feed container", () => {
   assert.match(contentScript, /findMedia/);
   assert.match(xAdapter, /tweetPhoto/);
   assert.match(xAdapter, /previewInterstitial/);
-  assert.match(contentScript, /source-adapters-v149/);
+  assert.match(contentScript, /source-adapters-v150/);
   assert.match(contentScript, /AKU_BROWSER_RECOVER_SOURCE_READINESS/);
   assert.match(serviceWorker, /recoverSourceReadiness/);
   assert.match(contentScript, /candidateDiagnostics: normalizeCandidateDiagnostics/);
@@ -561,10 +561,10 @@ test("AkuBridge exposes additive read-only capabilities and structured failures"
   assert.match(tabBridge, /if \(protocolMajor === 2\) return capabilities/);
   assert.match(tabBridge, /updateCapabilities: _updateCapabilities/);
   assert.match(tabBridge, /protocolMajor: sidecarProtocolMajor/);
-  const capabilities = createBridgeCapabilities({ version: "0.9.22.0", version_name: "0.9.22", manifest_version: 3 });
-  assert.equal(capabilities.extensionVersion, "0.9.22");
-  assert.equal(capabilities.runtimeRevision, "source-adapters-v149");
-  assert.equal(capabilities.buildId, "aku-bridge-0.9.22-source-adapters-v149");
+  const capabilities = createBridgeCapabilities({ version: "0.9.23.0", version_name: "0.9.23", manifest_version: 3 });
+  assert.equal(capabilities.extensionVersion, "0.9.23");
+  assert.equal(capabilities.runtimeRevision, "source-adapters-v150");
+  assert.equal(capabilities.buildId, "aku-bridge-0.9.23-source-adapters-v150");
   assert.equal(capabilities.focusPolicyRevision, "quiet-containment-only-v2");
   assert.equal(capabilities.contractVersion, "aku-browser.bridge.v2");
   assert.equal(capabilities.protocolMajor, 2);

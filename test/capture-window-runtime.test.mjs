@@ -1510,7 +1510,7 @@ test("background polling after worker restart reaches pending commands only afte
     const paths = [];
     const realm = vm.createContext({ chrome, managedCaptureWindow: createManagedCaptureWindowRuntime(chrome),
       BACKGROUND_DISPATCH_CONFIG_KEY: key, backgroundDispatching: false,
-      bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => true,
+      bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => "recorded",
       postCaptureSurfaceEvents: async () => {},
       fetch: async url => { paths.push(url); return url.endsWith("/commands/pending")
         ? { status: 204 } : { status: 200, ok: true, json: async () => ({ session: { status: "completed", runs: [] } }) }; },
@@ -1546,7 +1546,7 @@ test("restored background polling dispatches a new capture while the previous of
   const realm = vm.createContext({
     chrome, BACKGROUND_DISPATCH_CONFIG_KEY: key, BACKGROUND_DISPATCH_ALARM: "dispatch",
     managedCaptureWindow: createManagedCaptureWindowRuntime(chrome), backgroundDispatching: false,
-    assertEndpoint: () => {}, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => true,
+    assertEndpoint: () => {}, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => "recorded",
     postCaptureSurfaceEvents: async () => {},
     reloadCoordinator: { run: task => task() }, queueBackgroundSessionPump: async () => {},
     fetch: async path => ({ status: 200, ok: true, json: async () => path.endsWith("/commands/pending")

@@ -262,7 +262,11 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
     }
     if (connecting) {
       report({ phase: "connect_pending" });
-      return connecting;
+      const result = await connecting;
+      if (config?.key !== message.key || config.tabId !== sender.tab.id || config.endpoint !== url.origin) {
+        throw new Error("Capture owner changed during configuration.");
+      }
+      return result;
     }
     if (config?.key === message.key && config.tabId === sender.tab.id) {
       report({ phase: "connect_reused", polling });
@@ -285,20 +289,22 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
       if (typeof value.token !== "string" || value.token.length < 32 || typeof value.instanceEpoch !== "string") throw new Error("Invalid capture bootstrap response.");
       clearHeartbeat();
       activePoll?.abort();
-      config = {
+      const session = {
         endpoint: url.origin, key: message.key, token: value.token,
         instanceEpoch: value.instanceEpoch, tabId: sender.tab.id,
         captureHostClose: value.captureHostClose === true,
         captureHostOnlyRetirement: captureHostOnlyRetirement === true && value.captureHostOnlyRetirement === true,
       };
+      config = session;
       try {
-        await chrome.storage.session.set({ [SESSION_KEY]: config });
-        await handlers.configure_background({}, config);
+        await chrome.storage.session.set({ [SESSION_KEY]: session });
+        await handlers.configure_background({}, session);
+        if (config !== session) throw new Error("Capture owner changed during configuration.");
       } catch (error) {
-        await stop(config);
+        await stop(session);
         throw error;
       }
-      if (config) startHeartbeat(config);
+      startHeartbeat(session);
       void poll();
       return { ok: true };
     })();

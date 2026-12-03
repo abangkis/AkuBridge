@@ -58,14 +58,17 @@ function loopback(capabilities, pageOrigin = origin, failure) {
   };
 }
 
-function background(protocolMajor, response = { ok: true, status: 202 }, initialSources = readiness) {
+function background(protocolMajor, response = { ok: true, status: 202, payload: { heartbeatOutcome: "recorded", instanceEpoch: "epoch" } }, initialSources = readiness) {
   const requests = [], effects = [];
   const owner = "1".repeat(64), token = "synthetic-bridge-token-".repeat(3);
+  let activeOwner = owner;
   const context = {
     BRIDGE_ID, BRIDGE_CONTRACT_VERSION, bridgeCapabilitiesForProtocol,
     BACKGROUND_DISPATCH_CONFIG_KEY: "syntheticBackgroundConfig",
     BACKGROUND_DISPATCH_ALARM: "syntheticBackgroundAlarm",
-    splitCaptureClient: { headers: () => ({ "X-Aku-Capture-Instance": owner }) },
+    splitCaptureClient: { headers: () => ({ "X-Aku-Capture-Instance": activeOwner }) },
+    assertEndpoint() {},
+    pollBackgroundDispatch: async () => effects.push(["poll"]),
     createBridgeCapabilities: baseCapabilities,
     captureSurfacePolicyIdentity: async () => wire(surfacePolicy),
     sourceAccessReadiness: async () => wire(initialSources),
@@ -78,26 +81,28 @@ function background(protocolMajor, response = { ok: true, status: 202 }, initial
     chrome: {
       runtime: { getManifest: () => manifest },
       permissions: { getAll: async () => ({ origins: ["https://x.com/*"] }) },
-      storage: { local: { remove: async (key) => { effects.push(["remove", key]); } } },
-      alarms: { clear: async (key) => { effects.push(["clear", key]); } },
+      storage: { local: { get: async () => ({}), set: async () => effects.push(["save"]) } },
+      alarms: { create: async () => effects.push(["alarm"]) },
     },
     fetch: async (url, options) => {
       requests.push({ url, options: wire(options) });
-      return { ...response, json: async () => ({ message: "synthetic heartbeat failure" }) };
+      if (response.rotate) activeOwner = "2".repeat(64);
+      return { ...response, json: async () => response.payload ?? { message: "synthetic heartbeat failure" } };
     },
   };
   vm.createContext(context);
-  vm.runInContext(["bridgeCapabilities", "bridgeCapabilitiesWithSourceAccess", "bridgeHeaders", "responseError", "refreshBackgroundHeartbeat"]
+  vm.runInContext(["bridgeCapabilities", "bridgeCapabilitiesWithSourceAccess", "bridgeHeaders", "responseError", "refreshBackgroundHeartbeat", "configureBackgroundDispatch"]
     .map(declaration).join("\n"), context);
   return {
     requests, effects, owner, token,
     refresh: () => context.refreshBackgroundHeartbeat({ endpoint: origin, token, sidecarProtocolMajor: protocolMajor }),
+    configure: () => context.configureBackgroundDispatch(origin, token, protocolMajor, { key: owner, instanceEpoch: "epoch" }),
   };
 }
 
 test("heartbeat repairs missing registered X scripts before advertising readiness", async () => {
   const heartbeat = background(2, undefined, [{ ...readiness[0], scriptRegistered: false, ready: false }]);
-  assert.equal(await heartbeat.refresh(), true);
+  assert.equal(await heartbeat.refresh(), "recorded");
   assert.deepEqual(heartbeat.effects, [["reconcile"]]);
   assert.deepEqual(JSON.parse(heartbeat.requests[0].options.body).capabilities.sourceAccess.sources, readiness);
 });
@@ -120,7 +125,7 @@ for (const protocol of [2, 0, undefined, 1, 3, "2", null]) {
     assert.equal(reply.message.extensionOrigin, extensionOrigin);
 
     const heartbeat = background(protocol);
-    assert.equal(await heartbeat.refresh(), true);
+    assert.equal(await heartbeat.refresh(), "recorded");
     assert.deepEqual(heartbeat.effects, []);
     assert.equal(heartbeat.requests.length, 1);
     const request = heartbeat.requests[0];
@@ -183,13 +188,51 @@ for (const failure of [undefined, new Error("synthetic capability error")]) {
   });
 }
 
-for (const status of [401, 403]) {
-  test(`background heartbeat retires authorization in order after HTTP ${status}`, async () => {
-    const fixture = background(2, { ok: false, status });
-    assert.equal(await fixture.refresh(), false);
-    assert.deepEqual(fixture.effects, [["remove", "syntheticBackgroundConfig"], ["clear", "syntheticBackgroundAlarm"]]);
+for (const [outcome, response] of [
+  ["authorization_rejected", { ok: false, status: 401 }],
+  ["authorization_rejected", { ok: false, status: 403 }],
+  ["owner_changed", { ok: false, status: 409 }],
+  ["status_only", { ok: true, status: 202, payload: { heartbeatOutcome: "status_only", instanceEpoch: "epoch" } }],
+  ["unverified", { ok: true, status: 202, payload: { bridge: { state: "healthy" }, instanceEpoch: "epoch" } }],
+  ["owner_changed", { ok: true, status: 202, payload: { heartbeatOutcome: "recorded", instanceEpoch: "other" } }],
+  ["owner_changed", { ok: true, status: 202, rotate: true, payload: { heartbeatOutcome: "recorded", instanceEpoch: "epoch" } }],
+]) {
+  test(`configuration rejects ${outcome} after HTTP ${response.status}`, async () => {
+    const fixture = background(2, response);
+    await assert.rejects(fixture.configure(), new RegExp(outcome));
+    assert.deepEqual(fixture.effects, []);
   });
 }
+
+test("only the capture owner's recorded heartbeat starts dispatch", async () => {
+  const fixture = background(2);
+  await fixture.configure();
+  assert.deepEqual(fixture.effects, [["save"], ["alarm"], ["poll"]]);
+  assert.equal(fixture.requests.length, 1);
+});
+
+test("a rejected periodic heartbeat only retires matching stored credentials", async () => {
+  for (const replaced of [false, true]) {
+    const effects = [];
+    let reads = 0;
+    const context = vm.createContext({
+      backgroundDispatching: false, BACKGROUND_DISPATCH_CONFIG_KEY: "cfg", BACKGROUND_DISPATCH_ALARM: "alarm",
+      chrome: {
+        storage: { local: {
+          get: async () => ({ cfg: { endpoint: origin, token: reads++ && replaced ? "new" : "old" } }),
+          remove: async key => effects.push(key),
+        } },
+        alarms: { clear: async name => effects.push(name) },
+      },
+      refreshBackgroundHeartbeat: async () => "authorization_rejected",
+      backgroundDispatchStageError: (_stage, error) => error,
+    });
+    vm.runInContext(declaration("pollBackgroundDispatch"), context);
+    await assert.rejects(context.pollBackgroundDispatch(), /authorization_rejected/);
+    assert.deepEqual(effects, replaced ? [] : ["cfg", "alarm"]);
+    assert.equal(context.backgroundDispatching, false);
+  }
+});
 
 test("background heartbeat preserves a delivery failure without clearing authorization", async () => {
   const fixture = background(2, { ok: false, status: 500 });

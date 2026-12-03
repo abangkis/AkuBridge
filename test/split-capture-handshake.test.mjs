@@ -124,6 +124,37 @@ test("only a non-successful bootstrap HTTP response carries the rejection reason
     error => error.message === "offline" && error.code === undefined);
 });
 
+test("a failed configuration clears the split session and a different owner cannot borrow CONNECT", async () => {
+  const key = "a".repeat(64), otherKey = "b".repeat(64);
+  const sender = k => ({ tab: { id: k === key ? 1 : 2 }, url: `http://localhost:11122/split-capture-host#${k}` });
+  let rejectConfiguration, finishConfiguration, finishPoll, removed = 0, intervals = 0;
+  const client = createSplitCaptureClient({
+    chrome: { storage: { session: { set: async () => {}, remove: async () => removed++ } } },
+    fetch: async url => url.endsWith("/bootstrap")
+      ? { ok: true, json: async () => ({ token: "c".repeat(40), instanceEpoch: "epoch" }) }
+      : new Promise(resolve => { finishPoll = resolve; }),
+    handlers: { configure_background: () => new Promise((resolve, reject) => {
+      finishConfiguration = resolve; rejectConfiguration = reject;
+    }) },
+    setInterval: () => ++intervals, clearInterval() {}, diagnostic() {},
+  });
+  const failed = client.connect({ key }, sender(key));
+  await new Promise(setImmediate);
+  rejectConfiguration(new Error("Background dispatch heartbeat: authorization_rejected."));
+  await assert.rejects(failed, /authorization_rejected/);
+  assert.deepEqual(client.headers(), {});
+  assert.deepEqual([removed, intervals], [1, 0]);
+
+  const retry = client.connect({ key }, sender(key));
+  await new Promise(setImmediate);
+  const concurrent = client.connect({ key: otherKey }, sender(otherKey));
+  finishConfiguration();
+  assert.deepEqual(await retry, { ok: true });
+  await assert.rejects(concurrent, /owner changed/);
+  assert.equal(intervals, 1);
+  finishPoll({ status: 409 });
+});
+
 test("pre-split worker's undefined response becomes a bounded visible failure", async () => {
   let calls = 0;
   const f = hostFixture(async () => { calls++; return undefined; });
@@ -203,10 +234,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Chrome patch upgrade selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.22.0");
-  assert.equal(manifest.version_name, "0.9.22");
+  assert.equal(manifest.version, "0.9.23.0");
+  assert.equal(manifest.version_name, "0.9.23");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v21.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v22.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);
