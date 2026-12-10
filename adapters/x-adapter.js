@@ -330,8 +330,27 @@
     "article", '[role="link"]', '[data-testid="quoteTweet"]', '[data-testid="card.wrapper"]',
     xContentRootSelector, explicitVideoSelector,
   ].join(", ");
+  const xAdMediaFooterLinkSelector = 'a.x-link[href][target="_blank"][rel~="noopener"][rel~="noreferrer"]';
+  const xAdFooterMediaSelector = [
+    explicitVideoSelector, wrappedVideoPosterSelector, wrappedPhotoSelector, '[data-testid="tweetPhoto"]',
+  ].join(", ");
+  const xAdLabelRules = [readXPostMenuAdLabel, readXMediaFooterAdLabel];
 
   function extractXAdEvidence(container) {
+    for (const readLabel of xAdLabelRules) {
+      const label = readLabel(container);
+      if (label) return { kind: "platform_ad_label", source: "x", label };
+    }
+    return null;
+  }
+
+  function readOwnedVisibleAdLabel(container, link) {
+    if (!link?.getClientRects().length || link.closest(xAdOwnershipBoundary) !== container ||
+        link.checkVisibility?.({ visibilityProperty: true }) === false) return "";
+    return link.innerText?.trim() ?? "";
+  }
+
+  function readXPostMenuAdLabel(container) {
     for (const menu of container.querySelectorAll(xPostMenuSelector)) {
       if (menu.closest(xAdOwnershipBoundary) !== container) continue;
 
@@ -339,17 +358,31 @@
       const disclosure = menu.previousElementSibling;
       const link = disclosure?.matches("a[href]") ? disclosure
         : disclosure?.matches(xAdDisclosureSelector) ? disclosure.querySelector(":scope > a[href]") : null;
-      if (!link?.getClientRects().length || link.closest(xAdOwnershipBoundary) !== container ||
-          link.checkVisibility?.({ visibilityProperty: true }) === false) continue;
-      const label = link.innerText?.trim();
+      const label = readOwnedVisibleAdLabel(container, link);
       if (!/^(?:Ad|Promoted|Iklan)$/i.test(label)) continue;
 
       const owner = /^https:\/\/x\.com\/([\w]{1,15})\/status\/\d+$/i.exec(ownPostURL(container))?.[1];
       if (owner && link.href?.replace(/\/$/, "").toLowerCase() === "https://x.com/" + owner.toLowerCase()) {
-        return { kind: "platform_ad_label", source: "x", label };
+        return label;
       }
     }
-    return null;
+    return "";
+  }
+
+  function readXMediaFooterAdLabel(container) {
+    for (const link of container.querySelectorAll(xAdMediaFooterLinkSelector)) {
+      const label = readOwnedVisibleAdLabel(container, link);
+      const domain = /^Ad from\s+([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec(label)?.[1]?.toLowerCase();
+      if (!domain || link.protocol !== "https:" ||
+          (link.hostname !== domain && !link.hostname.endsWith(`.${domain}`))) continue;
+
+      // X renders this disclosure as a separate link directly after the media.
+      const media = link.previousElementSibling;
+      if (!link.querySelector(":scope > .text-subtext2.line-clamp-1") ||
+          media?.closest(xAdOwnershipBoundary) !== container || !media.querySelector(xAdFooterMediaSelector)) continue;
+      return label;
+    }
+    return "";
   }
 
   function xCaptureReadinessRejections(container, { compactText, uniqueElements }) {
