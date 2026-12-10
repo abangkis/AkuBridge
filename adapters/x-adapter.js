@@ -248,16 +248,7 @@
         engagement: engagementCounts(container),
       };
     },
-    extractPresentation: (container) => ({
-      originSignals: registry.extractOriginSignals(container, {
-        source: "x",
-        definitions: [{
-          kind: "platform_ai_label",
-          scope: "attached_media",
-          labels: ["Made with AI", "AI-generated"],
-        }],
-      }),
-    }),
+    extractPresentation: extractXPresentation,
     extractDirectContext: extractXDirectContext,
     extractReplyContext: extractXReplyContext,
     extractQuotedPost: (container, {
@@ -317,6 +308,49 @@
       wrappedVideoPosterSelector,
     ].join(","),
   });
+
+  function extractXPresentation(container) {
+    const adEvidence = extractXAdEvidence(container);
+    return {
+      ...(adEvidence ? { adEvidence } : {}),
+      originSignals: registry.extractOriginSignals(container, {
+        source: "x",
+        definitions: [{
+          kind: "platform_ai_label",
+          scope: "attached_media",
+          labels: ["Made with AI", "AI-generated"],
+        }],
+      }),
+    };
+  }
+
+  const xPostMenuSelector = 'button[data-slot="xds-menu-trigger"][aria-haspopup="menu"], button[data-testid="caret"]';
+  const xAdDisclosureSelector = '[data-ad-disclosure], [class*="data-ad-disclosure"]';
+  const xAdOwnershipBoundary = [
+    "article", '[role="link"]', '[data-testid="quoteTweet"]', '[data-testid="card.wrapper"]',
+    xContentRootSelector, explicitVideoSelector,
+  ].join(", ");
+
+  function extractXAdEvidence(container) {
+    for (const menu of container.querySelectorAll(xPostMenuSelector)) {
+      if (menu.closest(xAdOwnershipBoundary) !== container) continue;
+
+      // X puts the ad disclosure beside the post menu, linked to the advertiser.
+      const disclosure = menu.previousElementSibling;
+      const link = disclosure?.matches("a[href]") ? disclosure
+        : disclosure?.matches(xAdDisclosureSelector) ? disclosure.querySelector(":scope > a[href]") : null;
+      if (!link?.getClientRects().length || link.closest(xAdOwnershipBoundary) !== container ||
+          link.checkVisibility?.({ visibilityProperty: true }) === false) continue;
+      const label = link.innerText?.trim();
+      if (!/^(?:Ad|Promoted|Iklan)$/i.test(label)) continue;
+
+      const owner = /^https:\/\/x\.com\/([\w]{1,15})\/status\/\d+$/i.exec(ownPostURL(container))?.[1];
+      if (owner && link.href?.replace(/\/$/, "").toLowerCase() === "https://x.com/" + owner.toLowerCase()) {
+        return { kind: "platform_ad_label", source: "x", label };
+      }
+    }
+    return null;
+  }
 
   function xCaptureReadinessRejections(container, { compactText, uniqueElements }) {
     const quote = findQuotedPostContainer(container);
