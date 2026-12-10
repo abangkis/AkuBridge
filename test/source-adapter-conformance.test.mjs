@@ -11,7 +11,7 @@ const fixtures = JSON.parse(fs.readFileSync(path.join(root, "test", "fixtures", 
 for (const source of ["x", "linkedin"]) {
   test(`${source} adapter passes synthetic DOM conformance`, () => {
     const fixture = fixtures[source];
-    const candidate = syntheticCandidate(source);
+    const candidate = syntheticCandidate(source, source === "linkedin" ? "Promoted" : null);
     if (source === "linkedin") {
       candidate.innerText += "\nwith Cassie Dell - Promoted - Partnership with LinkedIn";
     }
@@ -69,6 +69,9 @@ for (const source of ["x", "linkedin"]) {
       assert.equal(presentation.timestampAvailability, "relative_text");
       assert.equal(presentation.edited, true);
       assert.equal(presentation.promoted, true);
+      assert.deepEqual(JSON.parse(JSON.stringify(presentation.adEvidence)), {
+        kind: "platform_ad_label", source: "linkedin", label: "Promoted",
+      });
       const commentedCandidate = {
         ...candidate,
         innerText: candidate.innerText.replace("Reza Lesmana likes this", "Mohamad Ramzy commented"),
@@ -239,7 +242,32 @@ function syntheticDocument(source, selector, candidate) {
   };
 }
 
-function syntheticCandidate(source) {
+test("LinkedIn classifies owned ad labels and ignores body text or another owner's label", () => {
+  const context = vm.createContext({});
+  run(context, "source-adapter-runtime.js");
+  run(context, "adapters/linkedin-adapter.js");
+  const adapter = context.AkuSourceAdapters.get("linkedin");
+  const extract = (candidate) => adapter.extractPresentation(candidate, { compactText, normalizeHttpUrl });
+
+  for (const label of ["Promoted", "Sponsored", "Dipromosikan"]) {
+    assert.equal(extract(syntheticCandidate("linkedin", label)).adEvidence.label, label);
+  }
+  const organic = syntheticCandidate("linkedin");
+  organic.innerText += "\nI was promoted to team lead.\nPromoted";
+  for (const candidate of [
+    organic,
+    syntheticCandidate("linkedin", "Promoted to team lead"),
+    syntheticCandidate("linkedin", "Partnership with LinkedIn"),
+    syntheticCandidate("linkedin", "Promoted", { foreignBoundary: true }),
+    syntheticCandidate("linkedin", "Promoted", { visible: false }),
+  ]) {
+    const presentation = extract(candidate);
+    assert.equal(presentation.promoted, false);
+    assert.equal(presentation.adEvidence, undefined);
+  }
+});
+
+function syntheticCandidate(source, adText = null, { foreignBoundary = false, visible = true } = {}) {
   const attributes = source === "linkedin" ? { "data-view-name": "feed-full-update" } : {};
   const mainAvatar = source === "x"
     ? syntheticImage("https://pbs.twimg.com/profile_images/x-avatar.jpg", "", 40, "blob:https://x.com/avatar-placeholder")
@@ -249,6 +277,17 @@ function syntheticCandidate(source) {
   const reactionButton = syntheticActionButton("Reaction button state: no reaction", "53");
   const repostButton = syntheticActionButton("Repost", "1");
   const linkedinText = { innerText: "A complete LinkedIn post body.\n\nSecond paragraph." };
+  const actorHeader = {};
+  const nestedCard = {};
+  const adLabel = adText && {
+    innerText: adText,
+    getClientRects: () => visible ? [{}] : [],
+    querySelector: () => null,
+    closest(selector) {
+      if (selector === ".update-components-actor, .feed-shared-actor") return actorHeader;
+      return foreignBoundary ? nestedCard : null;
+    },
+  };
   const jobLogo = syntheticImage("https://media.licdn.com/dms/image/job-logo", "", 48);
   const linkedinAttachment = {
     href: "https://www.linkedin.com/jobs/view/4439405587/",
@@ -286,7 +325,7 @@ function syntheticCandidate(source) {
       : "Feed post\nReza Lesmana likes this\nDr. Semi Yulianto\n• 2nd\nCybersecurity Leader | Executive\n12h · Edited ·\nFollow\nA complete LinkedIn post body.",
     parentElement: null,
     matches(selector) { return source === "linkedin" && selector.includes("feed-full-update"); },
-    contains(element) { return [mainText, quotedContainer, quotedText].includes(element); },
+    contains(element) { return [mainText, quotedContainer, quotedText, actorHeader, nestedCard].includes(element); },
     getAttribute(name) { return attributes[name] ?? null; },
     querySelector(selector) {
       if (source === "x" && selector === '[data-testid="tweetText"]') return mainText;
@@ -301,6 +340,8 @@ function syntheticCandidate(source) {
       if (source === "x" && selector === '[data-testid="tweetText"]') return [mainText, quotedText];
       if (source === "x" && selector === 'a[href*="/status/"]') return [];
       if (source === "linkedin" && selector === "button[aria-label]") return [menuButton, reactionButton, repostButton];
+      if (source === "linkedin" && adLabel &&
+          selector === ".update-components-actor__sub-description, .feed-shared-actor__sub-description") return [adLabel];
       if (source === "linkedin" && selector === 'button,[role="button"]') return [menuButton, reactionButton, repostButton];
       if (source === "linkedin" && selector === 'a[href] img') return [socialAvatar, mainAvatar];
       if (source === "linkedin" && selector.includes('a[href*="/in/"] img')) return [socialAvatar, mainAvatar];

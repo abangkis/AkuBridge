@@ -223,7 +223,7 @@
       const attributionText = afterAuthor.find((line) =>
         /\b(?:Promoted|Partnership with)\b/i.test(line) || /^with\s+.+?\s*[\u2022\u00b7]/i.test(line),
       ) ?? "";
-      const promoted = globalThis.AkuLinkedInPromotionPolicy.isPromotedPost(lines);
+      const adEvidence = extractLinkedInAdEvidence(container);
       const socialAvatar = socialContext
         ? [...container.querySelectorAll('a[href*="/in/"] img')]
             .find((image) => {
@@ -240,11 +240,12 @@
         timestampText,
         timestampAvailability: timestampLine
           ? "relative_text"
-          : promoted
+          : adEvidence
             ? "not_exposed_promoted"
             : "unavailable",
         edited: /\bEdited\b/i.test(timestampText),
-        promoted,
+        promoted: Boolean(adEvidence),
+        ...(adEvidence ? { adEvidence } : {}),
         originSignals: registry.extractOriginSignals(container, {
           source: "linkedin",
           definitions: [
@@ -285,6 +286,55 @@
       '.update-components-actor, .feed-shared-actor, [data-view-name="feed-actor-image"]',
     )),
   });
+
+  const adHeaderLabelSelector = ".update-components-actor__sub-description, .feed-shared-actor__sub-description";
+  const adActorSelector = ".update-components-actor, .feed-shared-actor";
+  const adOwnerBoundarySelector = [
+    '[data-view-name="feed-full-update"]', ".feed-shared-update-v2", '[role="listitem"]', "article",
+    '[data-view-name="feed-shared-update-repost-content"]', ".update-components-mini-update-v2",
+    '[data-testid="expandable-text-box"]', '.update-components-text', '.feed-shared-update-v2__description',
+    "[data-comment-id]", "[data-commentid]", '[role="comment"]', ".comments-comment-item", "aside",
+  ].join(", ");
+  const adLabelText = /^(?:Promoted|Sponsored|Dipromosikan)$/i;
+  const adActorLinkSelector = 'a[href*="/in/"], a[href*="/company/"], a[href*="/school/"], a[href*="/showcase/"]';
+
+  function extractLinkedInAdEvidence(container) {
+    function ownedByCandidate(node) {
+      const boundary = node.closest(adOwnerBoundarySelector);
+      return !boundary || boundary === container || !container.contains(boundary);
+    }
+
+    function visibleLabel(node) {
+      if (!node || !node.getClientRects().length || !ownedByCandidate(node) ||
+          node.checkVisibility?.({ visibilityProperty: true }) === false) return null;
+      const label = node.innerText?.replace(/\s+/g, " ").trim();
+      return adLabelText.test(label) ? { kind: "platform_ad_label", source: "linkedin", label } : null;
+    }
+
+    for (const node of container.querySelectorAll(adHeaderLabelSelector)) {
+      const actor = node.closest(adActorSelector);
+      if (!actor || !container.contains(actor)) continue;
+      const evidence = visibleLabel(node.querySelector('[aria-hidden="true"]')) ?? visibleLabel(node);
+      if (evidence) return evidence;
+    }
+
+    // The feed can render the actor header without named actor classes. In
+    // that layout, the post menu and actor details are siblings above the body.
+    const menu = [...container.querySelectorAll(linkedinMenuButtonSelector)].find(ownedByCandidate);
+    const header = menu?.parentElement;
+    if (!header || header === container || header.querySelector('[data-testid="expandable-text-box"]')) return null;
+
+    const actor = [...header.children].find((child) =>
+      [...child.querySelectorAll(adActorLinkSelector)].some((link) => link.innerText?.trim()),
+    );
+    // The disclosure occupies the trailing metadata row. An actor name or
+    // headline followed by regular metadata cannot supply this evidence.
+    const disclosure = actor && [...actor.querySelectorAll("p")].findLast((node) =>
+      ownedByCandidate(node) && node.getClientRects().length && node.innerText?.trim(),
+    );
+    if (disclosure?.closest('a, button, [role="link"], [role="button"]')) return null;
+    return visibleLabel(disclosure);
+  }
 
   function postAuthor(container, compactText) {
     const label = [...container.querySelectorAll('button[aria-label]')]

@@ -1,8 +1,4 @@
 (() => {
-  function isPromotedPost(lines) {
-    return lines.some((line) => /\bPromoted\b/i.test(line));
-  }
-
   function sidebarPromotionMismatch(menu, dialogSelector) {
     // LinkedIn renders these inline promotions with menu semantics. Only the
     // verified single-link wrappers in the feed sidebar can be skipped.
@@ -30,5 +26,5 @@
     }
   }
 
-  globalThis.AkuLinkedInPromotionPolicy = Object.freeze({ isPromotedPost, sidebarPromotionMismatch });
+  globalThis.AkuLinkedInPromotionPolicy = Object.freeze({ sidebarPromotionMismatch });
 })();
