@@ -195,6 +195,62 @@ test("Windowed X does not infer a status or attribute a different navigation to 
   assert.equal(createProbe([], { entries: [entry], subframe: true })().windowedNavigation, undefined);
 });
 
+test("failed X capture observes the status wrapper distance without using its URL as post evidence", () => {
+  const wrapper = (selector, parentElement, href) => ({
+    parentElement, matches: value => value === selector, getAttribute: () => href,
+  });
+  const status = wrapper('[role="link"][data-href]', null, "/privatehandle/status/123456");
+  const anchor = wrapper("a[href]", null, "https://x.com/privatehandle/status/123456");
+  const boundary = wrapper('article, [data-testid="quoteTweet"]', status);
+  for (const [parent, kind, depth] of [
+    [status, "role_link", 1], [wrapper("div", status), "role_link", 2], [anchor, "anchor", 1],
+    [boundary, "post_boundary", 1], [wrapper("a[href]", null, "/privatehandle"), "not_found", undefined],
+  ]) {
+    const article = new Article();
+    article.parentElement = parent;
+    const probe = createProbe([article]);
+    const result = probe(true);
+    assert.equal(result.state, probe().state);
+    const relation = result.layout.samples[0].permalinkWrapper;
+    assert.equal(relation.kind, kind);
+    assert.equal(relation.depth, depth);
+    assert.doesNotMatch(JSON.stringify(relation), /privatehandle|123456/);
+  }
+});
+
+test("failed X article projects bounded descendant link categories without treating citations as identity", () => {
+  const article = new Article();
+  article.baseURI = "https://x.com/home";
+  const quote = new Article();
+  quote.contains = link => link?.region === "quote";
+  const links = [
+    ["/privatehandle/status/987654", "article"], ["/i/web/status/987654", "article"],
+    ["/other/status/123456", "quote"], ["/body/status/456789", "body"],
+    ["/nested/status/234567", "nested_article"], ["/privatehandle/status/987654/photo/1", "article"],
+    ["https://private.example/path", "article"],
+  ].map(([href, region]) => ({
+    region, matches: () => true, getAttribute: () => href,
+    querySelector: () => null,
+    closest: selector => selector === "article" ? (region === "nested_article" ? {} : article)
+      : region === "body" ? article : null,
+  }));
+  const lookup = article.querySelectorAll.bind(article);
+  article.querySelectorAll = selector => selector === 'a[href], [role="link"][data-href]' ? links
+    : selector === '[data-testid="quoteTweet"]' ? [quote] : lookup(selector);
+  const probe = createProbe([article]);
+  const { articleLinks } = probe(true).layout.samples[0];
+  assert.equal(articleLinks.complete, true);
+  assert.equal(articleLinks.checked, 7);
+  assert.equal(articleLinks.distinctArticleStatusIDs, 1);
+  assert.deepEqual(Array.from(articleLinks.groups, group => group.kind + "/" + group.region), [
+    "status/article", "internal_status/article", "status/quote", "status/body",
+    "status/nested_article", "status_media/article", "external/article",
+  ]);
+  assert.doesNotMatch(JSON.stringify(articleLinks), /987654|private|https:/);
+  links.push(...Array(24).fill(links[0]));
+  assert.equal(probe(true).layout.samples[0].articleLinks.complete, false);
+});
+
 test("Home article admits only a single primary status corroborated by its header profile", () => {
   const owner = "https://x.com/fixture";
   const article = new Article({ wrapperHref: "/unused", author: "Fixture", profileHref: owner, text: "Owned text" });

@@ -34,8 +34,20 @@ controllers.
   capture readiness probes, prioritizing visible candidates. Bridge failures
   retain the last probe at `error.details.readiness.layout` in the run.
   Compare viewport size, document and container scroll offsets, candidate bounds
-  (CSS pixels), structural hints and missing fields. An absent layout means no
-  sample was available. A busy marker is an observation, not proof of a placeholder.
+  (CSS pixels), structural hints and missing fields. Each sample includes the
+  computed display category and the number of direct children visible in the
+  capture scroll context among the first eight. On X articles, `permalinkWrapper`
+  reports the nearest recognized status-link wrapper within eight ancestors,
+  stopping at a post or quote boundary. Depth one means the parent. This field
+  never contains the URL or establishes post ownership. For invisible candidates
+  with zero width or height, `layoutAncestors` checks up to 32 parents and
+  records box and CSS visibility observations, stopping at a layout-suppressing
+  style or the root. On X, `articleLinks` groups the first 24 descendant links
+  by route shape, DOM region, element type and presence of a time element.
+  Distinct status IDs outside recognized body, quote and nested article regions
+  are counted in the sample. Only counts and categories leave the document.
+  Older traces omit these additive fields. An absent layout means no sample was
+  available. A busy marker is an observation, not proof of a placeholder.
 
 The same classic-script files load in isolated content worlds and are imported
 for their initialization by the MV3 worker. Source registration and dynamic

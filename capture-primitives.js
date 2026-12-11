@@ -831,6 +831,7 @@
     structuredText,
     detectXAccessChallenge,
     canonicalizeXPermalink,
+    xExactStatusPermalink,
     xWrappedPostPermalink,
     xHomeListRowSelector,
     xHomeListPermalinks,

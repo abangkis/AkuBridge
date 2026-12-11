@@ -145,6 +145,8 @@
     feedRootPresent: () => Boolean(document.querySelector("main")),
     assessReadiness: assessXReadiness,
     captureReadinessRejections: xCaptureReadinessRejections,
+    inspectPermalinkWrapper: inspectXPermalinkWrapper,
+    inspectArticleLinks: inspectXArticleLinks,
     discoverCandidates: ({ uniqueElements }) => {
       const primary = [...document.querySelectorAll('article[data-testid="tweet"]')];
       const fallback = [...document.querySelectorAll("main article")];
@@ -383,6 +385,61 @@
       return label;
     }
     return "";
+  }
+
+  // Observe ancestry only. A matching ancestor is not evidence that this post owns its URL.
+  function inspectXPermalinkWrapper(element) {
+    if (element.tagName !== "ARTICLE") return null;
+    let ancestor = element.parentElement;
+    for (let depth = 1; ancestor && depth <= 8; depth++, ancestor = ancestor.parentElement) {
+      if (ancestor.matches('article, [data-testid="quoteTweet"]')) return { kind: "post_boundary", depth };
+      if (ancestor.matches('[role="link"][data-href]') &&
+          capturePrimitives.xExactStatusPermalink(ancestor.getAttribute("data-href"))) {
+        return { kind: "role_link", depth };
+      }
+      if (ancestor.matches("a[href]") && capturePrimitives.xExactStatusPermalink(ancestor.getAttribute("href"))) {
+        return { kind: "anchor", depth };
+      }
+      if (ancestor.matches("main, body")) return { kind: "not_found" };
+    }
+    return { kind: ancestor ? "depth_limit" : "not_found" };
+  }
+
+  function articleLinkKind(url) {
+    if (!url || !["https:", "http:"].includes(url.protocol)) return "other";
+    if (url.origin !== "https://x.com") return "external";
+    if (/^\/i\/(?:web\/)?status\/\d+\/?$/i.test(url.pathname)) return "internal_status";
+    if (capturePrimitives.xExactStatusPermalink(url.href)) return "status";
+    if (/^\/[\w]{1,15}\/status\/\d+\/(photo|video)\/\d+\/?$/i.test(url.pathname)) return "status_media";
+    if (url.pathname.includes("/status/")) return "other_status_path";
+    return /^\/[\w]{1,15}\/?$/.test(url.pathname) ? "single_segment" : "other";
+  }
+
+  function inspectXArticleLinks(article) {
+    if (article.tagName !== "ARTICLE") return null;
+    const links = article.querySelectorAll('a[href], [role="link"][data-href]');
+    const checked = Math.min(links.length, 24);
+    const quote = findQuotedPostContainer(article);
+    const groups = new Map();
+    const statusIDs = new Set();
+    for (let index = 0; index < checked; index++) {
+      const link = links[index];
+      const anchor = link.matches("a[href]");
+      const url = URL.parse(link.getAttribute(anchor ? "href" : "data-href"), article.baseURI);
+      const kind = articleLinkKind(url);
+      const body = link.closest(xContentRootSelector);
+      const region = quote?.contains(link) ? "quote" : link.closest("article") !== article ? "nested_article"
+        : body && article.contains(body) ? "body" : "article";
+      const time = Boolean(link.querySelector("time"));
+      const element = anchor ? "anchor" : "role_link";
+      const key = [kind, region, time, element].join("/");
+      if (!groups.has(key)) groups.set(key, { kind, region, time, element, count: 0 });
+      groups.get(key).count++;
+      if (region === "article" && (kind === "status" || kind === "internal_status")) {
+        statusIDs.add(url.pathname.match(/\/status\/(\d+)/i)[1]);
+      }
+    }
+    return { checked, complete: checked === links.length, distinctArticleStatusIDs: statusIDs.size, groups: [...groups.values()] };
   }
 
   function xCaptureReadinessRejections(container, { compactText, uniqueElements }) {

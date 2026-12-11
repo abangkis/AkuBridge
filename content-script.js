@@ -227,7 +227,9 @@
     if (captureLayout && !loginRequired && !availability &&
         ["feed_hydrating", "feed_not_visible", "feed_empty", "selector_mismatch", "page_shell", "loading"].includes(result.state)) {
       const layout = globalThis.AkuReadinessLayout?.sample({ view: window, scrollContext,
-        candidates: readinessCandidates, visible: visibleReadinessCandidates, rejections });
+        candidates: readinessCandidates, visible: visibleReadinessCandidates, rejections,
+        childVisible: child => isVisibleInViewport(child, scrollContext),
+        inspectPermalinkWrapper: adapter.inspectPermalinkWrapper, inspectArticleLinks: adapter.inspectArticleLinks });
       if (layout) result.layout = layout;
     }
     if (hasReadinessFilter) {
