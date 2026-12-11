@@ -231,6 +231,39 @@
     return null;
   }
 
+  function xHomeHeaderPermalink(root, isExcluded) {
+    if (globalThis.location?.pathname !== "/home" || root.tagName !== "ARTICLE" ||
+        !root.closest?.("main") || root.parentElement?.closest?.('article, [data-testid="quoteTweet"]')) return null;
+    const bodySelector = '[data-testid="tweetText"], [data-testid="twitterArticleReadView"], div[dir="auto"].whitespace-pre-wrap';
+    const outsidePost = node => isExcluded?.(node) || node.closest("article") !== root ||
+      node.closest(bodySelector) || node.closest('[data-testid="quoteTweet"]');
+    const statusLinks = [];
+    const urls = new Set();
+    for (const node of root.querySelectorAll('a[href*="/status/"], [role="link"][data-href*="/status/"]')) {
+      if (outsidePost(node)) continue;
+      const url = xExactStatusPermalink(node.getAttribute("href") ?? node.getAttribute("data-href"));
+      if (!url) continue;
+      urls.add(url);
+      if (urls.size > 1) return null;
+      if (node.matches("a[href]")) statusLinks.push(node);
+    }
+    if (!statusLinks.length) return null;
+    const [permalink] = urls;
+    const handle = new URL(permalink).pathname.split("/")[1].toLowerCase();
+    if (handle === "i") return null;
+    const profile = "https://x.com/" + handle;
+    for (const link of statusLinks) {
+      for (let header = link.parentElement; header && header !== root; header = header.parentElement) {
+        if (header.querySelector(bodySelector)) break;
+        for (const anchor of header.querySelectorAll("a[href]")) {
+          if (!outsidePost(anchor) && anchor.href.replace(/\/$/, "").toLowerCase() === profile &&
+              anchor.innerText?.trim()) return permalink;
+        }
+      }
+    }
+    return null;
+  }
+
   function xPostIdentityClaims(root, { owner = "primary", isExcluded, quoteContentRoot, allowQuoteAnchors = false } = {}) {
     const claims = new Map();
     // A citation inside authored quote text can point at a different post.
@@ -251,6 +284,7 @@
       if (claims.size > 8) break;
     }
     if (!claims.size && owner === "primary" && !allowQuoteAnchors) {
+      add(xHomeHeaderPermalink(root, isExcluded), "home-header-anchor");
       add(xDetailDatePermalink(root, isExcluded), "detail-date-anchor");
     }
     if (allowQuoteAnchors && !claims.size) {

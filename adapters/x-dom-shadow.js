@@ -5,7 +5,7 @@
 
   const policy = Object.freeze({
     version: "x-shadow-v1",
-    layouts: ["legacy", "wrapped", "home-list"],
+    layouts: ["legacy", "wrapped", "home-list", "home-header"],
     postMarkers: [],
     requiredPrimaryFields: ["author"],
     modalities: [
@@ -42,6 +42,7 @@
       expectedPermalink: null,
       source: decision.provenance?.includes("post-wrapper") ? "post_wrapper"
         : decision.provenance?.includes("time-anchor") ? "time_anchor"
+          : decision.provenance?.includes("home-header-anchor") ? "home_header_anchor"
           : decision.provenance?.includes("home-list-anchor") ? "home_list_anchor"
           : decision.provenance?.includes("detail-date-anchor") ? "detail_date_anchor"
             : decision.locator ? "quote_anchor" : null,
@@ -80,6 +81,7 @@
         if (hasMedia(quote)) present("media", "quote", key);
       }
       const layout = primary.some(claim => claim.provenance === "post-wrapper") ? "wrapped"
+        : primary.some(claim => claim.provenance === "home-header-anchor") ? "home-header"
         : primary.some(claim => claim.provenance === "home-list-anchor") ? "home-list"
         : root.matches('article[data-testid="tweet"]') ? "legacy" : null;
       return { ref, visible, layout, identityClaims: [...primary, ...quoted], fields };

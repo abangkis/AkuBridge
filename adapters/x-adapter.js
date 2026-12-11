@@ -715,7 +715,7 @@ function imageUrls(image) {
     const listURLs = capturePrimitives.xHomeListPermalinks(container);
     if (listURLs.length) return listURLs.length === 1 ? listURLs[0] : null;
     const identity = resolveIdentity(container, quote);
-    return identity?.source === "detail_date_anchor" ? identity.permalink : null;
+    return ["detail_date_anchor", "home_header_anchor"].includes(identity?.source) ? identity.permalink : null;
   }
 
   function findXTextRoot(container, quote = findQuotedPostContainer(container)) {

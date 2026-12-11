@@ -195,6 +195,33 @@ test("Windowed X does not infer a status or attribute a different navigation to 
   assert.equal(createProbe([], { entries: [entry], subframe: true })().windowedNavigation, undefined);
 });
 
+test("Home article admits only a single primary status corroborated by its header profile", () => {
+  const owner = "https://x.com/fixture";
+  const article = new Article({ wrapperHref: "/unused", author: "Fixture", profileHref: owner, text: "Owned text" });
+  article.parentElement = { closest: () => null };
+  article.closest = selector => selector === "main" ? {} : null;
+  const header = { parentElement: article, querySelector: () => null,
+    querySelectorAll: () => [article.authorAnchor] };
+  article.authorAnchor.closest = selector => selector === "article" ? article : null;
+  const link = (path, inBody = false) => ({ getAttribute: () => path, matches: () => true, parentElement: header,
+    closest: selector => selector === "article" ? article : inBody && selector.includes("tweetText") ? article.body : null });
+  let links = [link("/fixture/status/123456"), link("/quoted/status/456789", true)];
+  const original = article.querySelectorAll.bind(article);
+  article.querySelectorAll = selector => selector.includes('[data-href*="/status/"]') ? links : original(selector);
+  const probe = createProbe([article], { sharedDOM: true });
+  assert.equal(probe().state, "feed_ready");
+  const block = probe.extract(article);
+  assert.equal(block.permalink, owner + "/status/123456");
+  assert.equal(block.presentation.permalinkSource, "home_header_anchor");
+  assert.equal(block.author, "Fixture");
+  links.push(link("/fixture/status/654321"));
+  assert.equal(probe().state, "feed_hydrating");
+  links = [link("/other/status/123456")];
+  assert.equal(probe().state, "feed_hydrating");
+  links = [link("/fixture/status/123456/photo/1"), link("/fixture/status/123456", true)];
+  assert.equal(probe().state, "feed_hydrating");
+});
+
 test("visible X placeholders remain structural candidates and do not mark the feed ready", () => {
   const probe = createProbe([
     new Article(),
