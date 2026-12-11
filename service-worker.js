@@ -2177,7 +2177,7 @@ async function waitForSourceReady(
     windowVisibleSelectorCandidateCount: 0,
   };
   while (Date.now() - startedAt < timeoutMs) {
-    latest = await probeSourceReadiness(tabId, source);
+    latest = await probeSourceReadiness(tabId, source, true);
     if (latest.state === "feed_ready" && (
       !requireVisualHydration || latest.visualHydrationReady === true
     )) break;
@@ -2204,12 +2204,13 @@ async function recoverSourceReadiness(tabId, source, readiness) {
   return response?.ok ? response.recovery ?? null : null;
 }
 
-async function probeSourceReadiness(tabId, source) {
+async function probeSourceReadiness(tabId, source, captureLayout = false) {
   let response;
   try {
     response = await chrome.tabs.sendMessage(tabId, {
       type: "AKU_BROWSER_PROBE_SOURCE_READY",
       source,
+      captureLayout,
     });
   } catch {
     response = null;
@@ -2229,6 +2230,7 @@ async function probeSourceReadiness(tabId, source) {
   response = await chrome.tabs.sendMessage(tabId, {
     type: "AKU_BROWSER_PROBE_SOURCE_READY",
     source,
+    captureLayout,
   });
   return response?.readiness ?? {
     state: "page_shell",

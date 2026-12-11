@@ -133,9 +133,9 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
       : source;
     vm.runInContext(fixtureSource, context, { filename: file });
   }
-  const probe = () => {
+  const probe = (captureLayout = false) => {
     let result;
-    receive({ type: "AKU_BROWSER_PROBE_SOURCE_READY", source: "x" }, null, (value) => { result = value; });
+    receive({ type: "AKU_BROWSER_PROBE_SOURCE_READY", source: "x", captureLayout }, null, (value) => { result = value; });
     assert.equal(result.ok, true);
     return result.readiness;
   };
@@ -204,6 +204,14 @@ test("visible X placeholders remain structural candidates and do not mark the fe
     new Article({ visible: false }),
   ]);
   const readiness = probe();
+  assert.equal(readiness.layout, undefined);
+  const diagnostic = probe(true);
+  assert.equal(diagnostic.state, readiness.state);
+  assert.equal(diagnostic.layout.operation, "readiness_layout");
+  assert.equal(diagnostic.layout.viewport.height, 600);
+  assert.equal(diagnostic.layout.samples.filter(row => row.visible).length, 4);
+  assert.ok(diagnostic.layout.samples.some(row => row.tag === "article" && row.missing.includes("missingPermalink")));
+  assert.doesNotMatch(JSON.stringify(diagnostic.layout), /https:|Post body|Media author/);
   assert.equal(readiness.state, "feed_hydrating");
   assert.equal(readiness.diagnosis, "post_evidence_unhydrated");
   assert.equal(readiness.structuralCandidateCount, 5);
@@ -323,7 +331,7 @@ test("X readiness timeout sends numeric rejection counts in the Bridge failure",
     sourceDefinition: () => ({}),
     sourceRequiresVisualHydration: () => true,
     sourceHydrationTimeout: () => 12_000,
-    waitForSourceReady: async () => probe(),
+    waitForSourceReady: async () => probe(true),
     collectStructuredFeedFallback: async () => null,
     restoreTabFocus: async () => {},
     sourceLabel: () => "X",
@@ -334,6 +342,7 @@ test("X readiness timeout sends numeric rejection counts in the Bridge failure",
     const failure = JSON.parse(body);
     assert.equal(failure.code, "source_readiness_failed");
     assert.equal(failure.stage, "readiness");
+    assert.equal(failure.details.readiness.layout.samples[0].tag, "article");
     assert.match(failure.message, /rejected=1, missing-author=0, missing-text=1, missing-media-or-quote=0, missing-permalink=1/);
     assert.deepEqual(failure.details.readiness.candidateRejections, {
       visibleRejected: 1, missingAuthor: 0, missingText: 1, missingMediaOrQuote: 0, missingPermalink: 1,

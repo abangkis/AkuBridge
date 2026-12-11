@@ -40,7 +40,7 @@
       return false;
     }
     if (message?.type === "AKU_BROWSER_PROBE_SOURCE_READY") {
-      const readiness = probeSourceReadiness(message.source);
+      const readiness = probeSourceReadiness(message.source, message.captureLayout === true);
       if (message.source === "x") {
         const navigation = readWindowedXNavigation();
         if (navigation) readiness.windowedNavigation = navigation;
@@ -140,7 +140,7 @@
     }
   }
 
-  function probeSourceReadiness(source) {
+  function probeSourceReadiness(source, captureLayout = false) {
     if (!sourceMatchesPage(source)) {
       return {
         ...readiness("wrong_page", source, 0, 0, false, false),
@@ -224,6 +224,12 @@
       visibleReadinessCandidates.length,
       assessment,
     );
+    if (captureLayout && !loginRequired && !availability &&
+        ["feed_hydrating", "feed_not_visible", "feed_empty", "selector_mismatch", "page_shell", "loading"].includes(result.state)) {
+      const layout = globalThis.AkuReadinessLayout?.sample({ view: window, scrollContext,
+        candidates: readinessCandidates, visible: visibleReadinessCandidates, rejections });
+      if (layout) result.layout = layout;
+    }
     if (hasReadinessFilter) {
       const visibleRejections = visibleReadinessCandidates.map((element) => rejections.get(element)).filter(Boolean);
       result.candidateRejections = {

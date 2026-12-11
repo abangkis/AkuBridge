@@ -30,6 +30,12 @@ controllers.
 - `linkedin-recovery.js` owns the bounded pre-recovery menu and dialog sample.
   It reports allowlisted component and action codes, trigger relations and
   target hit tests. The adapter retains every recovery decision and effect.
+- `readiness-layout.js` samples up to six structural candidates on unsuccessful
+  capture readiness probes, prioritizing visible candidates. Bridge failures
+  retain the last probe at `error.details.readiness.layout` in the run.
+  Compare viewport size, document and container scroll offsets, candidate bounds
+  (CSS pixels), structural hints and missing fields. An absent layout means no
+  sample was available. A busy marker is an observation, not proof of a placeholder.
 
 The same classic-script files load in isolated content worlds and are imported
 for their initialization by the MV3 worker. Source registration and dynamic
