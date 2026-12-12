@@ -1,4 +1,4 @@
-import { AKU_BROWSER_LOOPBACK_ORIGIN } from "./native-runtime-client.js";
+import { AKU_BROWSER_LOOPBACK_ORIGIN } from "./loopback-origin.js";
 import {
   SOURCE_ACCESS_SELECTION_KEY,
   SOURCE_ACCESS_SELECTION_SCHEMA_VERSION,

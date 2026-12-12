@@ -10,7 +10,7 @@ test("worker projects only catalog values and cannot fail an operation when its 
     code: "background_dispatch_deferred", message: "private token",
     details: { stage: "heartbeat_refresh", url: "private URL" },
   });
-  reportWorkerIssue("native_runtime_check", "native_message_failed");
+  reportWorkerIssue("remove_obsolete_schedule", "private error");
   reportWorkerIssue("background_command", { code: "private code" });
   reportWorkerIssue("private phase");
   const [first, second] = warn.mock.calls.map(call => call.arguments);
@@ -18,7 +18,7 @@ test("worker projects only catalog values and cannot fail an operation when its 
   assert.deepEqual(first[1], { operation: "service_worker", phase: "alarm_dispatch_poll",
     level: "warn", sequence: first[1].sequence, reason: "background_dispatch_deferred", step: "heartbeat_refresh" });
   assert.equal(second[1].sequence, first[1].sequence + 1);
-  assert.equal(second[1].reason, "native_message_failed");
+  assert.equal(second[1].reason, "unavailable");
   assert.equal(warn.mock.callCount(), 2);
   assert.equal(error.mock.callCount(), 1);
   assert.equal(error.mock.calls[0].arguments[1].reason, "unavailable");
@@ -34,9 +34,9 @@ test("worker entry reports startup, installation, permission and alarm failures 
   t.after(() => { if (previous === undefined) delete globalThis.chrome; else globalThis.chrome = previous; });
   globalThis.chrome = {
     runtime: { id: "fixture", getManifest: () => ({ version: "0.9.26" }),
-      sendNativeMessage: unavailable, onInstalled: on("install"), onStartup: on("startup"), onMessage: on("message") },
+      onInstalled: on("install"), onStartup: on("startup"), onMessage: on("message") },
     alarms: { create: async () => {}, clear: async () => {}, onAlarm: on("alarm") },
-    storage: { local: { get: unavailable, set: unavailable }, session: { get: async () => ({}), set: async () => {} } },
+    storage: { local: { get: unavailable, set: unavailable, remove: unavailable }, session: { get: async () => ({}), set: async () => {} } },
     tabs: { onUpdated: on("updated") },
     permissions: { getAll: unavailable, onAdded: on("added"), onRemoved: on("removed") },
   };
@@ -53,7 +53,7 @@ test("worker entry reports startup, installation, permission and alarm failures 
     assert.equal(event.reason, "unavailable");
     return event.phase;
   });
-  for (const expected of ["resume_self_reload", "restore_dispatch", "resume_install_recovery",
+  for (const expected of ["remove_obsolete_schedule", "resume_self_reload", "restore_dispatch", "resume_install_recovery",
     "recover_installed_tab", "resume_startup_recovery", "reconcile_install_permissions",
     "reconcile_startup_permissions", "reconcile_changed_permissions", "alarm_dispatch_poll"]) {
     assert.ok(phases.includes(expected), expected);

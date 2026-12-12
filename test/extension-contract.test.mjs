@@ -36,7 +36,6 @@ test("AkuBridge has a narrow read-only permission contract", () => {
   assert.equal(extensionId, "mfeebfabkhmoaepbcdbbeefpobkedfmp");
   assert.deepEqual(manifest.permissions.sort(), [
     "alarms",
-    "nativeMessaging",
     "scripting",
     "storage",
   ]);
@@ -113,28 +112,16 @@ test("AkuBridge has a narrow read-only permission contract", () => {
   assert.match(source, /const allowedOrigin = window\.location\.origin/);
 });
 
-test("AkuBridge checks the bounded native runtime lifecycle without gating capture", () => {
+test("AkuBridge preserves browser recovery without starting a companion runtime", () => {
   const worker = fs.readFileSync(path.join(projectRoot, "service-worker.js"), "utf8");
-  const nativeClient = fs.readFileSync(
-    path.join(projectRoot, "native-runtime-client.js"),
-    "utf8",
-  );
 
   assert.match(worker, /chrome\.runtime\.onInstalled\.addListener/);
   assert.match(worker, /chrome\.runtime\.onStartup\.addListener/);
-  assert.match(worker, /nativeRuntimeClient\.ensureRuntime/);
-  assert.match(worker, /nativeRuntimeClient\.reconcileRuntime/);
-  assert.match(worker, /nativeRuntimeClient\.status/);
-  assert.match(worker, /scheduleNext:\s*details\.reason !== "install"/);
-  assert.match(worker, /checkNow\(plan\.trigger\)/);
-  assert.match(worker, /nativeRuntimeScheduler\.scheduleInitial\(\)/);
+  assert.doesNotMatch(worker, /sendNativeMessage|connectNative|nativeRuntimeClient|nativeRuntimeScheduler/);
   assert.doesNotMatch(worker, /chrome\.runtime\.getURL\("setup\.html"\)/);
   assert.doesNotMatch(worker, /AKU_BRIDGE_OPEN_SETUP/);
   assert.doesNotMatch(worker, /chrome\.action\.onClicked/);
-  assert.match(nativeClient, /com\.akubrowser\.runtime/);
-  assert.match(nativeClient, /runtime\.sendNativeMessage/);
-  assert.doesNotMatch(nativeClient, /runtime\.connectNative/);
-  assert.doesNotMatch(nativeClient, /(?:command|executablePath|downloadUrl):/);
+  assert.match(worker, /beginInstalledAkuBrowserTabRecovery\(details\)/);
 });
 
 test("legacy setup artifacts are deleted while the source-permission broker remains", () => {
@@ -569,12 +556,7 @@ test("AkuBridge exposes additive read-only capabilities and structured failures"
   assert.equal(capabilities.contractVersion, "aku-browser.bridge.v2");
   assert.equal(capabilities.protocolMajor, 2);
   assert.equal(capabilities.protocolMinor, 0);
-  assert.deepEqual(capabilities.updateCapabilities, [
-    "background_check",
-    "staged_apply",
-    "idle_deferral",
-    "rollback_status",
-  ]);
+  assert.equal("updateCapabilities" in capabilities, false);
   const contentScript = fs.readFileSync(path.join(projectRoot, "content-script.js"), "utf8");
   assert.match(contentScript, /globalThis\.AkuCapturePrimitives/);
   assert.match(contentScript, /presentation\.textCompleteness/);

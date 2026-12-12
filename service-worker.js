@@ -57,14 +57,7 @@ import {
   bridgeCapabilitiesForProtocol,
   createBridgeCapabilities,
 } from "./bridge-capabilities.js";
-import {
-  AKU_BROWSER_LOOPBACK_ORIGIN,
-  createChromeNativeRuntimeClient,
-} from "./native-runtime-client.js";
-import {
-  nativeRuntimeDistribution,
-  planNativeRuntimeLifecycle,
-} from "./native-runtime-lifecycle.js";
+import { AKU_BROWSER_LOOPBACK_ORIGIN } from "./loopback-origin.js";
 import { BRIDGE_DEPLOYMENT } from "./bridge-deployment.js";
 import {
   AKU_BROWSER_INSTALL_RECOVERY_ALARM,
@@ -80,10 +73,6 @@ import {
   AKU_BROWSER_INSTALL_RECOVERY_MAX_TOTAL_ATTEMPTS,
   shouldRecoverInstalledAkuBrowserTabs,
 } from "./extension-install-recovery-policy.js";
-import {
-  NATIVE_RUNTIME_CHECK_ALARM,
-  createNativeRuntimeScheduler,
-} from "./native-runtime-scheduler.js";
 import {
   reconcileRegisteredSourceScripts,
   revokeAllSourceAccess,
@@ -170,17 +159,6 @@ let sourceAccessReconciliation = Promise.resolve();
 let sourceAccessRevision = 0;
 let installedTabRecoveryQueue = Promise.resolve();
 const commandGuard = createCommandGuard();
-const nativeRuntimeClient = createChromeNativeRuntimeClient(chrome);
-const NATIVE_RUNTIME_BACKGROUND_TIMEOUT_MS = 195_000;
-const nativeRuntimeScheduler = createNativeRuntimeScheduler({
-  alarms: chrome.alarms,
-  storage: chrome.storage.local,
-  enabled: nativeRuntimeDistribution(BRIDGE_DEPLOYMENT) === "production",
-  check: (trigger) => nativeRuntimeClient.ensureRuntime({
-    trigger,
-    timeoutMs: NATIVE_RUNTIME_BACKGROUND_TIMEOUT_MS,
-  }),
-});
 const managedCaptureWindow = createManagedCaptureWindowRuntime(chrome, (operation, scope) => reloadCoordinator.run(operation, scope));
 const reloadCoordinator = createReloadCoordinator({
   storage: chrome.storage.session,
@@ -214,7 +192,6 @@ const SOURCE_SCRIPT_FILES = [
   "media-acquisition-engine.js",
   "content-script.js",
 ];
-const NATIVE_RUNTIME_DISTRIBUTION = nativeRuntimeDistribution(BRIDGE_DEPLOYMENT);
 
 const { measure: measureBridge, previous: previousBridgeTiming } = createBridgeTiming({
   storage: chrome.storage.session, owner: () => splitCaptureClient.recoveryOwner(),
@@ -300,9 +277,16 @@ void splitCaptureClient.restore().catch(() => false).then(() => restoreBackgroun
   .catch((error) => {
     reportWorkerIssue("restore_dispatch", error);
   });
-void nativeRuntimeScheduler.restore().catch(() => {
-  reportWorkerIssue("restore_update_schedule");
-});
+// Older Bridge workers persisted these independently of capture and tab recovery.
+// Retry on each worker start so an interrupted extension update can recover.
+void Promise.all([
+  chrome.alarms.clear("akuBridgeNativeRuntimeCheck"),
+  chrome.storage.local.remove([
+    "akuBrowserNativeRuntimeSchedule",
+    "akuBrowserNativeRuntimeState",
+    "akuBrowserNativeCodexState",
+  ]),
+]).catch(() => reportWorkerIssue("remove_obsolete_schedule"));
 void resumePendingInstalledAkuBrowserTabRecovery().catch((error) => {
   reportWorkerIssue("resume_install_recovery", error);
 });
@@ -311,12 +295,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AKU_BROWSER_INSTALL_RECOVERY_ALARM) {
     void expireInstalledAkuBrowserTabRecovery().catch((error) => {
       reportWorkerIssue("expire_install_recovery", error);
-    });
-    return;
-  }
-  if (alarm.name === NATIVE_RUNTIME_CHECK_ALARM) {
-    void nativeRuntimeScheduler.checkNow("scheduled_alarm").catch(() => {
-      reportWorkerIssue("scheduled_runtime_check");
     });
     return;
   }
@@ -335,20 +313,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
-  const plan = planNativeRuntimeLifecycle("installed", {
-    ...details,
-    distribution: NATIVE_RUNTIME_DISTRIBUTION,
-  });
-  if (details.reason === "install") {
-    void nativeRuntimeScheduler.scheduleInitial().catch(() => {
-      reportWorkerIssue("schedule_initial_check");
-    });
-  }
-  void executeNativeRuntimeLifecycle(plan, {
-    scheduleNext: details.reason !== "install",
-  }).catch(() => {
-    reportWorkerIssue("record_install_state");
-  });
   void beginInstalledAkuBrowserTabRecovery(details).catch((error) => {
     reportWorkerIssue("recover_installed_tab", error);
   });
@@ -358,11 +322,6 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void executeNativeRuntimeLifecycle(planNativeRuntimeLifecycle("startup", {
-    distribution: NATIVE_RUNTIME_DISTRIBUTION,
-  }), { scheduleNext: true }).catch(() => {
-    reportWorkerIssue("record_startup_state");
-  });
   void resumePendingInstalledAkuBrowserTabRecovery().catch((error) => {
     reportWorkerIssue("resume_startup_recovery", error);
   });
@@ -895,36 +854,6 @@ async function dispatchRun(message) {
   } finally {
     commandGuard.finish(command.id);
   }
-}
-
-async function observeNativeRuntime(trigger) {
-  const outcome = await nativeRuntimeClient.ensureRuntime({ trigger });
-  if (outcome.state === "runtime_failed") {
-    reportWorkerIssue("native_runtime_check", outcome.errorCode);
-  }
-  return outcome;
-}
-
-async function inspectNativeRuntime(trigger) {
-  return nativeRuntimeClient.status({ trigger });
-}
-
-async function reconcileNativeRuntime(trigger) {
-  return nativeRuntimeClient.reconcileRuntime({ trigger });
-}
-
-async function executeNativeRuntimeLifecycle(plan, { scheduleNext = false } = {}) {
-  if (plan.action === "none") return null;
-  if (scheduleNext && plan.action === "ensure_runtime") {
-    return nativeRuntimeScheduler.checkNow(plan.trigger);
-  }
-  if (plan.action === "status") {
-    return inspectNativeRuntime(plan.trigger);
-  }
-  if (plan.action === "reconcile_runtime") {
-    return reconcileNativeRuntime(plan.trigger);
-  }
-  return observeNativeRuntime(plan.trigger);
 }
 
 function scheduleSourceAccessReconciliation() {

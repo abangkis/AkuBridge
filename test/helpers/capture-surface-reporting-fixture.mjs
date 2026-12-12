@@ -7,7 +7,7 @@ export { createCaptureSurfaceReporter as createReporterFixture } from "../../cap
 export function createRetainedOperationFixture(ports) {
   const worker = readFileSync(new URL("../../service-worker.js", import.meta.url), "utf8");
   const dispatchStart = worker.indexOf("async function dispatchRun(");
-  const dispatchEnd = worker.indexOf("async function observeNativeRuntime(", dispatchStart);
+  const dispatchEnd = worker.indexOf("function scheduleSourceAccessReconciliation(", dispatchStart);
   const releaseStart = worker.indexOf("async function releaseCaptureSurfaceWithTelemetry(");
   const marker = "\n  return outcome;\n}";
   const normalized = worker.replaceAll("\r\n", "\n");

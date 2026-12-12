@@ -1,0 +1,1 @@
+export const AKU_BROWSER_LOOPBACK_ORIGIN = "http://127.0.0.1:11122";

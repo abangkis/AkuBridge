@@ -63,7 +63,7 @@ function fixture(media, stalled, part, status = "claimed") {
     fetch: async () => ok({ runId }),
   });
   vm.runInContext([
-    section("async function dispatchRun(", "async function observeNativeRuntime("),
+    section("async function dispatchRun(", "function scheduleSourceAccessReconciliation("),
     section("async function dispatchMediaRecapture(", "async function captureWithSourceTabRecovery("),
     section("async function claimCommand(", "function bridgeHeaders("),
     section("async function pumpBackgroundSession(", "async function releaseCaptureSurfaceWithTelemetry("),

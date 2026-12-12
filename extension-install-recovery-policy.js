@@ -1,7 +1,8 @@
 import { CAPTURE_DECISION_SCRIPTS } from "./source-access-policy.js";
+import { AKU_BROWSER_LOOPBACK_ORIGIN } from "./loopback-origin.js";
 
 const TRUSTED_AKU_BROWSER_ORIGINS = new Set([
-  "http://127.0.0.1:11122",
+  AKU_BROWSER_LOOPBACK_ORIGIN,
   "http://localhost:11122",
 ]);
 

@@ -10,16 +10,8 @@ export const BRIDGE_ID = "aku-bridge-chrome-mv3-v0";
 export const BRIDGE_CONTRACT_VERSION = "aku-browser.bridge.v2";
 export const BRIDGE_PROTOCOL_MAJOR = 2;
 export const BRIDGE_PROTOCOL_MINOR = 0;
-// Setup bootstrap authority is deliberately independent from the Chrome Web
-// Store version. Release packaging updates this companion version only after
-// the matching host + Sidecar installer has passed the Bridge contract checks.
+// Pinned separately for the cross-repository release identity check.
 export const SIDECAR_BOOTSTRAP_VERSION = "0.9.0";
-export const BRIDGE_UPDATE_CAPABILITIES = Object.freeze([
-  "background_check",
-  "staged_apply",
-  "idle_deferral",
-  "rollback_status",
-]);
 
 export function createBridgeCapabilities(manifest) {
   const extensionVersion = manifest.version_name || manifest.version;
@@ -31,7 +23,6 @@ export function createBridgeCapabilities(manifest) {
     focusPolicyRevision: FOCUS_POLICY_REVISION,
     protocolMajor: BRIDGE_PROTOCOL_MAJOR,
     protocolMinor: BRIDGE_PROTOCOL_MINOR,
-    updateCapabilities: [...BRIDGE_UPDATE_CAPABILITIES],
     adapterVersions: sourceAdapterVersions(),
     mediaEvidenceAdapterVersions: mediaEvidenceAdapterVersions(),
     contractVersion: BRIDGE_CONTRACT_VERSION,
