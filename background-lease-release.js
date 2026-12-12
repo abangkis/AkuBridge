@@ -64,13 +64,63 @@ export function createBackgroundLeaseReleaser({
 }) {
   let observedLease;
   let leaseReporter;
+
+  // A dispatch checkpoint can precede the first durable lease. Use the run
+  // only to locate the session, never as permission to release a surface.
+  async function verifyBeforeLease(config, batch, isCurrent, sameOwner) {
+    const current = async () => await isCurrent() && sameOwner();
+    const dispatches = batch.filter(op => op?.kind === "background" || op?.kind === "dispatch");
+    if (!dispatches.length || dispatches.some(op => typeof op.runId !== "string" ||
+        !/^run_[a-f0-9]{32}$/.test(op.runId)) ||
+        batch.some(op => !["background", "dispatch", "ping", "configure_background",
+          "probe_source_sessions", "media_evidence"].includes(op?.kind))) return false;
+    const { endpoint, token } = config;
+    if (!await current() || !await splitCaptureClient.verifyRecoveryHost(endpoint, token)) return false;
+    const signal = AbortSignal.timeout(8000);
+    async function read(kind, id) {
+      const response = await measureBridge(kind, () => request(
+        `${endpoint}/api/${kind}s/${id}`,
+        { headers: bridgeHeaders(token), cache: "no-store", signal },
+      ));
+      if (!response.ok) return null;
+      const body = await measureBridge(kind + "_body", () => response.json());
+      return body?.[kind];
+    }
+    const run = await read("run", dispatches[0].runId);
+    if (run?.id !== dispatches[0].runId || typeof run.sessionId !== "string" ||
+        !/^session_[a-f0-9]{32}$/.test(run.sessionId) || run.captureCollector !== "bridge" ||
+        !terminalStates.has(run.status) || !settledCommands.has(run.bridgeCommandStatus) ||
+        !await current()) return false;
+    const session = await read("session", run.sessionId);
+    const plan = interruptedBatch(batch, session, run.sessionId);
+    if (!plan || new Set(session.runs.map(r => r.id)).size !== session.runs.length ||
+        !dispatches.every(op => session.runs.some(r =>
+          r.id === op.runId && r.captureCollector === "bridge"))) return false;
+    const match = session.runs.find(r => r.id === run.id);
+    if (match.status !== run.status || match.bridgeCommandStatus !== run.bridgeCommandStatus ||
+        !await current()) return false;
+    await managedCaptureWindow.assertReloadReady();
+    if (!await splitCaptureClient.verifyRecoveryHost(endpoint, token) || !await current()) return false;
+    return await splitCaptureClient.retireInterrupted(plan.actionIds, sameOwner) && await current();
+  }
+
   return async function releaseTerminalBackgroundLease(config, sameHost = () => true) {
-    if (typeof config.activeLeaseId !== "string" || !config.activeLeaseId) return config;
     const isCurrent = async () => {
       const current = (await chrome.storage.local.get(configKey))[configKey];
-      return sameHost() && current?.activeLeaseId === config.activeLeaseId &&
+      return sameHost() && !!current && current.activeLeaseId === config.activeLeaseId &&
         current.endpoint === config.endpoint && current.token === config.token;
     };
+    if (typeof config.activeLeaseId !== "string" || !config.activeLeaseId) {
+      if (!reloadCoordinator) return config;
+      const admitted = await reloadCoordinator.recover(async (batch, sameOwner) => {
+        if (config.activeLeaseId !== undefined) return false;
+        return verifyBeforeLease(config, batch, isCurrent, sameOwner);
+      });
+      if (admitted === true) return config;
+      const report = globalThis.AkuCaptureDecisionDiagnostics.create("background_lease");
+      report("worker_recovery", admitted === "recovered" ? "verified" : "blocked");
+      return admitted === "recovered" && await isCurrent() ? config : null;
+    }
     if (config.activeLeaseId !== observedLease) {
       observedLease = config.activeLeaseId;
       leaseReporter = globalThis.AkuCaptureDecisionDiagnostics.create("background_lease");

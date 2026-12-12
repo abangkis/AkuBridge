@@ -1899,6 +1899,145 @@ test("split recovery retires only an interrupted action from the same host witho
   assert.ok(chrome.windowsById.has(1));
 });
 
+async function beforeLeaseFixture(kind = "background") {
+  const chrome = fakeChrome();
+  const config = { endpoint: "fixture", token: "local" };
+  await chrome.storage.local.set({ config });
+  const run = { id: "run_" + "a".repeat(32), sessionId: "session_" + "b".repeat(32),
+    source: "x", status: "failed", captureCollector: "bridge", bridgeCommandStatus: "failed" };
+  const session = { id: run.sessionId, status: "failed", runs: [{ ...run }] };
+  const actionId = "split_" + "c".repeat(32);
+  const scope = { kind, runId: run.id, ...(kind === "dispatch" && { actionId }) };
+  const owner = () => "same-host";
+  const storage = chrome.storage.session;
+  // Suspend the original worker inside dispatch, before rememberBackgroundLease.
+  const started = Promise.withResolvers();
+  void createReloadCoordinator({ storage, owner }).run(async () => {
+    started.resolve();
+    await new Promise(() => {});
+  }, scope);
+  await started.promise;
+  const coordinator = createReloadCoordinator({ storage, owner });
+  const runtime = createManagedCaptureWindowRuntime(chrome, (op, scope) => coordinator.run(op, scope));
+  const retired = [], reads = [];
+  const host = {
+    verifyRecoveryHost: async () => true,
+    retireInterrupted: async ids => { retired.push(...ids); return true; },
+  };
+  const release = createBackgroundLeaseReleaser({
+    chrome, configKey: "config", reloadCoordinator: coordinator, managedCaptureWindow: runtime,
+    splitCaptureClient: host, bridgeHeaders: () => ({}),
+    request: async (url, options) => {
+      assert.ok(options.signal instanceof AbortSignal);
+      reads.push(url);
+      if (url === "fixture/api/runs/" + scope.runId) return { ok: true, json: async () => ({ run }) };
+      if (url === "fixture/api/sessions/" + run.sessionId) return { ok: true, json: async () => ({ session }) };
+      assert.fail("unexpected recovery request");
+    },
+  });
+  return { chrome, config, run, session, coordinator, release, host, reads, retired, actionId };
+}
+
+test("restart before lease storage admits the next batch without replaying the interrupted run", async () => {
+  const f = await beforeLeaseFixture();
+  const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
+  const code = worker.slice(worker.indexOf("async function pollBackgroundDispatch("),
+    worker.indexOf("async function releaseCaptureSurfaceWithTelemetry("));
+  const dispatched = [], failures = [];
+  const realm = vm.createContext({
+    chrome: f.chrome, BACKGROUND_DISPATCH_CONFIG_KEY: "config", BACKGROUND_RELEASE_PUMP_MS: 55_000,
+    backgroundDispatching: false, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => "recorded",
+    splitCaptureClient: { headers: () => ({}) }, createSingleFlightSessionPump, AbortSignal,
+    reloadCoordinator: f.coordinator, releaseTerminalBackgroundLease: f.release,
+    reportDispatch() {}, reportWorkerIssue: (...args) => failures.push(args), measureBridge: (_, call) => call(),
+    fetch: async url => {
+      assert.equal(url, "fixture/api/bridge/commands/pending");
+      return { ok: true, json: async () => ({ runId: "next" }) };
+    },
+    dispatchRun: async message => dispatched.push(message.runId),
+  });
+  vm.runInContext(code, realm);
+  await Promise.all([realm.pollBackgroundDispatch(), realm.pollBackgroundDispatch()]);
+  assert.deepEqual(dispatched, ["next"]);
+  assert.deepEqual(failures, []);
+  assert.equal(f.reads.length, 2);
+  assert.deepEqual(f.chrome.removedTabIds, []);
+  assert.deepEqual(f.chrome.removedWindowIds, []);
+});
+
+test("restart before lease storage waits for terminal proof then retires only the interrupted split action", async () => {
+  const f = await beforeLeaseFixture("dispatch");
+  f.session.status = "running";
+  assert.equal(await f.release(f.config), null);
+  await assert.rejects(f.coordinator.run(() => true), { code: "reload_busy" });
+  assert.deepEqual(f.retired, []);
+  f.session.status = "failed";
+  assert.deepEqual(await f.release(f.config), f.config);
+  assert.equal(await f.coordinator.run(() => "ping"), "ping");
+  assert.deepEqual(await f.release(f.config), f.config);
+  assert.deepEqual(f.retired, [f.actionId]);
+  assert.equal(f.reads.length, 4);
+});
+
+test("restart before lease storage preserves the guard on missing, conflicting or live evidence", async () => {
+  for (const change of [
+    f => { f.run.id = "another"; },
+    f => { f.run.sessionId = "unknown"; },
+    f => { f.run.bridgeCommandStatus = "claimed"; },
+    f => { f.run.captureCollector = "headless"; },
+    f => { f.session.id = "another"; },
+    f => { f.session.runs[0].captureCollector = "unknown"; },
+    f => { f.session.runs[0].bridgeCommandStatus = "completed"; },
+    f => { f.session.runs[0].id = "other"; },
+    f => { f.session.runs.push({ ...f.run }); },
+    f => { f.session.runs.push({ ...f.run, id: "other", bridgeCommandStatus: "queued" }); },
+    f => { f.host.verifyRecoveryHost = async () => false; },
+    f => { f.host.verifyRecoveryHost = async () => {
+      f.host.verifyRecoveryHost = async () => false;
+      return true;
+    }; },
+    f => f.chrome.storage.local.set({ config: { ...f.config, activeLeaseId: "new" } }),
+    f => f.chrome.storage.local.set({ config: { ...f.config, token: "new" } }),
+    f => f.chrome.storage.local.remove("config"),
+  ]) {
+    const f = await beforeLeaseFixture("dispatch");
+    await change(f);
+    assert.equal(await f.release(f.config), null, String(change));
+    await assert.rejects(f.coordinator.run(() => true), { code: "reload_busy" });
+    assert.deepEqual(f.retired, []);
+    assert.deepEqual(f.chrome.removedTabIds, []);
+    assert.deepEqual(f.chrome.removedWindowIds, []);
+  }
+});
+
+test("restart before lease storage never closes a live surface or admits work after a failed checkpoint", async () => {
+  const f = await beforeLeaseFixture("dispatch");
+  const { tab } = await createManagedCaptureWindowRuntime(f.chrome).prepare("x", { leaseId: f.run.sessionId });
+  await assert.rejects(f.release(f.config), { code: "cleanup_pending" });
+  assert.equal((await f.chrome.tabs.get(tab.id)).id, tab.id);
+  assert.deepEqual(f.chrome.removedTabIds, []);
+  assert.deepEqual(f.chrome.removedWindowIds, []);
+  assert.deepEqual(f.retired, []);
+  await assert.rejects(f.coordinator.run(() => true), { code: "reload_busy" });
+
+  const g = await beforeLeaseFixture();
+  g.chrome.storage.session.set = async () => { throw Error("write failed"); };
+  await assert.rejects(g.release(g.config), { code: "reload_state_unavailable" });
+  await assert.rejects(g.coordinator.run(() => true), { code: "reload_busy" });
+});
+
+test("restart before lease storage rechecks configuration after action retirement", async () => {
+  const f = await beforeLeaseFixture("dispatch");
+  const replacement = { ...f.config, activeLeaseId: "replacement" };
+  f.host.retireInterrupted = async () => {
+    await f.chrome.storage.local.set({ config: replacement });
+    return true;
+  };
+  assert.equal(await f.release(f.config), null);
+  await assert.rejects(f.coordinator.run(() => true), { code: "reload_busy" });
+  assert.deepEqual((await f.chrome.storage.local.get("config")).config, replacement);
+});
+
 async function interruptedBatchFixture(extra = []) {
   const chrome = fakeChrome();
   const leaseId = "session-cold";
