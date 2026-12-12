@@ -158,6 +158,7 @@ const BACKGROUND_DISPATCH_ALARM = "akuBridgeBackgroundDispatch";
 const BACKGROUND_RELEASE_PUMP_MS = 55_000;
 const BACKGROUND_RELEASE_POLL_MS = 650;
 let backgroundDispatching = false;
+const reportDispatch = globalThis.AkuCaptureDecisionDiagnostics.create("background_dispatch");
 const deliverHeartbeat = createHeartbeatDelivery(sendBackgroundHeartbeat, attempt => {
   reportWorkerIssue(attempt === 1 ? "heartbeat_retry" : "heartbeat_exhausted", "heartbeat_timeout");
 });
@@ -218,6 +219,10 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
   startupReceipts: BRIDGE_DEPLOYMENT.mode === "development",
   run: (operation, scope) => reloadCoordinator.run(operation, scope),
   reload: { complete: id => reloadCoordinator.complete(id), cancel: id => reloadCoordinator.cancel(id) },
+  onHostTick: async host => {
+    if (backgroundDispatching) return;
+    await pollBackgroundDispatch(null, host).catch(error => reportWorkerIssue("host_dispatch_poll", error));
+  },
   handlers: {
   ping: async () => ({ capabilities: await bridgeCapabilitiesWithSourceAccess(), extensionOrigin: chrome.runtime.getURL("").replace(/\/$/, "") }),
   capture_journal: captureJournalOperation,
@@ -255,7 +260,7 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
   media_evidence: async (a) => ({ evidence: await xMediaEvidenceStore.lookup(a.candidateIds) }),
   dispatch: async (a, c) => {
     await dispatchRun({ runId: a.runId, endpoint: c.endpoint, token: c.token });
-    void queueBackgroundSessionPump(c.endpoint, c.token).catch(() => undefined);
+    void queueBackgroundSessionPump(c.endpoint, c.token).catch(error => reportWorkerIssue("pump_after_dispatch", error));
     return {};
   },
   reload_self: async (a, c) => { await acceptReloadSelf({ actionId: a.actionId, endpoint: c.endpoint, token: c.token }, c.tabId); return { accepted: true }; },
@@ -277,7 +282,7 @@ void resumePendingSelfReload().catch((error) => {
 void splitCaptureClient.restore().catch(() => false).then(() => restoreBackgroundDispatch())
   .then((restored) => {
     if (!restored) return;
-    void pollBackgroundDispatch().catch((error) => {
+    void pollBackgroundDispatch(null, null, "startup").catch((error) => {
       reportWorkerIssue("startup_dispatch_poll", error);
     });
   })
@@ -1027,15 +1032,17 @@ async function restoreBackgroundDispatch() {
   return true;
 }
 
-async function pollBackgroundDispatch(receipt) {
-  const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
-  let config = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
+async function pollBackgroundDispatch(receipt, host, wake = "alarm") {
+  const config = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))?.[BACKGROUND_DISPATCH_CONFIG_KEY];
   if (!config) return;
+  const owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"];
+  if (host && (host.key !== owner || host.endpoint !== config.endpoint || host.token !== config.token)) return;
+  reportDispatch("wake", host ? "host" : receipt ? "configured" : wake);
   if (receipt) {
-    if (receipt.endpoint !== config.endpoint || receipt.token !== config.token || receipt.owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) return;
+    if (receipt.endpoint !== config.endpoint || receipt.token !== config.token || receipt.owner !== owner) return;
   } else {
     try {
-      const outcome = await refreshBackgroundHeartbeat(config);
+      const outcome = await refreshBackgroundHeartbeat(config, owner, host?.instanceEpoch);
       if (outcome === "authorization_rejected") {
         const latest = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))?.[BACKGROUND_DISPATCH_CONFIG_KEY];
         if (latest?.token === config.token && latest.endpoint === config.endpoint) {
@@ -1048,45 +1055,10 @@ async function pollBackgroundDispatch(receipt) {
       throw backgroundDispatchStageError("heartbeat_refresh", error);
     }
   }
-  // Command admission stays single-flight even when another alarm refreshes the heartbeat.
-  if (backgroundDispatching) return;
-  backgroundDispatching = true;
-  try {
-    try {
-      config = await releaseTerminalBackgroundLease(config);
-    } catch (error) {
-      throw backgroundDispatchStageError("lease_reconciliation", error);
-    }
-    if (!config) return;
-    let response;
-    try {
-      response = await measureBridge("pending", () => fetch(`${config.endpoint}/api/bridge/commands/pending`, {
-        headers: bridgeHeaders(config.token),
-        cache: "no-store",
-      }));
-    } catch (error) {
-      throw backgroundDispatchStageError("pending_command_poll", error);
-    }
-    if (response.status === 204) return;
-    if (response.status === 401 || response.status === 403) {
-      await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
-      await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
-      return;
-    }
-    if (!response.ok) throw new Error(await responseError(response, "Could not inspect pending background command"));
-    const runId = (await measureBridge("pending_body", () => response.json())).runId;
-    if (typeof runId !== "string" || !runId) return;
-    try {
-      await reloadCoordinator.run(() => dispatchRun({ endpoint: config.endpoint, token: config.token, runId, background: true }),
-        { kind: "background", runId });
-      await queueBackgroundSessionPump(config.endpoint, config.token);
-    } catch (error) {
-      if (error?.message === "No queued browser command was available for this run.") return;
-      reportWorkerIssue("background_command", error);
-    }
-  } finally {
-    backgroundDispatching = false;
-  }
+  // Alarms still refresh the heartbeat during a long capture. Every background
+  // entry point shares the same lease check, pending read and dispatch loop.
+  if (backgroundDispatching) return reportDispatch("admission", "busy");
+  await queueBackgroundSessionPump(config.endpoint, config.token, true, owner);
 }
 
 function backgroundDispatchStageError(stage, error) {
@@ -1098,32 +1070,79 @@ function backgroundDispatchStageError(stage, error) {
   );
 }
 
-async function pumpBackgroundSession(endpoint, token) {
-  const deadline = Date.now() + BACKGROUND_RELEASE_PUMP_MS;
-  while (Date.now() < deadline) {
-    const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
-    let config = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
-    if (!config || config.endpoint !== endpoint || config.token !== token) return;
-    config = await releaseTerminalBackgroundLease(config);
-    if (!config?.activeLeaseId) return;
-    const response = await measureBridge("pending", () => fetch(
-      `${config.endpoint}/api/bridge/commands/pending`,
-      { headers: bridgeHeaders(config.token), cache: "no-store" },
-    ));
-    if (response.status === 204) {
-      await delay(BACKGROUND_RELEASE_POLL_MS);
-      continue;
+async function pumpBackgroundSession(endpoint, token, initial = false,
+  owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"]) {
+  if (!initial) reportDispatch("wake", "after_command");
+  const sameOwner = () => owner === splitCaptureClient.headers()["X-Aku-Capture-Instance"];
+  const readConfig = async () => {
+    const value = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))[BACKGROUND_DISPATCH_CONFIG_KEY];
+    return sameOwner() && value?.endpoint === endpoint && value.token === token ? value : null;
+  };
+  let deadline = Date.now() + BACKGROUND_RELEASE_PUMP_MS;
+  backgroundDispatching = true;
+  try {
+    while (Date.now() < deadline) {
+      let config = await readConfig();
+      if (!config) return reportDispatch("admission", "owner_changed");
+      try {
+        config = await releaseTerminalBackgroundLease(config, sameOwner);
+      } catch (error) {
+        throw backgroundDispatchStageError("lease_reconciliation", error);
+      }
+      if (!config) return reportDispatch("admission", "lease_blocked");
+      if (!initial && !config.activeLeaseId) return;
+      if (!sameOwner()) return reportDispatch("admission", "owner_changed");
+      let runId;
+      try {
+        const response = await measureBridge("pending", () => fetch(`${endpoint}/api/bridge/commands/pending`, {
+          headers: bridgeHeaders(token), cache: "no-store", signal: AbortSignal.timeout(8000),
+        }));
+        if (response.status === 204) {
+          reportDispatch("admission", "empty");
+          if (!config.activeLeaseId) return;
+          await delay(BACKGROUND_RELEASE_POLL_MS);
+          initial = false;
+          continue;
+        }
+        if (response.status === 401 || response.status === 403) {
+          if (await readConfig()) {
+            await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
+            await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
+          }
+          return;
+        }
+        if (!response.ok) throw new Error(await responseError(response, "Could not inspect pending background command"));
+        runId = (await measureBridge("pending_body", () => response.json())).runId;
+      } catch (error) {
+        throw backgroundDispatchStageError("pending_command_poll", error);
+      }
+      if (typeof runId !== "string" || !runId) return;
+      try {
+        let started = false;
+        await reloadCoordinator.run(async () => {
+          const latest = await readConfig();
+          if (!latest || latest.activeLeaseId !== config.activeLeaseId) return;
+          started = true;
+          reportDispatch("admission", "ready");
+          reportDispatch("command", "started");
+          return dispatchRun({ endpoint, token, runId, background: true });
+        }, { kind: "background", runId });
+        if (!started || !sameOwner()) return reportDispatch("admission", "owner_changed");
+        reportDispatch("command", "completed");
+      } catch (error) {
+        if (error?.message === "No queued browser command was available for this run.") {
+          return reportDispatch("command", "already_claimed");
+        }
+        reportDispatch("command", "failed");
+        reportWorkerIssue("background_command", error);
+        return;
+      }
+      if (initial) deadline = Date.now() + BACKGROUND_RELEASE_PUMP_MS;
+      initial = false;
     }
-    if (!response.ok) return;
-    const runId = (await measureBridge("pending_body", () => response.json())).runId;
-    if (typeof runId === "string" && runId) {
-      await reloadCoordinator.run(() => dispatchRun({
-        endpoint: config.endpoint,
-        token: config.token,
-        runId,
-        background: true,
-      }), { kind: "background", runId });
-    }
+    reportDispatch("admission", "expired");
+  } finally {
+    backgroundDispatching = false;
   }
 }
 

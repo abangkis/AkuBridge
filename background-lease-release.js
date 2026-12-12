@@ -64,8 +64,13 @@ export function createBackgroundLeaseReleaser({
 }) {
   let observedLease;
   let leaseReporter;
-  return async function releaseTerminalBackgroundLease(config) {
+  return async function releaseTerminalBackgroundLease(config, sameHost = () => true) {
     if (typeof config.activeLeaseId !== "string" || !config.activeLeaseId) return config;
+    const isCurrent = async () => {
+      const current = (await chrome.storage.local.get(configKey))[configKey];
+      return sameHost() && current?.activeLeaseId === config.activeLeaseId &&
+        current.endpoint === config.endpoint && current.token === config.token;
+    };
     if (config.activeLeaseId !== observedLease) {
       observedLease = config.activeLeaseId;
       leaseReporter = globalThis.AkuCaptureDecisionDiagnostics.create("background_lease");
@@ -75,7 +80,7 @@ export function createBackgroundLeaseReleaser({
     try {
       response = await measureBridge("session", () => request(
         `${config.endpoint}/api/sessions/${encodeURIComponent(config.activeLeaseId)}`,
-        { headers: bridgeHeaders(config.token), cache: "no-store" },
+        { headers: bridgeHeaders(config.token), cache: "no-store", signal: AbortSignal.timeout(8000) },
       ));
     } catch (error) {
       report("inspect", "request_failed");
@@ -83,6 +88,7 @@ export function createBackgroundLeaseReleaser({
     }
     if (response.status === 401 || response.status === 403) {
       report("inspect", "auth_denied");
+      if (!await isCurrent()) return null;
       await chrome.storage.local.remove(configKey);
       await chrome.alarms.clear(alarmName);
       return null;
@@ -96,21 +102,26 @@ export function createBackgroundLeaseReleaser({
         report("inspect", "invalid_response");
         throw error;
       }
-      terminal = terminalStates.has(session?.status);
-      report("inspect", terminal ? "terminal" : session?.status ? "nonterminal" : "invalid_response");
+      if (!session?.status || session.id !== config.activeLeaseId) {
+        report("inspect", "invalid_response");
+        return null;
+      }
+      terminal = terminalStates.has(session.status);
+      report("inspect", terminal ? "terminal" : "nonterminal");
     } else if (!terminal) {
       report("inspect", "request_failed");
       throw new Error(await responseError(response, "Could not inspect background session lifecycle"));
     } else {
       report("inspect", "missing");
     }
+    if (!await isCurrent()) return null;
     if (reloadCoordinator) {
       const leaseId = config.activeLeaseId;
       const admitted = await reloadCoordinator.recover(async (batch, sameOwner) => {
         const plan = interruptedBatch(batch, session, leaseId);
         if (!plan || !await splitCaptureClient.verifyRecoveryHost(config.endpoint, config.token)) return false;
         const current = (await chrome.storage.local.get(configKey))[configKey];
-        if (current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
+        if (!sameHost() || current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
             current.token !== config.token || !sameOwner()) return false;
         const outcome = await managedCaptureWindow.reconcileInterrupted(leaseId, sameOwner);
         const verified = isVerifiedSurfaceCleanupReceipt(outcome, leaseId, null);
@@ -140,7 +151,7 @@ export function createBackgroundLeaseReleaser({
       if (admitted === "recovered") {
         report("worker_recovery", "verified");
         const current = (await chrome.storage.local.get(configKey))[configKey];
-        if (current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
+        if (!sameHost() || current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
             current.token !== config.token) return null;
         const next = { ...current };
         delete next.activeLeaseId;
@@ -164,6 +175,7 @@ export function createBackgroundLeaseReleaser({
             outcome: "source_acquisition_closed",
           })],
         ).catch(() => undefined);
+        if (!await isCurrent()) return null;
         const outcome = await managedCaptureWindow.releaseSource(run.source, config.activeLeaseId).catch(() => null);
         await postCaptureSurfaceEvents(
           config.endpoint,
@@ -184,6 +196,7 @@ export function createBackgroundLeaseReleaser({
     }
     const action = nextLeaseAction(session, terminal, cleanupPending);
     report("decision", action);
+    if (!await isCurrent()) return null;
     if (action === "continue" || action === "wait") {
       const next = { ...config, releasedSources: [...releasedSources] };
       await chrome.storage.local.set({ [configKey]: next });
@@ -204,6 +217,7 @@ export function createBackgroundLeaseReleaser({
       null,
       terminalOutcome?.events ?? [],
     ).catch(() => undefined);
+    if (!await isCurrent()) return null;
     if (!isVerifiedSurfaceCleanupReceipt(terminalOutcome, config.activeLeaseId, null)) {
       report("terminal_cleanup", "unverified");
       const next = { ...config, releasedSources: [...releasedSources] };

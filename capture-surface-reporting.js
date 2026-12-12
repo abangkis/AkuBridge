@@ -48,6 +48,7 @@ export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, mea
     if (payload.length === 0) return;
     const response = await measureBridge("surface_events", () => fetch(`${endpoint}/api/bridge/capture-surfaces/events`, {
       method: "POST",
+      signal: AbortSignal.timeout(5000),
       headers: {
         ...bridgeHeaders(token),
         "Content-Type": "application/json",

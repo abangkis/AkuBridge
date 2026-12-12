@@ -5,6 +5,11 @@
       post_root: ["matched_article", "row_article_count", "row_link_count", "row_identity_mismatch"],
       quote_root: ["explicit_quote", "wrapped_article", "home_card", "text_link", "none"],
     },
+    background_dispatch: {
+      wake: ["host", "alarm", "startup", "configured", "after_command"],
+      admission: ["busy", "owner_changed", "lease_blocked", "empty", "ready", "expired"],
+      command: ["started", "completed", "failed", "already_claimed"],
+    },
     background_lease: {
       worker_recovery: ["blocked", "verified"],
       inspect: ["nonterminal", "terminal", "missing", "auth_denied", "request_failed", "invalid_response"],
@@ -26,7 +31,8 @@
   }
 
   function publish(event) {
-    if (event.operation === "background_lease" || !globalThis.chrome?.runtime?.sendMessage) {
+    if (event.operation === "background_lease" || event.operation === "background_dispatch" ||
+        !globalThis.chrome?.runtime?.sendMessage) {
       write(event);
       return;
     }

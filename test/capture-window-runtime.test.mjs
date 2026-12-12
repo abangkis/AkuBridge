@@ -1,4 +1,5 @@
 import { createBackgroundLeaseReleaser, nextLeaseAction } from "../background-lease-release.js";
+import { createSingleFlightSessionPump } from "../background-session-pump.js";
 import { createReloadCoordinator } from "../reload-coordinator.js";
 import { createSplitCaptureClient } from "../split-capture-client.js";
 import { createBridgeTiming } from "../diagnostics/bridge-timing.js";
@@ -835,6 +836,51 @@ test("LinkedIn native-post adoption remains preserved after a For You feed", asy
   assert.deepEqual(chrome.removedWindowIds, []);
 });
 
+test("a delayed Chrome close is verified without repeating the close or waiting for an alarm", async () => {
+  const chrome = fakeChrome();
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  const { tab } = await runtime.prepare("linkedin", { leaseId: "closing", windowIsolation: "per_source" });
+  const query = chrome.tabs.query;
+  let stale = 0;
+  chrome.tabs.query = async options => {
+    const tabs = await query(options);
+    if (!tabs.some(t => t.id === tab.id) && stale++ === 0) return [...tabs, tab];
+    return tabs;
+  };
+  const result = await runtime.releaseSource("linkedin", "closing");
+  assert.ok(isVerifiedSurfaceCleanupReceipt(result, "closing", "linkedin"));
+  assert.equal(result.events.at(-1).detail.closeVerification.outcome, "verified");
+  assert.equal(result.events.at(-1).detail.closeVerification.attempts, 1);
+  assert.equal(chrome.removedWindowIds.length + chrome.removedTabIds.length, 1);
+});
+
+test("close verification is bounded, read-only and stops when ownership changes", async () => {
+  for (const scenario of ["still_present", "navigation", "owner_changed", "inventory_failed"]) {
+    const chrome = fakeChrome();
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    const { tab } = await runtime.prepare("x", { leaseId: "slow" });
+    const waits = [];
+    const journal = createSurfaceCleanupJournal(chrome, { delay: async ms => {
+      waits.push(ms);
+      if (scenario === "navigation") chrome.setPendingUrl(tab.id, "https://x.com/other");
+      if (scenario === "owner_changed") await chrome.storage.session.clear();
+      if (scenario === "inventory_failed") chrome.tabs.query = async () => { throw new Error("private detail"); };
+    } });
+    let closes = 0;
+    const result = await journal.release("slow", "x", async () => {
+      closes++;
+      return { released: true, closedTabs: 1 };
+    });
+    assert.equal(closes, 1);
+    assert.deepEqual(waits, scenario === "still_present" ? [100, 250, 650] : [100]);
+    assert.equal(result.cleanup.pending, 1);
+    assert.equal(isVerifiedSurfaceCleanupReceipt(result, "slow", "x"), false);
+    assert.deepEqual(result.events.at(-1).detail.closeVerification, { attempts: waits.length, outcome: scenario });
+    assert.deepEqual(chrome.removedTabIds, []);
+    assert.deepEqual(chrome.removedWindowIds, []);
+  }
+});
+
 test("worker recreation reuses the persisted placeholder and ledger surface", async () => {
   const chrome = fakeChrome();
   const firstRuntime = createManagedCaptureWindowRuntime(chrome);
@@ -1489,9 +1535,12 @@ test("background lease decisions distinguish pending source cleanup from termina
 });
 
 function bindBackgroundLeaseRelease(realm) {
+  Object.assign(realm, { createSingleFlightSessionPump, AbortSignal, BACKGROUND_RELEASE_PUMP_MS: 55_000,
+    reportDispatch() {}, splitCaptureClient: { headers: () => ({}) } });
   realm.measureBridge = (_, call) => call();
   return createBackgroundLeaseReleaser({
     chrome: realm.chrome,
+    captureSurfaceEvent: realm.captureSurfaceEvent,
     managedCaptureWindow: realm.managedCaptureWindow,
     bridgeHeaders: realm.bridgeHeaders,
     postCaptureSurfaceEvents: realm.postCaptureSurfaceEvents,
@@ -1501,9 +1550,73 @@ function bindBackgroundLeaseRelease(realm) {
   });
 }
 
+test("dispatch pump admits the next source once after delayed close, never on ambiguous ownership", async () => {
+  const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
+  const code = worker.slice(worker.indexOf("async function pollBackgroundDispatch("),
+    worker.indexOf("async function releaseCaptureSurfaceWithTelemetry("));
+  for (const scenario of ["delayed", "replaced", "pending", "wrong_session"]) {
+    const chrome = fakeChrome();
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    const key = "dispatch", endpoint = "http://127.0.0.1:11122";
+    const config = { endpoint, token: "fixture", activeLeaseId: "batch" };
+    await chrome.storage.local.set({ [key]: config });
+    const { tab } = await runtime.prepare("linkedin", { leaseId: "batch", windowIsolation: "per_source" });
+    if (scenario === "pending") chrome.setPendingUrl(tab.id, "https://www.linkedin.com/in/example/");
+    let stale = true, dispatches = 0, polls = 0, verified = false;
+    const query = chrome.tabs.query;
+    chrome.tabs.query = async options => {
+      const tabs = await query(options);
+      if (stale && !tabs.some(t => t.id === tab.id)) {
+        stale = false;
+        return [...tabs, tab];
+      }
+      return tabs;
+    };
+    const session = { id: scenario === "wrong_session" ? "other" : "batch", status: "running",
+      runs: [{ id: "first", sessionId: "batch", source: "linkedin", status: "completed" },
+        { id: "second", sessionId: "batch", source: "x", status: "waiting_for_bridge" }] };
+    const failures = [];
+    const realm = vm.createContext({
+      chrome, managedCaptureWindow: runtime, BACKGROUND_DISPATCH_CONFIG_KEY: key,
+      backgroundDispatching: false, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => "recorded",
+      captureSurfaceEvent: (event, source, detail) => ({ event, source, detail }),
+      postCaptureSurfaceEvents: async (...args) => {
+        if (args.at(-1).some(e => e.outcome === "cleanup_verified")) verified = true;
+      },
+      reloadCoordinator: { run: task => task() }, reportWorkerIssue: (...args) => failures.push(args),
+      fetch: async (url, options) => {
+        assert.ok(options.signal instanceof AbortSignal);
+        if (url.endsWith("/sessions/batch")) return { ok: true, json: async () => ({ session }) };
+        assert.ok(url.endsWith("/commands/pending"));
+        assert.equal(verified, true);
+        polls++;
+        if (scenario === "replaced") {
+          await chrome.storage.local.set({ [key]: { ...config, activeLeaseId: "replacement" } });
+        }
+        return { status: 200, ok: true, json: async () => ({ runId: "second" }) };
+      },
+      dispatchRun: async message => {
+        assert.equal(message.runId, "second");
+        dispatches++;
+        session.status = "completed";
+      },
+    });
+    realm.releaseTerminalBackgroundLease = bindBackgroundLeaseRelease(realm);
+    vm.runInContext(code, realm);
+    await Promise.all([realm.pollBackgroundDispatch(), realm.pollBackgroundDispatch()]);
+    assert.deepEqual(failures, []);
+    assert.equal(dispatches, scenario === "delayed" ? 1 : 0);
+    assert.equal(polls, ["delayed", "replaced"].includes(scenario) ? 1 : 0);
+    assert.equal(realm.backgroundDispatching, false);
+    const saved = (await chrome.storage.local.get(key))[key];
+    assert.equal(saved.activeLeaseId, scenario === "delayed" ? undefined : scenario === "replaced" ? "replacement" : "batch");
+    if (!polls) assert.equal((await chrome.tabs.get(tab.id)).id, tab.id);
+  }
+});
+
 test("background polling after worker restart reaches pending commands only after the old lease is verified", async (t) => {
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
-  const poll = worker.slice(worker.indexOf("async function pollBackgroundDispatch("), worker.indexOf("function backgroundDispatchStageError("));
+  const poll = worker.slice(worker.indexOf("async function pollBackgroundDispatch("), worker.indexOf("async function releaseCaptureSurfaceWithTelemetry("));
   for (const pending of [false, true]) await t.test(pending ? "ambiguous old lease remains blocked" : "retired old lease no longer starves dispatch", async subtest => {
     const rows = [];
     subtest.mock.method(console, "info", (...args) => rows.push(args));
@@ -1521,7 +1634,7 @@ test("background polling after worker restart reaches pending commands only afte
       bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => "recorded",
       postCaptureSurfaceEvents: async () => {},
       fetch: async url => { paths.push(url); return url.endsWith("/commands/pending")
-        ? { status: 204 } : { status: 200, ok: true, json: async () => ({ session: { status: "completed", runs: [] } }) }; },
+        ? { status: 204 } : { status: 200, ok: true, json: async () => ({ session: { id: "lease-A", status: "completed", runs: [] } }) }; },
     });
     realm.releaseTerminalBackgroundLease = bindBackgroundLeaseRelease(realm);
     vm.runInContext(poll, realm);
@@ -1547,7 +1660,7 @@ test("restored background polling dispatches a new capture while the previous of
   const endpoint = "http://127.0.0.1:11122";
   await chrome.storage.local.set({ [key]: { endpoint, token: "x".repeat(32), activeLeaseId: "old" } });
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
-  const restoreAndPoll = worker.slice(worker.indexOf("async function restoreBackgroundDispatch("), worker.indexOf("function backgroundDispatchStageError("));
+  const restoreAndPoll = worker.slice(worker.indexOf("async function restoreBackgroundDispatch("), worker.indexOf("async function releaseCaptureSurfaceWithTelemetry("));
   let alarmRestored = false;
   chrome.alarms = { create: async () => { alarmRestored = true; } };
   let next;
@@ -1556,9 +1669,9 @@ test("restored background polling dispatches a new capture while the previous of
     managedCaptureWindow: createManagedCaptureWindowRuntime(chrome), backgroundDispatching: false,
     assertEndpoint: () => {}, bridgeHeaders: () => ({}), refreshBackgroundHeartbeat: async () => "recorded",
     postCaptureSurfaceEvents: async () => {},
-    reloadCoordinator: { run: task => task() }, queueBackgroundSessionPump: async () => {},
+    reloadCoordinator: { run: task => task() },
     fetch: async path => ({ status: 200, ok: true, json: async () => path.endsWith("/commands/pending")
-      ? { runId: "next-run" } : { session: { status: "completed", runs: [] } } }),
+      ? { runId: "next-run" } : { session: { id: "old", status: "completed", runs: [] } } }),
     dispatchRun: async ({ runId }) => {
       assert.equal(runId, "next-run");
       next = (await runtime.prepare("instagram", { leaseId: "next" })).tab;

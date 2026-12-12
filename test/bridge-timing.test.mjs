@@ -16,6 +16,24 @@ function fixture() {
   return { data, events, storage, worker, tick: ms => { time += ms; }, switch: id => { owner = id; } };
 }
 
+test("command checks and split polls record independent gaps scoped to their owner", async () => {
+  const f = fixture(), { measure } = f.worker();
+  const read = phase => measure(phase, async () => ({ status: 204 }));
+  await read("pending");
+  f.tick(100);
+  await read("split_poll");
+  f.tick(900);
+  await read("pending");
+  f.switch("replacement");
+  await read("pending");
+  await flush();
+  assert.deepEqual(f.events.map(event => event.gap_ms), [undefined, undefined, 1000, undefined]);
+  const next = f.worker();
+  await flush();
+  assert.equal(next.previous().length, 1);
+  assert.doesNotMatch(JSON.stringify(next.previous()), /replacement|host/);
+});
+
 test("poll duration, body read and delay before the next poll remain distinct", async () => {
   const f = fixture(), { measure } = f.worker();
   const response = { status: 200, token: "private", url: "https://example.org/" };

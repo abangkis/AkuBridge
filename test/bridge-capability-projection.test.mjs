@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { setImmediate as settle } from "node:timers/promises";
 import { createHeartbeatDelivery } from "../heartbeat-delivery.js";
+import { createSingleFlightSessionPump } from "../background-session-pump.js";
 import { verifiedSourceAccess } from "../source-registration-readiness.js";
 import {
   BRIDGE_ID, BRIDGE_CONTRACT_VERSION, bridgeCapabilitiesForProtocol, createBridgeCapabilities,
@@ -232,6 +233,7 @@ test("a rejected periodic heartbeat only retires matching stored credentials", a
     let reads = 0;
     const context = vm.createContext({
       backgroundDispatching: false, BACKGROUND_DISPATCH_CONFIG_KEY: "cfg", BACKGROUND_DISPATCH_ALARM: "alarm",
+      splitCaptureClient: { headers: () => ({}) }, reportDispatch() {},
       chrome: {
         storage: { local: {
           get: async () => ({ cfg: { endpoint: origin, token: reads++ && replaced ? "new" : "old" } }),
@@ -270,8 +272,9 @@ test("startup and an alarm share one receipt; the next alarm still posts during 
   };
   Object.assign(c, { backgroundDispatching: false, releaseTerminalBackgroundLease: async value => value,
     reloadCoordinator: { run: fn => fn() }, dispatchRun: () => { dispatches++; return dispatch.promise; },
-    queueBackgroundSessionPump: async () => {}, backgroundDispatchStageError: (_stage, error) => error });
-  vm.runInContext(declaration("pollBackgroundDispatch"), c);
+    createSingleFlightSessionPump, reportDispatch() {}, AbortSignal, BACKGROUND_RELEASE_PUMP_MS: 55_000 });
+  vm.runInContext(worker.slice(worker.indexOf("async function pollBackgroundDispatch("),
+    worker.indexOf("async function releaseCaptureSurfaceWithTelemetry(")), c);
   const startup = f.configure();
   const alarm = c.pollBackgroundDispatch();
   await settle();

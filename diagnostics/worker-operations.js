@@ -11,6 +11,7 @@ const levels = Object.freeze({
   expire_install_recovery: "warn",
   scheduled_runtime_check: "warn",
   alarm_dispatch_poll: "warn",
+  host_dispatch_poll: "warn",
   heartbeat_retry: "warn",
   heartbeat_exhausted: "warn",
   schedule_initial_check: "warn",

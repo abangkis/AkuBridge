@@ -124,6 +124,42 @@ test("only a non-successful bootstrap HTTP response carries the rejection reason
     error => error.message === "offline" && error.code === undefined);
 });
 
+test("a verified host tick wakes dispatch without blocking host checks or resetting authorization", async () => {
+  const key = "a".repeat(64), url = `http://localhost:11122/split-capture-host#${key}`;
+  const tab = { id: 4, url };
+  let tick, stopPoll, wakes = 0, retired = 0;
+  const client = createSplitCaptureClient({
+    chrome: {
+      tabs: { get: async () => tab },
+      storage: { session: { set: async () => {}, remove: async () => retired++ } },
+    },
+    fetch: async path => path.endsWith("/bootstrap")
+      ? { ok: true, json: async () => ({ token: "t".repeat(40), instanceEpoch: "epoch" }) }
+      : new Promise(resolve => { stopPoll = () => resolve({ status: 410 }); }),
+    handlers: { configure_background: async () => {} },
+    onHostTick: async host => {
+      if (host.key === key && host.instanceEpoch === "epoch") wakes++;
+      throw new Error("background read failed");
+    },
+    setInterval: fn => { tick = fn; return 1; }, clearInterval() {}, diagnostic() {},
+  });
+  await client.connect({ key }, { url, tab });
+  tick();
+  await new Promise(setImmediate);
+  assert.equal(wakes, 1);
+  assert.equal(retired, 0);
+  tab.pendingUrl = "https://example.org/";
+  tick();
+  await new Promise(setImmediate);
+  assert.equal(wakes, 1);
+  tab.url = tab.pendingUrl;
+  tick();
+  await new Promise(setImmediate);
+  assert.equal(wakes, 1);
+  assert.equal(retired, 1);
+  stopPoll();
+});
+
 test("a failed configuration clears the split session and a different owner cannot borrow CONNECT", async () => {
   const key = "a".repeat(64), otherKey = "b".repeat(64);
   const sender = k => ({ tab: { id: k === key ? 1 : 2 }, url: `http://localhost:11122/split-capture-host#${k}` });

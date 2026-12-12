@@ -23,7 +23,7 @@ function project(row) {
   if (outcome === "response" && Number.isInteger(row.status) && row.status >= 100 && row.status <= 599) {
     event.status = row.status;
   }
-  if (phase === "split_poll" && count(row.gap_ms)) event.gap_ms = row.gap_ms;
+  if ((phase === "split_poll" || phase === "pending") && count(row.gap_ms)) event.gap_ms = row.gap_ms;
   return [event];
 }
 
@@ -31,7 +31,8 @@ export function createBridgeTiming({ storage, owner = () => null, now = () => pe
   wall = Date.now, emit = event => console.info("bridge_activity", event) } = {}) {
   const recorder = globalThis.AkuDiagnosticRecorder.create("bridge_communication");
   const pending = new Set(), recent = [];
-  let prior, writing = false, dirty = false, lastPollEnd;
+  const pollEnds = new Map();
+  let prior, writing = false, dirty = false;
   const ready = (async () => {
     try { prior = (await storage?.get(KEY))?.[KEY]; } catch { /* Optional evidence. */ }
   })();
@@ -63,7 +64,8 @@ export function createBridgeTiming({ storage, owner = () => null, now = () => pe
       start = now();
       recorder.advance(phase);
       row = { phase, sequence: recorder.snapshot().sequence, startedAt: wall(), outcome: "pending", owner: owner() };
-      if (phase === "split_poll" && lastPollEnd && lastPollEnd.owner === row.owner) {
+      const lastPollEnd = pollEnds.get(phase);
+      if (lastPollEnd && lastPollEnd.owner === row.owner) {
         row.gap_ms = Math.round(start - lastPollEnd.at);
       }
       pending.add(row);
@@ -73,7 +75,7 @@ export function createBridgeTiming({ storage, owner = () => null, now = () => pe
       pending.delete(row);
       try {
         const end = now();
-        if (phase === "split_poll") lastPollEnd = { at: end, owner: row.owner };
+        if (phase === "split_poll" || phase === "pending") pollEnds.set(phase, { at: end, owner: row.owner });
         row.outcome = outcome;
         if (outcome === "response") row.status = value?.status;
         const duration = Math.round(end - start);

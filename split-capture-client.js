@@ -4,7 +4,7 @@ import { BRIDGE_CONTRACT_VERSION, BRIDGE_ID } from "./bridge-capabilities.js";
 import { createSplitCaptureReporter } from "./diagnostics/split-capture.js";
 import { createReaderReuseTrace } from "./diagnostics/reader-reuse.js";
 const SESSION_KEY = "akuWindowsSplitCaptureSession";
-export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, measureBridge = (_, call) => call(), run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
+export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = globalThis.fetch, handlers, reload, measureBridge = (_, call) => call(), run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
   let config = null;
   let polling = false;
   let connecting = null;
@@ -36,6 +36,10 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
           if (config !== c) return;
           if (tab?.url !== `${c.endpoint}/split-capture-host#${c.key}`) {
             await stop(c);
+          } else if (tab.id === c.tabId && !tab.pendingUrl && onHostTick) {
+            // Reuse this verified host wake-up. Dispatch failures must never
+            // revoke the host or interrupt the independent action poll.
+            void Promise.resolve().then(() => config === c && onHostTick(c)).catch(() => undefined);
           }
         } catch { await stop(c); }
         finally { checking = false; }

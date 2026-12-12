@@ -47,7 +47,9 @@ function diagnostics(phase, rows, leaseId, state = {}) {
 }
 
 // Records survive ambiguous navigation, API errors, and service-worker restarts.
-export function createSurfaceCleanupJournal(chrome) {
+export function createSurfaceCleanupJournal(chrome, {
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
   async function readStored() {
     const stored = await chrome.storage.local.get(CLEANUP_JOURNAL_KEY);
     const value = stored[CLEANUP_JOURNAL_KEY];
@@ -160,6 +162,32 @@ export function createSurfaceCleanupJournal(chrome) {
       (row.role === "lease_placeholder"
         ? tab.url === chrome.runtime.getURL("capture-placeholder.html")
         : isBridgeOwnedFeedUrl(tab.url, row.source));
+  }
+  // Chrome can acknowledge removal before the tab disappears from inventory.
+  // The serialized journal retains the pending obligation throughout this wait.
+  // Never issue another removal or infer absence from a failed lookup.
+  async function verifyDelayedClose(rows, owner, leaseId) {
+    let attempts = 0;
+    for (const ms of [100, 250, 650]) {
+      attempts++;
+      await delay(ms);
+      try {
+        const generation = (await chrome.storage.session.get(GENERATION_KEY))[GENERATION_KEY];
+        const state = (await chrome.storage.local.get(STATE_KEY))[STATE_KEY];
+        if (generation !== owner || (state?.leaseId && state.leaseId !== leaseId)) {
+          return { attempts, outcome: "owner_changed" };
+        }
+        const tabs = await chrome.tabs.query({});
+        for (const row of rows) {
+          if (row.status === "closed") continue;
+          const tab = tabs.find(candidate => candidate.id === row.tabId);
+          if (!tab) row.status = "closed";
+          else if (tab.pendingUrl || !matches(row, tab)) return { attempts, outcome: "navigation" };
+        }
+        if (rows.every(row => row.status === "closed")) return { attempts, outcome: "verified" };
+      } catch { return { attempts, outcome: "inventory_failed" }; }
+    }
+    return { attempts, outcome: "still_present" };
   }
   function mismatchReasons(row, tab, ownerGeneration) {
     const reasons = [];
@@ -304,7 +332,7 @@ export function createSurfaceCleanupJournal(chrome) {
         } catch { diagnostic.note("inventory_unavailable"); unsafe = true; row.status = "pending"; }
       }
       await save(rows, archive);
-      let outcome;
+      let outcome, closeVerification;
       // Only detach the current lease once every remaining live binding is an
       // off-feed tab. Clearing all three records together prevents legacy
       // reconciliation from navigating or closing the abandoned window later.
@@ -359,15 +387,22 @@ export function createSurfaceCleanupJournal(chrome) {
             } catch { /* Keep the record pending until absence is verified. */ }
           }
         }
+        const closing = [];
         for (const row of selected) {
           if (row.status === "closed") continue;
           try {
             const tab = await observe(row);
             if (!tab) row.status = "closed";
-            else if (!(source !== null && row.status === "retained" && matches(row, tab))) row.status = "pending";
+            else if (!(source !== null && row.status === "retained" && matches(row, tab))) {
+              row.status = "pending";
+              if (outcome.released && row.role === "batch_capture" && !tab.pendingUrl && matches(row, tab)) {
+                closing.push(row);
+              }
+            }
           }
           catch { row.status = "pending"; }
         }
+        if (closing.length) closeVerification = await verifyDelayedClose(closing, ownerGeneration, leaseId);
         if (source !== null && outcome.windowRetained === true) {
           await inventory(rows, ownerGeneration);
           for (const row of rows.filter(row => row.leaseId === leaseId && row.role === "lease_placeholder" && row.status !== "closed")) {
@@ -397,6 +432,7 @@ export function createSurfaceCleanupJournal(chrome) {
             outcome: cleanup.complete && outcome.reason !== "lease_mismatch"
               ? "cleanup_verified" : "cleanup_pending",
             detail: { cleanup, cleanupScope: "browser_lease",
+              ...(closeVerification && { closeVerification }),
               cleanupDiagnostics: diagnostic.project(outcome.runtimeLeaseMatches ?? null) },
             occurredAt: new Date().toISOString(),
           },

@@ -101,9 +101,10 @@ Filter the extension service-worker console for `bridge_activity` and inspect
 | --- | --- | --- |
 | `x_post_roots` | `post_root` explains why the Home row or its article was selected. `quote_root` identifies the first matching quote shape or `none`. | One document. Each distinct shape or fallback is sampled once. |
 | `background_lease` | `inspect` records the session check. `decision` records the selected action. `source_cleanup` and `terminal_cleanup` report whether the corresponding receipt passed validation. | One active lease in a worker instance. |
+| `background_dispatch` | `wake` identifies the trigger. `admission` records the queue decision. `command` records execution or a lost claim. | One worker instance. Only transitions are logged. |
 | `capture_host` | `worker_receipt=received` means the worker received CONNECT. `connect=accepted` means the host received a positive response. Failures distinguish timeout, message failure and missing acknowledgement. `retry` records scheduling, exhaustion or recovery. | One capture-host document, including retries. |
 
-The host and lease reporters suppress repeated outcomes within each phase.
+The host, lease and dispatch reporters suppress repeated outcomes within each phase.
 The content scripts forward events to the worker on a best-effort basis.
 When delivery fails or the worker declines the event, inspect the originating
 tab's console using the same filter. The receiver checks the sending extension,
@@ -194,6 +195,18 @@ Missing proof keeps admission closed. An extension lifecycle reset establishes
 a new incarnation and does not transfer old surface ownership.
 
 Background lease diagnostics report `worker_recovery` as `blocked` or `verified`.
+
+The verified split-host heartbeat offers a dispatch check every 20 seconds
+while the worker is awake. Alarms and post-capture checks share one session
+pump. Compare `pending.gap_ms` with the independent `split_poll.gap_ms` for
+the same owner. A gap includes time spent running commands or checking the
+lease. It cannot establish that the worker was suspended.
+
+When a successful close still appears in Chrome's inventory, the journal
+checks again after 100, 250 and 650 ms at most. The reconciled event carries
+`detail.closeVerification` with the retry count and outcome. Only the verified
+cleanup receipt permits continuation. An ambiguous tab remains pending.
+
 Recovery cleanup events include `interruptedOperations` and `interruptedKinds`
 without request payloads, URLs or credentials. These identify outstanding work
 at the last checkpoint, not the cause of worker termination.
