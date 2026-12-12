@@ -4,7 +4,7 @@ import { BRIDGE_CONTRACT_VERSION, BRIDGE_ID } from "./bridge-capabilities.js";
 import { createSplitCaptureReporter } from "./diagnostics/split-capture.js";
 import { createReaderReuseTrace } from "./diagnostics/reader-reuse.js";
 const SESSION_KEY = "akuWindowsSplitCaptureSession";
-export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
+export function createSplitCaptureClient({ chrome, fetch: request = globalThis.fetch, handlers, reload, measureBridge = (_, call) => call(), run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
   let config = null;
   let polling = false;
   let connecting = null;
@@ -51,16 +51,22 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
   });
   async function execute(action, c, capabilities = {}) {
     if (action.type === "reload_self") return executeAction(action, c, capabilities);
+    // Retain correlation only. Never checkpoint an action payload, URL or token.
+    const scope = ["dispatch", "release", "ping", "probe_source_sessions", "configure_background", "media_evidence"].includes(action.type)
+      ? { kind: action.type, actionId: action.id,
+        ...(action.type === "dispatch" && { runId: action.runId }),
+        ...(action.type === "release" && { leaseId: action.leaseId }) }
+      : null;
     let admitted = false;
-    try { return await run(() => { admitted = true; return executeAction(action, c, capabilities); }); }
+    try { return await run(() => { admitted = true; return executeAction(action, c, capabilities); }, scope); }
     catch (error) {
       if (admitted) throw error;
       if (config !== c) return;
       // A claimed action rejected before admission still needs a terminal result.
-      await request(`${c.endpoint}/api/bridge/split-capture/results/${encodeURIComponent(action.id)}`, {
+      await measureBridge("split_result", () => request(`${c.endpoint}/api/bridge/split-capture/results/${encodeURIComponent(action.id)}`, {
         method: "POST", headers: bridgeHeaders(c), signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ ok: false, message: "Capture admission requires settled reload and operation state." }),
-      });
+      }));
     }
   }
   async function executeAction(action, c, capabilities = {}) {
@@ -115,9 +121,9 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
           url: `${c.endpoint}/split-source-intent?id=${encodeURIComponent(action.id)}`,
           prepare: async () => {
             if (config !== c) throw new Error("Source intent expired.");
-            const response = await request(`${c.endpoint}/api/bridge/split-capture/source/prepare/${encodeURIComponent(action.id)}`, {
+            const response = await measureBridge("source_prepare", () => request(`${c.endpoint}/api/bridge/split-capture/source/prepare/${encodeURIComponent(action.id)}`, {
               method: "POST", headers: bridgeHeaders(c), body: "{}", signal: AbortSignal.timeout(5000),
-            });
+            }));
             if (!response.ok || config !== c) throw new Error("Source window tracking was rejected or expired.");
           },
         },
@@ -142,9 +148,9 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
     }
     let result;
     try {
-      result = await request(`${c.endpoint}/api/bridge/split-capture/results/${encodeURIComponent(action.id)}`, {
+      result = await measureBridge("split_result", () => request(`${c.endpoint}/api/bridge/split-capture/results/${encodeURIComponent(action.id)}`, {
         method: "POST", headers: bridgeHeaders(c), body: JSON.stringify(response), signal: AbortSignal.timeout(10_000),
-      });
+      }));
       if (!result.ok) throw new Error("Capture result was rejected or expired.");
     } catch (error) {
       if (action.type === "reload_self") await reload?.cancel(action.actionId);
@@ -175,11 +181,11 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
   }
   async function readerRequest(phase, action, c) {
     if (config !== c || action.type !== "open_native_post") throw new Error("Reader foreground intent expired.");
-    const response = await request(`${c.endpoint}/api/bridge/split-capture/reader/${phase}/${encodeURIComponent(action.id)}`, {
+    const response = await measureBridge("reader_request", () => request(`${c.endpoint}/api/bridge/split-capture/reader/${phase}/${encodeURIComponent(action.id)}`, {
       method: "POST", headers: bridgeHeaders(c), body: "{}", signal: AbortSignal.timeout(5000),
-    });
+    }));
     if (!response.ok) {
-      const result = await response.json().catch(() => null);
+      const result = await measureBridge("error_body", () => response.json()).catch(() => null);
       throw new Error(result?.error?.message ?? result?.message ?? "Native reader foreground request was rejected.");
     }
   }
@@ -207,9 +213,9 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
           const timeout = setTimeout(() => pollController.abort(new DOMException("Capture poll timed out", "TimeoutError")), 25_000);
           let response;
           try {
-            response = await request(`${c.endpoint}/api/bridge/split-capture/next`, {
+            response = await measureBridge("split_poll", () => request(`${c.endpoint}/api/bridge/split-capture/next`, {
               headers: bridgeHeaders(c), cache: "no-store", signal: pollController.signal,
-            });
+            }));
           } finally {
             clearTimeout(timeout);
           }
@@ -221,7 +227,7 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
           }
           if (response.status === 204) continue;
           if (!response.ok) throw new Error("Capture action poll failed.");
-          const payload = await response.json();
+          const payload = await measureBridge("split_body", () => response.json());
           if (config !== c) continue;
           if (payload.instanceEpoch !== c.instanceEpoch || typeof payload.action?.id !== "string") {
             report({ phase: "poll_stopped", reason: "epoch_or_payload_mismatch" });
@@ -282,21 +288,25 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
     const startedAt = performance.now();
     report({ phase: "connect_start" });
     connecting = (async () => {
-      const response = await request(`${url.origin}/api/bridge/split-capture/bootstrap`, {
+      const response = await measureBridge("bootstrap", () => request(`${url.origin}/api/bridge/split-capture/bootstrap`, {
         method: "POST", headers: { "Content-Type": "application/json", "X-Aku-Capture-Instance": message.key },
         body: JSON.stringify({ sourceWindowLifetime: 1, captureHostClose: 1,
           ...(captureHostOnlyRetirement === true ? { captureHostOnlyRetirement: 1 } : {}) }), signal: AbortSignal.timeout(10_000),
-      });
+      }));
       if (!response.ok) {
         const error = new Error("Capture host bootstrap rejected.");
         error.code = "bootstrap_rejected";
         throw error;
       }
-      const value = await response.json();
+      const value = await measureBridge("bootstrap_body", () => response.json());
       if (typeof value.token !== "string" || value.token.length < 32 || typeof value.instanceEpoch !== "string") throw new Error("Invalid capture bootstrap response.");
       clearHeartbeat();
       activePoll?.abort();
+      const prior = (await chrome.storage.session.get?.(SESSION_KEY))?.[SESSION_KEY];
+      const sameHost = prior?.key === message.key && prior.tabId === sender.tab.id &&
+        prior.endpoint === url.origin && prior.instanceEpoch === value.instanceEpoch && prior.token === value.token;
       const session = {
+        recoveryOwner: sameHost && prior.recoveryOwner ? prior.recoveryOwner : crypto.randomUUID(),
         endpoint: url.origin, key: message.key, token: value.token,
         instanceEpoch: value.instanceEpoch, tabId: sender.tab.id,
         captureHostClose: value.captureHostClose === true,
@@ -332,5 +342,28 @@ export function createSplitCaptureClient({ chrome, fetch: request = globalThis.f
     await connect({ key: value.key }, { url: tab.url, tab });
     return true;
   }
-  return { connect, restore, headers };
+  async function verifyRecoveryHost(endpoint, token) {
+    const c = config;
+    return !!c && c.endpoint === endpoint && c.token === token &&
+      await isExactCaptureHost(c) && config === c;
+  }
+  // Close only known outstanding transport requests from this host. No
+  // browser work is replayed. A result ACK can have been lost before exit.
+  async function retireInterrupted(actionIds, sameOwner) {
+    const c = config;
+    for (const id of actionIds) {
+      if (!c || c !== config || !sameOwner() || !/^split_[a-f0-9]{32}$/.test(id)) return false;
+      const result = await measureBridge("split_retire", () => request(`${c.endpoint}/api/bridge/split-capture/results/${id}`, {
+        method: "POST", headers: bridgeHeaders(c), signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ ok: false, message: "Capture worker interrupted. Check the session result." }),
+      }));
+      if (result.status === 204) continue;
+      const error = (await measureBridge("error_body", () => result.json()).catch(() => null))?.error;
+      if (result.status === 404 && error === "not_found") continue;
+      if (result.status === 409 && error === "capture_result_duplicate") continue;
+      return false;
+    }
+    return c === config && sameOwner();
+  }
+  return { connect, restore, headers, recoveryOwner: () => config?.recoveryOwner, verifyRecoveryHost, retireInterrupted };
 }

@@ -11,13 +11,13 @@ function deferred() {
   const promise = new Promise(yes => { resolve = yes; });
   return { promise, resolve };
 }
-function fixture({ inspect = async () => {}, data = {}, failWrite = false } = {}) {
+function fixture({ inspect = async () => {}, data = {}, failWrite = false, owner } = {}) {
   let reloads = 0;
   const storage = {
     async get(key) { return structuredClone({ [key]: data[key] }); },
     async set(value) { if (failWrite) throw Error("storage unavailable"); Object.assign(data, structuredClone(value)); },
   };
-  const coordinator = createReloadCoordinator({ storage, inspect, reload: () => { reloads++; } });
+  const coordinator = createReloadCoordinator({ storage, inspect, owner, reload: () => { reloads++; } });
   return { coordinator, storage, data, reloads: () => reloads };
 }
 
@@ -83,6 +83,57 @@ test("worker restart never treats outstanding operations or a prepared reload as
   }
 });
 
+function checkpoint(overrides = {}) {
+  return { akuBridgeReloadCoordinatorV1: {
+    active: 1, fenced: false, uncertain: false, owner: "host",
+    batch: [{ kind: "background", runId: "run" }], ...overrides,
+  } };
+}
+
+test("recovery rejects legacy, fenced, incomplete and foreign checkpoints without erasing them", async () => {
+  for (const override of [{ batch: undefined }, { owner: "another" }, { active: 2 },
+    { fenced: true }, { uncertain: true }, { uncertain: undefined }]) {
+    const f = fixture({ data: checkpoint(override), owner: () => "host" });
+    await assert.rejects(f.coordinator.prepare("retry"), { code: "reload_busy" });
+    assert.equal(await f.coordinator.recover(() => assert.fail("no authority")), false);
+    assert.deepEqual(f.data, checkpoint(override));
+    await assert.rejects(f.coordinator.run(() => {}), { code: "reload_busy" });
+  }
+});
+
+test("worker recovery shares verification and keeps admission closed through checkpoint confirmation", async () => {
+  const f = fixture({ data: checkpoint(), owner: () => "host" });
+  const write = deferred(), set = f.storage.set;
+  f.storage.set = async value => { await write.promise; await set(value); };
+  let attempts = 0;
+  const verify = () => { attempts++; return true; };
+  const first = f.coordinator.recover(verify), second = f.coordinator.recover(verify);
+  await flush();
+  assert.equal(attempts, 1);
+  await assert.rejects(f.coordinator.prepare("during"), { code: "reload_busy" });
+  await assert.rejects(f.coordinator.run(() => {}), { code: "reload_busy" });
+  write.resolve();
+  assert.deepEqual(await Promise.all([first, second]), ["recovered", "recovered"]);
+  assert.equal(await f.coordinator.run(() => "resumed"), "resumed");
+});
+
+test("recovery owner changes, checkpoint replacement and lost writes never unlock admission", async () => {
+  for (const change of ["owner", "replace", "lost", "failed"]) {
+    let host = "host";
+    const f = fixture({ data: checkpoint(), owner: () => host, failWrite: change === "failed" });
+    if (change === "lost") f.storage.set = async () => {};
+    const result = f.coordinator.recover(() => {
+      if (change === "owner") host = "replacement";
+      if (change === "replace") Object.assign(f.data, checkpoint({ fenced: true }));
+      return true;
+    });
+    if (change === "failed") await assert.rejects(result, { code: "reload_state_unavailable" });
+    else assert.equal(await result, false);
+    await assert.rejects(f.coordinator.run(() => {}), { code: "reload_busy" });
+    assert.deepEqual(f.data, checkpoint(change === "replace" ? { fenced: true } : {}));
+  }
+});
+
 test("failed storage cannot grant reload or start browser work", async () => {
   const f = fixture({ failWrite: true });
   let called = false;
@@ -121,6 +172,7 @@ test("actual direct reload handler accepts then acknowledges through the coordin
   const handler = worker.slice(worker.indexOf('  if (message?.type === "AKU_BRIDGE_RELOAD_SELF")'), worker.indexOf('  if (message?.type === "AKU_BRIDGE_RELEASE_CAPTURE_SURFACE")'));
   const finished = deferred();
   const context = vm.createContext({
+    measureBridge: (_, call) => call(),
     reloadCoordinator: f.coordinator, PENDING_SELF_RELOAD_KEY: "pending", assertEndpoint() {},
     isAkuBrowserOrigin: () => true, bridgeHeaders: () => ({}),
     chrome: { storage: { local: { set: async () => {}, remove: async () => {} } } },

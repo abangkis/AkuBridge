@@ -4,7 +4,7 @@ import { focusPolicyEvidence } from "./capture-surface-telemetry.js";
 
 // Reporting has no resource authority. Read headers at request time so the
 // current split-capture instance remains the request owner.
-export function createCaptureSurfaceReporter({ bridgeHeaders, responseError }) {
+export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, measureBridge = (_, call) => call() }) {
   async function postCaptureSurfaceEvents(
     endpoint,
     token,
@@ -46,14 +46,14 @@ export function createCaptureSurfaceReporter({ bridgeHeaders, responseError }) {
       }];
     });
     if (payload.length === 0) return;
-    const response = await fetch(`${endpoint}/api/bridge/capture-surfaces/events`, {
+    const response = await measureBridge("surface_events", () => fetch(`${endpoint}/api/bridge/capture-surfaces/events`, {
       method: "POST",
       headers: {
         ...bridgeHeaders(token),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ events: payload }),
-    });
+    }));
     if (!response.ok) {
       throw new Error(await responseError(response, "Could not record capture-surface telemetry"));
     }

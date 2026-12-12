@@ -22,6 +22,21 @@ controllers.
   worker client to the local console under `capture_activity`. A client has one
   sequence across retries. Measured durations appear as `elapsed_ms`; the
   Sidecar-generated `actionId` correlates claims with the Sidecar poll record.
+- `bridge-timing.js` uses the shared recorder for Bridge–Sidecar traffic.
+  Console events use `bridge_activity` and operation `bridge_communication`.
+  `startedAt` is Unix time in milliseconds. `elapsed_ms` uses the monotonic
+  clock through fetch settlement (headers) or the corresponding JSON body read.
+  A split poll's `gap_ms` starts at the previous poll settlement and includes
+  body processing, scheduling and retry delays. Compare it with Sidecar's
+  server-side poll time. HTTP status and transport failures are separate.
+  No URLs, tokens, payloads or raw errors enter the timing rows.
+  Session storage keeps at most 32 in-flight and 16 recent completions under
+  `akuBridgeCommunicationV1`. Writes coalesce without blocking requests. A
+  `pending` row means no settlement was saved, even if the server replied.
+  During verified same-host batch reconciliation the `reconciled` event with
+  outcome `worker_interruption` carries up to 24 previous-worker rows, pending
+  first, then newest completions. Missing or stale evidence cannot authorize
+  cleanup, replay or admission.
 - `x-reply.js` owns X response-observer counters and the per-candidate reply
   report. Bridge and Headless use the same report projection and shared
   recorder. The observer envelope retains its existing fields. The Bridge
@@ -155,12 +170,22 @@ surface. Journal inspection only retires records after successful absence proof;
 live bindings, pending records and inventory failure reject reload.
 
 The fence lasts through result acknowledgment and `runtime.reload()`. A known
-pre-reload failure cancels only its matching preparation. Interrupted worker
-operations/preparations remain uncertain in session storage and fail closed;
-they are not silently considered settled. An extension lifecycle reset establishes
-a new incarnation, and old surface ownership still requires reconciliation.
-This increment does not recover an already mismatched surface or persist an old
-generation as new authority.
+pre-reload failure cancels only its matching preparation. Interrupted reloads,
+legacy counters and unclassified operations stay blocked after worker restart.
+
+For a recorded batch, the background lease check can reopen admission after
+the same split host reconnects. It requires a matching terminal session and
+runs, verified cleanup through the existing ownership journal, absence of
+interrupted content tabs, and settlement of retained split requests. It never
+replays a command. A previously acknowledged result can already be gone.
+The clean session checkpoint is read back before admitting new work.
+Missing proof keeps admission closed. An extension lifecycle reset establishes
+a new incarnation and does not transfer old surface ownership.
+
+Background lease diagnostics report `worker_recovery` as `blocked` or `verified`.
+Recovery cleanup events include `interruptedOperations` and `interruptedKinds`
+without request payloads, URLs or credentials. These identify outstanding work
+at the last checkpoint, not the cause of worker termination.
 
 Offline tests cover both reload callers, admission races, failed acknowledgment,
 worker restart, unverified cleanup, missing diagnostics, correlation, bounds,

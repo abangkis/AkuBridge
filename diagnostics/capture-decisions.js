@@ -6,6 +6,7 @@
       quote_root: ["explicit_quote", "wrapped_article", "home_card", "text_link", "none"],
     },
     background_lease: {
+      worker_recovery: ["blocked", "verified"],
       inspect: ["nonterminal", "terminal", "missing", "auth_denied", "request_failed", "invalid_response"],
       source_cleanup: ["verified", "unverified"],
       decision: ["continue", "wait", "retire", "release"],

@@ -1,5 +1,5 @@
 import { sourceIds } from "./source-catalog.js";
-import { sourceCaptureSurfaceReleasable, sessionUsesBrowserCapture } from "./capture-surface-lifecycle-policy.js";
+import { sourceCaptureSurfaceReleasable, sessionUsesBrowserCapture, runUsesBrowserCapture } from "./capture-surface-lifecycle-policy.js";
 import { isVerifiedSurfaceCleanupReceipt } from "./surface-cleanup-receipt.js";
 import "./diagnostics/state-core.js";
 import "./diagnostics/recorder.js";
@@ -11,7 +11,54 @@ export function nextLeaseAction(session, terminal, cleanupPending) {
   return "release";
 }
 
+const terminalStates = new Set(["completed", "partial", "failed", "cancelled"]);
+const settledCommands = new Set(["completed", "failed", "cancelled"]);
+
+// Session completion is authoritative for dispatch, but not for tab ownership
+// or a content promise that may have outlived its controller.
+function interruptedBatch(batch, session, leaseId) {
+  if (!session || session.id !== leaseId || !terminalStates.has(session.status) ||
+      !Array.isArray(session.runs) || !session.runs.length ||
+      !session.runs.every(run => terminalStates.has(run?.status) && run.sessionId === leaseId &&
+        (run.bridgeCommandStatus === undefined || settledCommands.has(run.bridgeCommandStatus))) ||
+      !sessionUsesBrowserCapture(session)) return null;
+  const actionIds = new Set(), contentTabs = new Set();
+  let matched = false;
+  for (const op of batch) {
+    if (!op || typeof op !== "object") return null;
+    if (["dispatch", "release", "ping", "probe_source_sessions", "configure_background", "media_evidence"].includes(op.kind)) {
+      if (typeof op.actionId !== "string" || !/^split_[a-f0-9]{32}$/.test(op.actionId) || actionIds.has(op.actionId)) return null;
+      actionIds.add(op.actionId);
+    }
+    switch (op.kind) {
+      case "dispatch":
+      case "background":
+        if (typeof op.runId !== "string" || !op.runId ||
+            !session.runs.some(run => run.id === op.runId && runUsesBrowserCapture(run) &&
+              settledCommands.has(run.bridgeCommandStatus))) return null;
+        matched = true;
+        break;
+      case "content":
+        if (!Number.isInteger(op.tabId) || op.tabId < 0 || op.leaseId !== leaseId) return null;
+        contentTabs.add(op.tabId);
+        matched = true;
+        break;
+      case "release":
+      case "cleanup":
+        if (op.leaseId !== leaseId) return null;
+        matched = true;
+        break;
+      case "surface": case "ping": case "probe_source_sessions": case "configure_background": case "media_evidence":
+        break;
+      default: return null;
+    }
+  }
+  return matched ? { actionIds, contentTabs } : null;
+}
+
 export function createBackgroundLeaseReleaser({
+  reloadCoordinator, splitCaptureClient,
+  measureBridge = (_, call) => call(), previousBridgeTiming = () => [],
   chrome, managedCaptureWindow, bridgeHeaders, responseError, postCaptureSurfaceEvents, captureSurfaceEvent,
   configKey, alarmName, request = globalThis.fetch,
 }) {
@@ -26,10 +73,10 @@ export function createBackgroundLeaseReleaser({
     const report = leaseReporter;
     let response;
     try {
-      response = await request(
+      response = await measureBridge("session", () => request(
         `${config.endpoint}/api/sessions/${encodeURIComponent(config.activeLeaseId)}`,
         { headers: bridgeHeaders(config.token), cache: "no-store" },
-      );
+      ));
     } catch (error) {
       report("inspect", "request_failed");
       throw error;
@@ -44,18 +91,63 @@ export function createBackgroundLeaseReleaser({
     let session = null;
     if (response.ok) {
       try {
-        session = (await response.json()).session;
+        session = (await measureBridge("session_body", () => response.json())).session;
       } catch (error) {
         report("inspect", "invalid_response");
         throw error;
       }
-      terminal = ["completed", "partial", "failed", "cancelled"].includes(session?.status);
+      terminal = terminalStates.has(session?.status);
       report("inspect", terminal ? "terminal" : session?.status ? "nonterminal" : "invalid_response");
     } else if (!terminal) {
       report("inspect", "request_failed");
       throw new Error(await responseError(response, "Could not inspect background session lifecycle"));
     } else {
       report("inspect", "missing");
+    }
+    if (reloadCoordinator) {
+      const leaseId = config.activeLeaseId;
+      const admitted = await reloadCoordinator.recover(async (batch, sameOwner) => {
+        const plan = interruptedBatch(batch, session, leaseId);
+        if (!plan || !await splitCaptureClient.verifyRecoveryHost(config.endpoint, config.token)) return false;
+        const current = (await chrome.storage.local.get(configKey))[configKey];
+        if (current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
+            current.token !== config.token || !sameOwner()) return false;
+        const outcome = await managedCaptureWindow.reconcileInterrupted(leaseId, sameOwner);
+        const verified = isVerifiedSurfaceCleanupReceipt(outcome, leaseId, null);
+        const interruptedKinds = [...new Set(batch.map(op => op.kind))].sort();
+        const events = (outcome?.events ?? []).map(event => ({
+          ...event, detail: { ...event.detail, interruptedOperations: batch.length, interruptedKinds },
+        }));
+        const history = previousBridgeTiming();
+        if (history.length) {
+          // Keep this separate from the cleanup receipt (8 KiB detail limit).
+          events.push(captureSurfaceEvent("reconciled", null, {
+            outcome: "worker_interruption", interruptedKinds, interruptedOperations: batch.length,
+            bridgeTiming: history.slice(0, 24), omitted: Math.max(0, history.length - 24),
+          }));
+        }
+        await postCaptureSurfaceEvents(config.endpoint, config.token, leaseId, "", null, events).catch(() => undefined);
+        if (!verified || !sameOwner()) return false;
+        await managedCaptureWindow.assertReloadReady();
+        if (plan.contentTabs.size && (await chrome.tabs.query({})).some(tab => plan.contentTabs.has(tab.id))) return false;
+        if (!await splitCaptureClient.verifyRecoveryHost(config.endpoint, config.token)) return false;
+        return splitCaptureClient.retireInterrupted(plan.actionIds, sameOwner);
+      });
+      if (!admitted) {
+        report("worker_recovery", "blocked");
+        return null;
+      }
+      if (admitted === "recovered") {
+        report("worker_recovery", "verified");
+        const current = (await chrome.storage.local.get(configKey))[configKey];
+        if (current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
+            current.token !== config.token) return null;
+        const next = { ...current };
+        delete next.activeLeaseId;
+        delete next.releasedSources;
+        await chrome.storage.local.set({ [configKey]: next });
+        return next;
+      }
     }
     const releasedSources = new Set(Array.isArray(config.releasedSources) ? config.releasedSources : []);
     let cleanupPending = false;

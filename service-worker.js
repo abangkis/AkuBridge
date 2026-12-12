@@ -1,3 +1,4 @@
+import { createBridgeTiming } from "./diagnostics/bridge-timing.js";
 import { reportWorkerIssue } from "./diagnostics/worker-operations.js";
 import { createHeartbeatDelivery } from "./heartbeat-delivery.js";
 import { createCaptureSurfaceReporter } from "./capture-surface-reporting.js";
@@ -174,9 +175,10 @@ const nativeRuntimeScheduler = createNativeRuntimeScheduler({
     timeoutMs: NATIVE_RUNTIME_BACKGROUND_TIMEOUT_MS,
   }),
 });
-const managedCaptureWindow = createManagedCaptureWindowRuntime(chrome, operation => reloadCoordinator.run(operation));
+const managedCaptureWindow = createManagedCaptureWindowRuntime(chrome, (operation, scope) => reloadCoordinator.run(operation, scope));
 const reloadCoordinator = createReloadCoordinator({
   storage: chrome.storage.session,
+  owner: () => splitCaptureClient.recoveryOwner(),
   inspect: () => managedCaptureWindow.assertReloadReady(),
   reload: () => chrome.runtime.reload(),
 });
@@ -208,14 +210,17 @@ const SOURCE_SCRIPT_FILES = [
 ];
 const NATIVE_RUNTIME_DISTRIBUTION = nativeRuntimeDistribution(BRIDGE_DEPLOYMENT);
 
-const splitCaptureClient = createSplitCaptureClient({ chrome, captureHostOnlyRetirement: true,
+const { measure: measureBridge, previous: previousBridgeTiming } = createBridgeTiming({
+  storage: chrome.storage.session, owner: () => splitCaptureClient.recoveryOwner(),
+});
+const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, captureHostOnlyRetirement: true,
   startupReceipts: BRIDGE_DEPLOYMENT.mode === "development",
-  run: operation => reloadCoordinator.run(operation),
+  run: (operation, scope) => reloadCoordinator.run(operation, scope),
   reload: { complete: id => reloadCoordinator.complete(id), cancel: id => reloadCoordinator.cancel(id) },
   handlers: {
   ping: async () => ({ capabilities: await bridgeCapabilitiesWithSourceAccess(), extensionOrigin: chrome.runtime.getURL("").replace(/\/$/, "") }),
   capture_journal: captureJournalOperation,
-  probe_source_sessions: async () => reloadCoordinator.run(async () => ({ sessions: await probeSourceSessions() })),
+  probe_source_sessions: async () => ({ sessions: await probeSourceSessions() }),
   open_source: async (action, context) => reloadCoordinator.run(async () => {
     const stage = requestedStage(action, BRIDGE_DEPLOYMENT);
     if (!stage && !isPassiveCaptureRequest(action, BRIDGE_DEPLOYMENT)) {
@@ -248,7 +253,7 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, captureHostOnlyRet
   media_recapture: async (a, c) => reloadCoordinator.run(async () => ({ recapture: await dispatchMediaRecapture({ ...a, endpoint: c.endpoint, token: c.token }) })),
   media_evidence: async (a) => ({ evidence: await xMediaEvidenceStore.lookup(a.candidateIds) }),
   dispatch: async (a, c) => {
-    await reloadCoordinator.run(() => dispatchRun({ runId: a.runId, endpoint: c.endpoint, token: c.token }));
+    await dispatchRun({ runId: a.runId, endpoint: c.endpoint, token: c.token });
     void queueBackgroundSessionPump(c.endpoint, c.token).catch(() => undefined);
     return {};
   },
@@ -256,9 +261,10 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, captureHostOnlyRet
 } });
 
 const { postCaptureSurfaceEvents, captureSurfaceEvent } = createCaptureSurfaceReporter({
-  bridgeHeaders, responseError,
+  measureBridge, bridgeHeaders, responseError,
 });
 const releaseTerminalBackgroundLease = createBackgroundLeaseReleaser({
+  measureBridge, previousBridgeTiming, reloadCoordinator, splitCaptureClient,
   chrome, managedCaptureWindow, bridgeHeaders, responseError, postCaptureSurfaceEvents, captureSurfaceEvent,
   configKey: BACKGROUND_DISPATCH_CONFIG_KEY,
   alarmName: BACKGROUND_DISPATCH_ALARM,
@@ -758,15 +764,15 @@ async function acceptReloadSelf(message, akuBrowserTabId) {
     await chrome.storage.local.set({
       [PENDING_SELF_RELOAD_KEY]: { tabId: akuBrowserTabId, requestedAt: Date.now() },
     });
-    const response = await fetch(
+    const response = await measureBridge("reload_accept", () => fetch(
       `${message.endpoint}/api/operations/bridge/actions/${encodeURIComponent(message.actionId)}/accept`,
       {
         method: "POST",
         headers: bridgeHeaders(message.token),
       },
-    );
+    ));
     if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
+      const payload = await measureBridge("error_body", () => response.json()).catch(() => ({}));
       throw new Error(payload.message || `reload_self acceptance failed with ${response.status}.`);
     }
   } catch (error) {
@@ -946,15 +952,15 @@ async function sendBackgroundHeartbeat(config, owner, signal) {
     currentCapabilities,
     config.sidecarProtocolMajor,
   );
-  const response = await fetch(`${config.endpoint}/api/bridge/heartbeat`, {
+  const response = await measureBridge("heartbeat", () => fetch(`${config.endpoint}/api/bridge/heartbeat`, {
     method: "POST", signal,
     headers: { ...bridgeHeaders(config.token, owner ? { "X-Aku-Capture-Instance": owner } : {}), "Content-Type": "application/json" },
     body: JSON.stringify({ capabilities }),
-  });
+  }));
   if (response.status === 401 || response.status === 403) return { outcome: "authorization_rejected" };
   if (response.status === 409) return { outcome: "owner_changed" };
   if (!response.ok) throw new Error(await responseError(response, "Could not refresh background Bridge heartbeat"));
-  const receipt = await response.json().catch(() => null);
+  const receipt = await measureBridge("heartbeat_body", () => response.json()).catch(() => null);
   if (typeof receipt?.instanceEpoch !== "string" || !receipt.instanceEpoch ||
       !["recorded", "status_only"].includes(receipt.heartbeatOutcome)) return { outcome: "unverified" };
   return { outcome: receipt.heartbeatOutcome, epoch: receipt.instanceEpoch };
@@ -1053,10 +1059,10 @@ async function pollBackgroundDispatch(receipt) {
     if (!config) return;
     let response;
     try {
-      response = await fetch(`${config.endpoint}/api/bridge/commands/pending`, {
+      response = await measureBridge("pending", () => fetch(`${config.endpoint}/api/bridge/commands/pending`, {
         headers: bridgeHeaders(config.token),
         cache: "no-store",
-      });
+      }));
     } catch (error) {
       throw backgroundDispatchStageError("pending_command_poll", error);
     }
@@ -1067,10 +1073,11 @@ async function pollBackgroundDispatch(receipt) {
       return;
     }
     if (!response.ok) throw new Error(await responseError(response, "Could not inspect pending background command"));
-    const runId = (await response.json()).runId;
+    const runId = (await measureBridge("pending_body", () => response.json())).runId;
     if (typeof runId !== "string" || !runId) return;
     try {
-      await reloadCoordinator.run(() => dispatchRun({ endpoint: config.endpoint, token: config.token, runId, background: true }));
+      await reloadCoordinator.run(() => dispatchRun({ endpoint: config.endpoint, token: config.token, runId, background: true }),
+        { kind: "background", runId });
       await queueBackgroundSessionPump(config.endpoint, config.token);
     } catch (error) {
       if (error?.message === "No queued browser command was available for this run.") return;
@@ -1098,23 +1105,23 @@ async function pumpBackgroundSession(endpoint, token) {
     if (!config || config.endpoint !== endpoint || config.token !== token) return;
     config = await releaseTerminalBackgroundLease(config);
     if (!config?.activeLeaseId) return;
-    const response = await fetch(
+    const response = await measureBridge("pending", () => fetch(
       `${config.endpoint}/api/bridge/commands/pending`,
       { headers: bridgeHeaders(config.token), cache: "no-store" },
-    );
+    ));
     if (response.status === 204) {
       await delay(BACKGROUND_RELEASE_POLL_MS);
       continue;
     }
     if (!response.ok) return;
-    const runId = (await response.json()).runId;
+    const runId = (await measureBridge("pending_body", () => response.json())).runId;
     if (typeof runId === "string" && runId) {
       await reloadCoordinator.run(() => dispatchRun({
         endpoint: config.endpoint,
         token: config.token,
         runId,
         background: true,
-      }));
+      }), { kind: "background", runId });
     }
   }
 }
@@ -1165,12 +1172,12 @@ async function dispatchMediaRecapture(message) {
   if (typeof message.recaptureId !== "string" || !message.recaptureId) {
     throw new Error("Media recapture requires a job ID.");
   }
-  const response = await fetch(
+  const response = await measureBridge("media_claim", () => fetch(
     `${message.endpoint}/api/bridge/media-recaptures/${encodeURIComponent(message.recaptureId)}/claim`,
     { headers: bridgeHeaders(message.token), cache: "no-store" },
-  );
+  ));
   if (!response.ok) throw new Error(await responseError(response, "Could not claim media recapture"));
-  const recapture = (await response.json()).recapture;
+  const recapture = (await measureBridge("media_body", () => response.json())).recapture;
   if (!commandGuard.begin(recapture.id)) {
     throw new AkuBridgeError("duplicate_command", "media_recapture", `AkuBridge rejected duplicate recapture ${recapture.id}.`);
   }
@@ -1488,41 +1495,41 @@ async function collectXStructuredMediaEvidence(tabId, recaptureTarget = null) {
 }
 
 async function claimCommand(endpoint, token, runId) {
-  const response = await fetch(
+  const response = await measureBridge("claim", () => fetch(
     `${endpoint}/api/bridge/commands/next?runId=${encodeURIComponent(runId)}`,
     {
       headers: bridgeHeaders(token),
       cache: "no-store",
     },
-  );
+  ));
   if (response.status === 204) return null;
   if (!response.ok) throw new Error(await responseError(response, "Could not claim bridge command"));
-  return (await response.json()).command;
+  return (await measureBridge("claim_body", () => response.json())).command;
 }
 
 async function postBridgeResult(endpoint, token, commandId, kind, payload) {
-  const response = await fetch(
+  const response = await measureBridge(kind === "failure" ? "failure" : "observation", () => fetch(
     `${endpoint}/api/bridge/commands/${encodeURIComponent(commandId)}/${kind}`,
     {
       method: "POST",
       headers: { ...bridgeHeaders(token), "Content-Type": "application/json" },
       body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload),
     },
-  );
+  ));
   if (!response.ok) throw new Error(await responseError(response, `Could not submit ${kind}`));
 }
 
 async function postMediaRecaptureResult(endpoint, token, id, kind, payload) {
-  const response = await fetch(
+  const response = await measureBridge("media_result", () => fetch(
     `${endpoint}/api/bridge/media-recaptures/${encodeURIComponent(id)}/${kind}`,
     {
       method: "POST",
       headers: { ...bridgeHeaders(token), "Content-Type": "application/json" },
       body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload),
     },
-  );
+  ));
   if (!response.ok) throw new Error(await responseError(response, `Could not submit media recapture ${kind}`));
-  return response.json();
+  return measureBridge("media_body", () => response.json());
 }
 
 function bridgeHeaders(token, captureHeaders = splitCaptureClient.headers()) {
@@ -2559,7 +2566,8 @@ async function collectFromTabWithDeadline(tabId, payload) {
           } catch { /* Unproved document identity leaves diagnostics unavailable. */ }
         }
         return collectFromTab(tabId, capturePayload);
-      }),
+      }, payload.tabAcquisition?.ownership === "managed"
+        ? { kind: "content", leaseId: payload.captureLeaseId, tabId } : null),
       new Promise((_, reject) => {
         timeoutId = setTimeout(() => {
           const sample = progress?.latest() ?? diagnostics?.latest();
@@ -2697,7 +2705,7 @@ function assertEndpoint(endpoint) {
 }
 
 async function responseError(response, fallback) {
-  const payload = await response.json().catch(() => ({}));
+  const payload = await measureBridge("error_body", () => response.json()).catch(() => ({}));
   return payload.message || `${fallback} (${response.status})`;
 }
 

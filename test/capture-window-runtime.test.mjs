@@ -1,4 +1,7 @@
 import { createBackgroundLeaseReleaser, nextLeaseAction } from "../background-lease-release.js";
+import { createReloadCoordinator } from "../reload-coordinator.js";
+import { createSplitCaptureClient } from "../split-capture-client.js";
+import { createBridgeTiming } from "../diagnostics/bridge-timing.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1482,6 +1485,7 @@ test("background lease decisions distinguish pending source cleanup from termina
 });
 
 function bindBackgroundLeaseRelease(realm) {
+  realm.measureBridge = (_, call) => call();
   return createBackgroundLeaseReleaser({
     chrome: realm.chrome,
     managedCaptureWindow: realm.managedCaptureWindow,
@@ -1692,6 +1696,177 @@ test("prepare failure keeps admission diagnostics before separate cleanup events
   assert.ok(wire.every(event => event.detail.captureSurfacePolicy.fingerprint === executingPolicy.fingerprint));
   assert.ok(Buffer.byteLength(JSON.stringify(wire[0].detail)) < 8192);
   assert.deepEqual(chrome.removedTabIds, []);
+});
+
+test("split recovery retires only an interrupted action from the same host without replay", async t => {
+  const chrome = fakeChrome();
+  chrome.storage.session.remove = async () => {};
+  const key = "a".repeat(64), token = "t".repeat(48), endpoint = "http://127.0.0.1:11122";
+  const url = endpoint + "/split-capture-host#" + key;
+  const host = chrome.windowsById.get(1).tabs[0];
+  host.url = url;
+  const leaseId = "session-test", runId = "run-cold", id = "split_" + "b".repeat(32);
+  const config = { activeLeaseId: leaseId, token, endpoint };
+  await chrome.storage.local.set({ config });
+  const results = [];
+  let claimed = false, dispatches = 0, tab, ack = false;
+  let started;
+  const inFlight = new Promise(resolve => { started = resolve; });
+  const response = (status, value) => ({ ok: status < 300, status, json: async () => value });
+  function worker(epoch) {
+    const timing = createBridgeTiming({ storage: chrome.storage.session, owner: () => client.recoveryOwner(), emit() {} });
+    const guard = createReloadCoordinator({ storage: chrome.storage.session, owner: () => client.recoveryOwner() });
+    const run = (op, scope) => guard.run(op, scope);
+    const managed = createManagedCaptureWindowRuntime(chrome, run);
+    const client = createSplitCaptureClient({
+      chrome, run, measureBridge: timing.measure, setInterval: () => 1, clearInterval() {}, diagnostic() {},
+      handlers: {
+        configure_background: async () => {},
+        dispatch: async () => {
+          dispatches++;
+          ({ tab } = await managed.prepare("linkedin", { leaseId, windowIsolation: "per_source" }));
+          await run(() => { started(); return new Promise(() => {}); }, { kind: "content", tabId: tab.id, leaseId });
+        },
+      },
+      fetch: async (path, options) => {
+        if (path.endsWith("/bootstrap")) return response(200, { token, instanceEpoch: epoch });
+        if (path.endsWith("/next")) {
+          if (claimed) return new Promise(resolve => { t.after(() => resolve(response(410))); });
+          claimed = true;
+          return response(200, { instanceEpoch: epoch, action: { id, type: "dispatch", runId } });
+        }
+        assert.ok(path.endsWith("/results/" + id));
+        results.push(JSON.parse(options.body));
+        return ack ? response(204) : response(409, { error: "capture_instance_mismatch" });
+      },
+    });
+    return { guard, client, managed, timing };
+  }
+  const old = worker("first");
+  await old.client.connect({ key }, { url, tab: { id: 11 } });
+  await inFlight;
+  const saved = (await chrome.storage.session.get("akuBridgeReloadCoordinatorV1")).akuBridgeReloadCoordinatorV1;
+  assert.deepEqual(saved.batch.map(op => op.kind), ["dispatch", "content"]);
+  assert.doesNotMatch(JSON.stringify(saved), /https?:|a{64}|t{48}/);
+  const next = worker("first");
+  assert.equal(await next.client.restore(), true);
+  const telemetry = [];
+  const release = createBackgroundLeaseReleaser({
+    chrome, managedCaptureWindow: next.managed, configKey: "config", reloadCoordinator: next.guard,
+    splitCaptureClient: next.client, bridgeHeaders: () => ({}), previousBridgeTiming: next.timing.previous,
+    measureBridge: next.timing.measure, captureSurfaceEvent: (event, source, detail) => ({ event, source, detail }),
+    postCaptureSurfaceEvents: async (...args) => telemetry.push(...args.at(-1)),
+    request: async () => response(200, { session: { id: leaseId, status: "completed",
+      runs: [{ id: runId, sessionId: leaseId, source: "linkedin", status: "completed", bridgeCommandStatus: "failed" }] } }),
+  });
+  host.pendingUrl = "https://example.org/";
+  assert.equal(await release(config), null);
+  assert.deepEqual(chrome.removedWindowIds, []);
+  assert.equal(results.length, 0);
+  delete host.pendingUrl;
+  assert.equal(await release(config), null);
+  await assert.rejects(next.guard.run(() => true), { code: "reload_busy" });
+  ack = true;
+  assert.equal((await release(config)).activeLeaseId, undefined);
+  assert.equal(await next.guard.run(() => "ping"), "ping");
+  assert.equal(dispatches, 1);
+  assert.equal(results.length, 2);
+  const detail = telemetry.find(e => e.event === "reconciled" && e.detail?.outcome === "worker_interruption").detail;
+  assert.ok(detail.bridgeTiming.some(e => e.phase === "split_poll" && e.outcome === "pending"));
+  assert.ok(detail.bridgeTiming.some(e => e.phase === "split_body" && e.outcome === "read"));
+  assert.doesNotMatch(JSON.stringify(detail), /https?:|a{64}|t{48}|split_[a-f0-9]{32}/);
+  assert.ok(results.every(result => result.ok === false));
+  assert.deepEqual(chrome.removedWindowIds, [tab.windowId]);
+  assert.ok(chrome.windowsById.has(1));
+});
+
+async function interruptedBatchFixture(extra = []) {
+  const chrome = fakeChrome();
+  const leaseId = "session-cold";
+  const config = { activeLeaseId: leaseId, endpoint: "fixture", token: "local" };
+  const linkedin = await createManagedCaptureWindowRuntime(chrome).prepare("linkedin", { leaseId, windowIsolation: "per_source" });
+  const tab = chrome.windowsById.get(linkedin.tab.windowId).tabs[0];
+  tab.url = "https://www.linkedin.com/feed/foryou/";
+  const session = { id: leaseId, status: "completed", runs: [
+    { id: "run-cold", sessionId: leaseId, source: "linkedin", status: "completed", bridgeCommandStatus: "failed" },
+    { id: "run-other", sessionId: leaseId, source: "x", status: "completed", bridgeCommandStatus: "completed" },
+  ] };
+  const actionId = "split_" + "a".repeat(32);
+  const batch = [{ kind: "dispatch", actionId, runId: "run-cold" }, { kind: "content", tabId: tab.id, leaseId }, ...extra];
+  const state = { active: batch.length, fenced: false, uncertain: false, batch, owner: "same-host" };
+  await chrome.storage.session.set({ akuBridgeReloadCoordinatorV1: state });
+  await chrome.storage.local.set({ config });
+  const coordinator = createReloadCoordinator({ storage: chrome.storage.session, owner: () => "same-host" });
+  const runtime = createManagedCaptureWindowRuntime(chrome, (op, scope) => coordinator.run(op, scope));
+  const retired = [], events = [];
+  const release = createBackgroundLeaseReleaser({
+    chrome, managedCaptureWindow: runtime, configKey: "config", reloadCoordinator: coordinator,
+    request: async () => ({ ok: true, status: 200, json: async () => ({ session }) }),
+    bridgeHeaders: () => ({}), captureSurfaceEvent: event => ({ event }),
+    postCaptureSurfaceEvents: async (...args) => events.push(...args.at(-1)),
+    splitCaptureClient: { verifyRecoveryHost: async () => true, retireInterrupted: async ids => { retired.push(...ids); return true; } },
+  });
+  return { chrome, tab, config, session, batch, coordinator, retired, actionId, events, release: () => release(config) };
+}
+
+test("only terminal batch proof and verified cleanup unlock the restarted worker", async () => {
+  const f = await interruptedBatchFixture();
+  f.session.status = "running";
+  assert.equal(await f.release(), null);
+  await assert.rejects(f.coordinator.run(() => true), { code: "reload_busy" });
+  assert.ok(f.chrome.windowsById.has(f.tab.windowId));
+  f.session.status = "completed";
+  const result = await f.release();
+  assert.equal(result.activeLeaseId, undefined);
+  assert.deepEqual(f.retired, [f.actionId]);
+  const receipt = f.events.find(e => e.outcome === "cleanup_verified");
+  assert.equal(receipt.detail.interruptedOperations, 2);
+  assert.deepEqual(receipt.detail.interruptedKinds, ["content", "dispatch"]);
+  assert.deepEqual(f.chrome.removedWindowIds, [f.tab.windowId]);
+  assert.ok(f.chrome.windowsById.has(1));
+  assert.equal(await f.coordinator.run(() => "ping"), "ping");
+});
+
+test("a completed session with failed follow-ups settles a mixed batch only after every command ends", async () => {
+  const extra = ["ping", "release", "probe_source_sessions", "dispatch"].map((kind, i) => ({
+    kind, actionId: "split_" + String(i).repeat(32),
+    ...(kind === "dispatch" && { runId: "run-other" }),
+    ...(kind === "release" && { leaseId: "session-cold" }),
+  }));
+  const f = await interruptedBatchFixture(extra);
+  f.session.runs[1].bridgeCommandStatus = "queued";
+  assert.equal(await f.release(), null);
+  assert.deepEqual(f.retired, []);
+  assert.ok(f.chrome.windowsById.has(f.tab.windowId));
+  f.session.runs[1].bridgeCommandStatus = "failed";
+  assert.equal((await f.release()).activeLeaseId, undefined);
+  assert.deepEqual(f.retired, [f.actionId, ...extra.map(op => op.actionId)]);
+  assert.equal(await f.coordinator.run(() => "ready"), "ready");
+});
+
+test("recovery preserves foreign sessions, unrelated runs, user navigation and unproved ownership", async () => {
+  for (const change of [
+    f => { f.session.id = "other"; },
+    f => { f.session.runs[0].id = "other"; },
+    f => { f.session.runs[0].status = "waiting_for_bridge"; },
+    f => { f.session.runs[0].bridgeCommandStatus = "claimed"; },
+    f => { f.session.runs[0].bridgeCommandStatus = "unknown"; },
+    f => { delete f.session.runs[0].bridgeCommandStatus; },
+    f => { delete f.session.runs[0].sessionId; },
+    f => { f.session.runs[0].sessionId = "other"; },
+    f => { f.session.runs[0].captureCollector = "headless"; },
+    f => { f.tab.pendingUrl = "https://www.linkedin.com/in/new/"; },
+    f => { f.tab.url = "https://www.linkedin.com/in/person/"; },
+    f => { f.chrome.tabs.query = async () => { throw Error("no inventory"); }; },
+  ]) {
+    const f = await interruptedBatchFixture();
+    await change(f);
+    await f.release().catch(() => null);
+    await assert.rejects(f.coordinator.run(() => true), { code: "reload_busy" });
+    assert.deepEqual(f.retired, []);
+    assert.deepEqual(f.chrome.removedWindowIds, []);
+    assert.deepEqual(f.chrome.removedTabIds, []);
+  }
 });
 
 async function isolatedLinkedIn() {

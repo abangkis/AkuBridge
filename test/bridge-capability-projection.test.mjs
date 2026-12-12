@@ -94,6 +94,7 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
       return { ...response, json: async () => response.payload ?? { message: "synthetic heartbeat failure" } };
     },
   };
+  context.measureBridge = (_, call) => call();
   vm.createContext(context);
   vm.runInContext(["bridgeCapabilities", "bridgeCapabilitiesWithSourceAccess", "bridgeHeaders", "responseError", "sendBackgroundHeartbeat", "refreshBackgroundHeartbeat", "configureBackgroundDispatch"]
     .map(declaration).join("\n"), context);

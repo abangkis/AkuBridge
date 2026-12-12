@@ -28,9 +28,19 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
     operationTail = result.catch(() => undefined);
     return result;
   };
-  const serialize = operation => run(() => enqueue(operation));
+  const serialize = (operation, scope = { kind: "surface" }) => run(() => enqueue(operation), scope);
+  const releaseLease = leaseId => cleanup.release(leaseId, null, () => runtime.release(leaseId));
   return Object.freeze({
     assertReloadReady: () => enqueue(() => cleanup.assertReloadReady()),
+    // The coordinator still blocks ordinary admission during recovery. Use
+    // the same serialized journal and ownership checks as normal cleanup.
+    reconcileInterrupted: (leaseId, sameOwner) => enqueue(async () => {
+      if (!leaseId || !sameOwner()) return null;
+      const state = await loadState(chromeApi);
+      if (state.leaseId && state.leaseId !== leaseId) return null;
+      if (!sameOwner()) return null;
+      return releaseLease(leaseId);
+    }),
     journalStatus: () => serialize(() => cleanup.maintenanceStatus()),
     journalPreview: () => serialize(() => cleanup.maintenancePreview()),
     archiveJournal: token => serialize(() => cleanup.archiveClosed(token)),
@@ -66,8 +76,9 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       await cleanup.assertReady();
       return result;
     }),
-    releaseSource: (source, leaseId, options) => serialize(() => cleanup.release(leaseId, source, () => runtime.releaseSource(source, leaseId, options))),
-    release: (leaseId) => serialize(() => cleanup.release(leaseId, null, () => runtime.release(leaseId))),
+    releaseSource: (source, leaseId, options) => serialize(() => cleanup.release(leaseId, source,
+      () => runtime.releaseSource(source, leaseId, options)), { kind: "cleanup", leaseId }),
+    release: leaseId => serialize(() => releaseLease(leaseId), { kind: "cleanup", leaseId }),
   });
 }
 
