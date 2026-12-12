@@ -3,7 +3,7 @@ import {
   isBridgeOwnedFeedUrl,
   isCanonicalFeedUrl,
 } from "./source-tab-policy.js";
-import { sourceIds } from "./source-catalog.js";
+import { sourceDefinition, sourceIds } from "./source-catalog.js";
 import { focusPolicyEvidence } from "./capture-surface-telemetry.js";
 import { createSurfaceCleanupJournal } from "./surface-cleanup-journal.js";
 
@@ -38,7 +38,18 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       await cleanup.assertReady(args[0], args[1]?.leaseId);
       const result = await runtime.prepare(...args);
       await cleanup.capture();
+      if (result.recoverHiddenFeed) {
+        const recover = result.recoverHiddenFeed;
+        result.recoverHiddenFeed = () => serialize(() => recover(cleanup));
+      }
       return result;
+    }),
+    retainedFeed: (source, leaseId) => serialize(async () => {
+      const state = await loadState(chromeApi);
+      const binding = state.sourceWindows[source];
+      if (!binding || !state.ownedByBridge || !leaseId || state.leaseId !== leaseId) return null;
+      await cleanup.assertReady(source, leaseId);
+      return (await isolatedFeedTab(chromeApi, source, binding))?.tab ?? null;
     }),
     reconcile: (...args) => serialize(async () => { await cleanup.assertReady(); return runtime.reconcile(...args); }),
     trackOpenedTab: (...args) => serialize(async () => {
@@ -176,12 +187,29 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
       focusSnapshot.events = lifecycleEvents;
 
       let foregroundGrantUsed = false;
+      let renderAttempted = false;
       return {
         tab: await chromeApi.tabs.get(binding.tabId),
         opened,
         reset,
         focusSnapshot,
         lifecycleEvents,
+        recoverHiddenFeed: opened && isolation === "per_source" &&
+          sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once" ? async cleanup => {
+          if (renderAttempted) return null;
+          renderAttempted = true;
+          const moved = await moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding);
+          if (!moved) return null;
+          lifecycleEvents.push(lifecycleEvent("reused", source, {
+            outcome: "hidden_feed_window_moved", isolation, requestedWindowState: "minimized",
+            requestedWindowFocused: false, returnedWindowState: diagnosticWindowState(moved.state),
+            returnedWindowFocused: moved.focused,
+          }));
+          await requirePreservedFocus(chromeApi, focusSnapshot, binding.windowId, {
+            source, phase: "hidden_feed_window_moved", reason: "managed_window_took_focus",
+          });
+          return moved.tab;
+        } : null,
         openTargetTab: (url) => openManagedTargetTab(
           chromeApi,
           url,
@@ -1174,6 +1202,53 @@ async function validateBinding(chromeApi, state, source, isolation, focusSnapsho
   detachAdoptedSurface(state, source, isolatedBinding !== null);
   await persistRemainingState(chromeApi, state);
   return null;
+}
+
+async function isolatedFeedTab(chromeApi, source, binding) {
+  const win = await chromeApi.windows.get(binding.windowId, { populate: true }).catch(() => null);
+  const tab = win?.tabs?.[0];
+  if (!win || win.id !== binding.windowId || win.tabs?.length !== 1 || win.focused !== false ||
+      !tab || tab.id !== binding.tabId || tab.windowId !== win.id || !tab.active ||
+      tab.discarded || tab.pendingUrl || !["loading", "complete"].includes(tab.status) ||
+      !globalThis.AkuSourceFeedRoutes.matchesManagedFeed(source, tab.url)) return null;
+  return { tab, state: win.state, focused: win.focused };
+}
+
+async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding) {
+  const { windowId, tabId } = binding;
+  const state = await loadState(chromeApi);
+  const owned = state.sourceWindows[source];
+  if (!leaseId || !state.ownedByBridge || state.leaseId !== leaseId ||
+      owned?.tabId !== tabId || owned.windowId !== windowId) return null;
+  const ledger = await loadLedger(chromeApi);
+  const surface = ledger.surfaces.find(s => s.windowId === windowId);
+  if (surface?.leaseId !== leaseId || surface.isolation !== "per_source" ||
+      surface.bindings[source] !== tabId || Object.keys(surface.bindings).length !== 1) return null;
+  const commit = await cleanup.planWindowMove(source, leaseId, tabId, windowId);
+  if (!commit) return null;
+  // Loading subframes are permitted only with the worker's top-frame check.
+  const before = await isolatedFeedTab(chromeApi, source, binding);
+  if (before?.state !== "minimized" || isCanonicalFeedUrl(before.tab.url, source)) return null;
+  // Reparent the loaded tab, never navigate it. Restoring a minimized Chrome
+  // window directly can activate it even when focused:false is requested.
+  const created = await chromeApi.windows.create({ tabId, type: "normal", focused: false, state: "minimized" });
+  if (!Number.isInteger(created?.id) || created.id === windowId ||
+      (await chromeApi.tabs.get(tabId)).windowId !== created.id) {
+    throw visibilityError("Chrome did not confirm the moved feed.", { source, reason: "managed_binding_incomplete" });
+  }
+  binding.windowId = owned.windowId = surface.windowId = created.id;
+  surface.surfaceId = `managed-window:${created.id}`;
+  surface.updatedAt = new Date().toISOString();
+  await commit(created.id, state, ledger);
+  // Chrome may initially return a normal window. Allow a bounded paint, then
+  // verify ownership again before minimizing only the isolated feed.
+  if (created.state === "normal" && !created.focused) await new Promise(resolve => setTimeout(resolve, 300));
+  const current = await isolatedFeedTab(chromeApi, source, binding);
+  if (!current || current.tab.url !== before.tab.url) {
+    throw visibilityError("The feed changed during background recovery.", { source, reason: "managed_binding_changed" });
+  }
+  if (current.state !== "minimized") await chromeApi.windows.update(created.id, { state: "minimized" });
+  return { tab: current.tab, state: created.state, focused: created.focused };
 }
 
 async function createBinding(chromeApi, state, source, isolation, focusSnapshot) {

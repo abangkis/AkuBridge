@@ -426,6 +426,26 @@ export function createSurfaceCleanupJournal(chrome) {
         throw pendingError("Capture surface ownership or journal capacity is unavailable.", diagnostic.project());
       }
     },
+    // Called under the same serialized lease as prepare/release. A Chrome tab
+    // move keeps the tab ID but retires its original single-tab window.
+    async planWindowMove(source, leaseId, tabId, windowId) {
+      const owner = await generation();
+      if (!owner || !leaseId) return null;
+      const { rows, archive } = await read();
+      const active = rows.filter(row => row.tabId === tabId && row.status !== "closed");
+      const row = active[0];
+      if (active.length !== 1 || row.status !== "active" || row.role !== "batch_capture" ||
+          row.ownerGeneration !== owner || row.source !== source || row.leaseId !== leaseId ||
+          row.windowId !== windowId) return null;
+      return async (nextWindow, state, ledger) => {
+        row.windowId = nextWindow;
+        validate(rows);
+        await chrome.storage.local.set({
+          [STATE_KEY]: state, [LEDGER_KEY]: ledger,
+          [CLEANUP_JOURNAL_KEY]: journalValue(rows, archive),
+        });
+      };
+    },
     async capture() {
       const { rows, archive } = await read();
       await inventory(rows, await generation());

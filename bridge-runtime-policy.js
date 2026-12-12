@@ -25,12 +25,17 @@ export function createTabLease(tab, source, opened = false, requireStableFeed = 
   });
 }
 
-export function validateTabLease(lease, tab) {
+export function validateTabLease(lease, tab, currentDocumentId = null) {
   if (!tab) return { valid: false, code: "tab_stale", reason: "tab_missing" };
   if (tab.id !== lease.tabId || tab.windowId !== lease.windowId) {
     return { valid: false, code: "tab_replaced", reason: "tab_identity_changed" };
   }
-  if (lease.requireStableFeed && (tab.discarded || tab.pendingUrl || tab.status !== "complete" || tab.url !== lease.boundUrl)) {
+  // A loading subframe must never authorize a replaced top-level document.
+  const pinned = Boolean(lease.feedDocumentId);
+  const stable = pinned
+    ? lease.feedDocumentId === currentDocumentId && ["complete", "loading"].includes(tab.status)
+    : tab.status === "complete";
+  if (lease.requireStableFeed && (tab.discarded || tab.pendingUrl || !stable || tab.url !== lease.boundUrl)) {
     return { valid: false, code: "wrong_page", reason: "feed_navigation_changed" };
   }
   if (!sourceMatchesUrl(lease.source, tab.url)) {

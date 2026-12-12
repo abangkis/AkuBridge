@@ -39,7 +39,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     hydration: Object.freeze({ defaultTimeoutMs: 18_000, minTimeoutMs: 13_000, maxTimeoutMs: 23_000 }),
     readiness: Object.freeze({ initialTimeoutMs: 3_000, retryAfterActivationMs: 15_000 }),
     captureReuse: Object.freeze({ readyAdaptiveRedirect: true }),
-    captureRecovery: Object.freeze({ managedLoad: "recreate_managed_once" }),
+    captureRecovery: Object.freeze({ managedLoad: "recreate_managed_once", hiddenFeed: "move_isolated_once" }),
   }),
   Object.freeze({
     id: "facebook",

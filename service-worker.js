@@ -44,6 +44,7 @@ import { inspectCaptureSurface } from "./capture-surface-telemetry.js";
 import {
   managedSurfaceReleaseAllowsRecreate,
   shouldRecoverManagedSurface,
+  hiddenFeedNeedsRender,
 } from "./managed-load-recovery-policy.js";
 import { navigationReadinessOutcome } from "./navigation-readiness-policy.js";
 import {
@@ -1758,6 +1759,19 @@ async function findOrOpenSourceTab(
   });
   const tabs = (await chrome.tabs.query({ url: patterns }))
     .filter((candidate) => candidate.windowId !== readerWindowId);
+  const isolatedFeed = mode === "catch_up" && !targetUrl && visibilityPlan.policy === "adaptive_fidelity" &&
+    sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once";
+  if (isolatedFeed && acquisitionRound > 1) {
+    const retained = await managedCaptureWindow.retainedFeed(source, captureLeaseId);
+    if (retained) {
+      return prepareSourceTab(retained, source, false, {
+        ownership: "managed", pinFeedDocument: true, captureVisibilityPolicy: visibilityPlan.policy,
+        captureVisibilityMode: "managed_window_adaptive", workingTabPreserved: true,
+        openedTabDisposition: "close_after_session", requireVisualHydration,
+        hydrationTimeoutMs: requestedHydrationTimeoutMs,
+      });
+    }
+  }
   const selected = chooseSourceTab(tabs, { source, mode });
   // A rendered feed may have redirected since the user opened it. Probe only
   // ordinary tabs, without changing canonical URLs or managed window ownership.
@@ -1777,7 +1791,7 @@ async function findOrOpenSourceTab(
     const managed = await managedCaptureWindow.prepare(source, {
       openIfMissing: true,
       leaseId: captureLeaseId,
-      windowIsolation: "shared",
+      windowIsolation: isolatedFeed ? "per_source" : "shared",
     });
     lifecycleEvents.push(...(managed.lifecycleEvents ?? []));
     tab = managed.tab;
@@ -1793,6 +1807,7 @@ async function findOrOpenSourceTab(
       ownership: "managed",
       captureVisibilityPolicy: visibilityPlan.policy,
       captureVisibilityMode: "managed_window_adaptive",
+      recoverHiddenFeed: isolatedFeed && opened && acquisitionRound === 1 ? managed.recoverHiddenFeed : null,
       workingTabPreserved: true,
       openedTabDisposition: "close_after_session",
       hydrationTimeoutMs: requestedHydrationTimeoutMs,
@@ -1989,8 +2004,26 @@ function assertRecaptureTarget(source, rawUrl) {
   return url.href;
 }
 
+async function completeFeedDocumentId(lease) {
+  const [frame] = await chrome.scripting.executeScript({
+    target: { tabId: lease.tabId, frameIds: [0] },
+    func: expected => document.readyState === "complete" && location.href === expected,
+    args: [lease.boundUrl],
+  });
+  if (frame?.frameId !== 0 || !frame.result || !frame.documentId) {
+    throw new AkuBridgeError("wrong_page", "readiness", "The managed feed document changed or is incomplete.");
+  }
+  return frame.documentId;
+}
+
+async function pinFeedDocument(tab, source, opened) {
+  const lease = createTabLease(tab, source, opened, true);
+  return Object.freeze({ ...lease, feedDocumentId: await completeFeedDocumentId(lease) });
+}
+
 async function prepareSourceTab(tab, source, opened, options = {}) {
-  const lease = createTabLease(tab, source, opened, options.requireStableFeed);
+  let lease = createTabLease(tab, source, opened, options.requireStableFeed);
+  if (options.pinFeedDocument) lease = await pinFeedDocument(tab, source, opened);
   const startedAt = Date.now();
   const backgroundAtDispatch = tab.active !== true;
   let activatedForReadiness = false;
@@ -2015,7 +2048,7 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
     readinessPolicy.initialTimeoutMs ?? hydrationTimeoutMs,
     hydrationTimeoutMs,
   );
-  const retryAfterActivationMs = readinessPolicy.retryAfterActivationMs
+  let retryAfterActivationMs = readinessPolicy.retryAfterActivationMs
     ? Math.max(1_000, hydrationTimeoutMs - initialTimeoutMs)
     : 0;
   if (readiness && isSourceCaptureReady(readiness) && (
@@ -2038,11 +2071,19 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
       tab.id,
       source,
       initialTimeoutMs,
-      { requireVisualHydration },
+      { requireVisualHydration, detectHiddenFeed: Boolean(options.recoverHiddenFeed) },
     );
   }
   if (retryAfterActivationMs && readiness.state !== "feed_ready" &&
       readiness.state !== "challenge_required") {
+    if (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness)) {
+      const moved = await options.recoverHiddenFeed();
+      if (moved) {
+        tab = moved;
+        lease = await pinFeedDocument(tab, source, opened);
+      }
+      retryAfterActivationMs = Math.max(1, hydrationTimeoutMs - (Date.now() - startedAt));
+    }
     await activate();
     const firstSample = readiness.pageContext?.start;
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs);
@@ -2052,6 +2093,7 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
   delete readiness.pageContext;
   readiness.waitMs = Date.now() - startedAt;
   const captureReady = isSourceCaptureReady(readiness);
+  if (captureReady && lease.feedDocumentId) await assertTabLease(lease, "readiness");
   const structuredFeedResult = !captureReady
     ? await collectStructuredFeedFallback(tab.id, source, readiness)
     : null;
@@ -2204,7 +2246,8 @@ async function assertTabLease(lease, stage) {
       { tabId: lease.tabId, source: lease.source },
     );
   }
-  const validation = validateTabLease(lease, tab);
+  const documentId = lease.feedDocumentId ? await completeFeedDocumentId(lease) : null;
+  const validation = validateTabLease(lease, tab, documentId);
   if (!validation.valid) {
     throw new AkuBridgeError(
       validation.code,
@@ -2219,7 +2262,7 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false } = {},
 ) {
   const startedAt = Date.now();
   let inPageRecoveryAttempted = false;
@@ -2243,6 +2286,8 @@ async function waitForSourceReady(
     )) break;
     if (latest.diagnosis === "dom_contract_mismatch" && latest.visualHydrationReady === true) break;
     if (["login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(latest.state)) break;
+    if (detectHiddenFeed && Date.now() - startedAt >= 1_500 &&
+        hiddenFeedNeedsRender({ ...latest, pageContext: { end: latest.pageSample } })) break;
     if (!inPageRecoveryAttempted && latest.recoveryHint?.inPageAction) {
       inPageRecoveryAttempted = true;
       await recoverSourceReadiness(tabId, source, latest).catch(() => null);

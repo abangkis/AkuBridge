@@ -1,6 +1,18 @@
 export const MANAGED_LOAD_RECOVERY_RECREATE_ONCE = "recreate_managed_once";
 export const MANAGED_READINESS_RECOVERY_ADAPTER_DIRECTED = "adapter_directed";
 
+export function hiddenFeedNeedsRender(readiness) {
+  const end = readiness?.pageContext?.end;
+  const samples = readiness?.layout?.samples;
+  return readiness?.state === "feed_not_visible" && readiness.documentReadyState === "complete" &&
+    readiness.feedRootPresent === true && readiness.selectorCandidateCount > 0 &&
+    readiness.visibleSelectorCandidateCount === 0 && readiness.windowVisibleSelectorCandidateCount === 0 &&
+    end?.route === "feed_variant" && end.documentNavigation?.route === "feed" &&
+    end.documentNavigation.httpStatus === 200 && !end.notice &&
+    Array.isArray(samples) && samples.length > 0 &&
+    samples.every(sample => sample?.layoutAncestors?.suppressed?.reason === "display_none");
+}
+
 export function shouldRecoverManagedSurface({
   error,
   attempt,

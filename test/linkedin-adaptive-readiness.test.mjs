@@ -2,11 +2,31 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { sourceDefinition, matchPatternsFor } from "../source-catalog.js";
+import { sourceDefinition, matchPatternsFor, sourceHydrationTimeout } from "../source-catalog.js";
 import { chooseSourceTab, expectedFeedUrl, isCanonicalFeedUrl } from "../source-tab-policy.js";
 import { planCaptureVisibility } from "../capture-visibility-policy.js";
 import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createTabLease, validateTabLease } from "../bridge-runtime-policy.js";
+import { hiddenFeedNeedsRender } from "../managed-load-recovery-policy.js";
+
+function suppressedFeed() {
+  const end = { route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } };
+  return { state: "feed_not_visible", documentReadyState: "complete", feedRootPresent: true,
+    selectorCandidateCount: 3, visibleSelectorCandidateCount: 0, windowVisibleSelectorCandidateCount: 0,
+    pageContext: { end }, layout: { samples: [{ layoutAncestors: { suppressed: { reason: "display_none" } } }] } };
+}
+
+test("only a loaded but fully suppressed feed redirect qualifies for recovery", () => {
+  const hidden = suppressedFeed();
+  const { end } = hidden.pageContext;
+  assert.equal(hiddenFeedNeedsRender(hidden), true);
+  for (const change of [{ state: "feed_ready" }, { state: "challenge_required" }, { state: "login_required" },
+    { pageContext: null }, { visibleSelectorCandidateCount: 1 }, { layout: { samples: [] } },
+    { layout: { samples: [{}] } }, { pageContext: { end: { ...end, route: "not_found" } } },
+    { pageContext: { end: { ...end, documentNavigation: { route: "feed", httpStatus: 404 } } } }]) {
+    assert.equal(hiddenFeedNeedsRender({ ...hidden, ...change }), false);
+  }
+});
 
 const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
 const helpers = worker.slice(worker.indexOf("async function findOrOpenSourceTab("),
@@ -15,6 +35,82 @@ const feed = { id: 1, windowId: 10, status: "complete", active: true,
   url: "https://www.linkedin.com/feed/foryou/?trk=feed" };
 const ready = { runtimeRevision: "test", adapterVersion: "test", state: "feed_ready",
   feedRootPresent: true, visibleSelectorCandidateCount: 2, visualHydrationReady: true };
+
+test("only an eligible isolated feed can end the initial wait early for recovery", async () => {
+  for (const [detectHiddenFeed, appears, expected] of [[true, 0, 1500], [true, 2000, 2000], [false, 0, 3000]]) {
+    let now = 0;
+    const { pageContext, ...evidence } = suppressedFeed();
+    const context = vm.createContext({
+      hiddenFeedNeedsRender,
+      Date: { now: () => now },
+      delay: async ms => { now += ms; },
+      probeSourceReadiness: async () => now < appears ? { state: "page_shell" } :
+        { ...evidence, pageSample: pageContext.end },
+    });
+    vm.runInContext(worker.slice(worker.indexOf("async function waitForSourceReady("),
+      worker.indexOf("async function recoverSourceReadiness(")), context);
+    const result = await context.waitForSourceReady(1, "linkedin", 3000, { detectHiddenFeed });
+    assert.equal(result.waitMs, expected);
+    assert.equal(hiddenFeedNeedsRender(result), true);
+  }
+});
+
+test("Adaptive cold start rebinds the original tab and uses the retained feed on the next round", async () => {
+  const moved = { ...feed, windowId: 31 };
+  let attempts = 0;
+  const waits = [];
+  const context = vm.createContext({
+    sourceDefinition, sourceHydrationTimeout, matchPatternsFor, chooseSourceTab, expectedFeedUrl,
+    isCanonicalFeedUrl, planCaptureVisibility, captureRequiresVisualHydration, createTabLease,
+    hiddenFeedNeedsRender, AkuSourceFeedRoutes: globalThis.AkuSourceFeedRoutes,
+    readerWindow: { currentWindowId: async () => 20 },
+    chrome: { scripting: { executeScript: async ({ target, args }) => {
+      assert.equal(target.frameIds[0], 0);
+      assert.equal(args[0], moved.url);
+      return [{ frameId: 0, result: true, documentId: "pinned" }];
+    } }, tabs: {
+      query: async opts => opts.active ? [moved] : [],
+      get: async () => feed,
+    } },
+    waitForTabComplete: async () => {},
+    assertTabLease: async lease => {
+      assert.equal(validateTabLease(lease, moved, "pinned").valid, true);
+    },
+    bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
+    waitForSourceReady: async (id, source, budget) => {
+      waits.push(budget);
+      return waits.length === 1 ? suppressedFeed() : { ...ready };
+    },
+    managedCaptureWindow: {
+      windowIds: async () => [],
+      prepare: async (source, options) => {
+        assert.equal(options.windowIsolation, "per_source");
+        return { tab: feed, opened: true, recoverHiddenFeed: async () => { attempts++; return { ...moved, status: "loading" }; } };
+      },
+      retainedFeed: async (source, lease) => lease === "cold" ? moved : null,
+    },
+  });
+  vm.runInContext(helpers + worker.slice(worker.indexOf("async function completeFeedDocumentId("),
+    worker.indexOf("async function assertTabLease(")), context);
+  const run = round => context.findOrOpenSourceTab("linkedin", "catch_up", round === 1,
+    "adaptive_fidelity", "cold", null, false, 18000, round);
+  const first = await run(1);
+  assert.equal(first.readiness.state, "feed_ready");
+  assert.equal(validateTabLease(first.lease, feed, "pinned").valid, false);
+  assert.equal(validateTabLease(first.lease, moved, "pinned").valid, true);
+  assert.equal(validateTabLease(first.lease, first.tab, "pinned").valid, true);
+  assert.equal(validateTabLease(first.lease, first.tab, "new").valid, false);
+  assert.equal(validateTabLease(first.lease, first.tab).valid, false);
+  assert.equal(validateTabLease(first.lease, { ...moved, pendingUrl: moved.url }, "pinned").valid, false);
+  assert.equal(validateTabLease(first.lease, { ...moved, url: "https://www.linkedin.com/preload/" }, "pinned").valid, false);
+  assert.equal(waits[0], 3000);
+  assert.ok(waits[1] > 0 && waits[1] <= 18000);
+  const second = await run(2);
+  assert.equal(second.tab, moved);
+  assert.equal(second.lease.requireStableFeed, true);
+  assert.equal(second.opened, false);
+  assert.equal(attempts, 1);
+});
 
 function scenario({ tabs = [feed], probe = () => ready, read = () => feed } = {}) {
   const probes = [];

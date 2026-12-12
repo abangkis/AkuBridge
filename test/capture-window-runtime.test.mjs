@@ -1694,6 +1694,71 @@ test("prepare failure keeps admission diagnostics before separate cleanup events
   assert.deepEqual(chrome.removedTabIds, []);
 });
 
+async function isolatedLinkedIn() {
+  const chrome = fakeChrome();
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  const surface = await runtime.prepare("linkedin", { windowIsolation: "per_source", leaseId: "cold" });
+  const tab = chrome.windowsById.get(surface.tab.windowId).tabs[0];
+  tab.url = "https://www.linkedin.com/feed/foryou/";
+  tab.status = "complete";
+  return { chrome, runtime, surface, tab };
+}
+
+test("a hidden feed moves once without focus and its new lease survives follow-up and release", async () => {
+  const { chrome, runtime, surface, tab } = await isolatedLinkedIn();
+  const previous = tab.windowId;
+  const moved = await surface.recoverHiddenFeed();
+  assert.equal(moved.id, tab.id);
+  assert.notEqual(moved.windowId, previous);
+  assert.equal(chrome.windowsById.has(previous), false);
+  assert.deepEqual(chrome.createdWindowOptions, { tabId: tab.id, focused: false, state: "minimized", type: "normal" });
+  assert.equal(await surface.recoverHiddenFeed(), null);
+  assert.equal(await runtime.retainedFeed("linkedin", "other"), null);
+  assert.equal((await runtime.retainedFeed("linkedin", "cold")).id, tab.id);
+  assert.equal((await surface.verifyFocus()).preserved, true);
+  const rows = (await chrome.storage.local.get(CLEANUP_JOURNAL_KEY))[CLEANUP_JOURNAL_KEY];
+  assert.equal(rows.find(r => r.tabId === tab.id).windowId, moved.windowId);
+  assert.equal((await runtime.releaseSource("linkedin", "cold")).released, true);
+  assert.equal(chrome.windowsById.has(moved.windowId), false);
+  assert.equal(chrome.focusedWindowId, 1);
+  assert.deepEqual(chrome.removedWindowIds, [moved.windowId]);
+});
+
+test("loading subframes allow the same isolated tab to be checked by the document guard", async () => {
+  const { chrome, runtime, surface, tab } = await isolatedLinkedIn();
+  tab.status = "loading";
+  const create = chrome.windows.create;
+  chrome.windows.create = async options => {
+    const win = await create(options);
+    delete win.tabs;
+    return win;
+  };
+  assert.equal((await surface.recoverHiddenFeed()).id, tab.id);
+  assert.equal((await runtime.retainedFeed("linkedin", "cold")).id, tab.id);
+  tab.status = "complete";
+  assert.equal((await runtime.retainedFeed("linkedin", "cold")).id, tab.id);
+});
+
+test("recovery does not move user-owned, navigated, focused, shared or stale tabs", async () => {
+  for (const change of [
+    ({chrome,tab}) => chrome.addTab(tab.windowId, "https://example.org/", 88),
+    ({tab}) => { tab.url = "https://www.linkedin.com/in/profile/"; },
+    ({tab}) => { tab.pendingUrl = "https://www.linkedin.com/posts/example"; },
+    ({chrome,tab}) => { chrome.focusedWindowId = tab.windowId; },
+    ({chrome,tab}) => { chrome.windowsById.get(tab.windowId).state = "normal"; },
+    ({chrome}) => chrome.storage.session.clear(),
+    ({runtime}) => runtime.releaseSource("linkedin", "cold"),
+  ]) {
+    const sample = await isolatedLinkedIn();
+    await change(sample);
+    assert.equal(await sample.surface.recoverHiddenFeed(), null);
+    assert.equal(sample.chrome.createdWindowOptionsList.length, 1);
+  }
+  const runtime = createManagedCaptureWindowRuntime(fakeChrome());
+  assert.equal((await runtime.prepare("linkedin", { leaseId: "shared" })).recoverHiddenFeed, null);
+  assert.equal((await runtime.prepare("x", { leaseId: "shared", windowIsolation: "per_source" })).recoverHiddenFeed, null);
+});
+
 function fakeChrome() {
   const storage = {};
   const sessionStorage = {};
@@ -1756,6 +1821,16 @@ function fakeChrome() {
         state.createdWindowOptions = options;
         state.createdWindowOptionsList.push({ ...options });
         const windowId = lastCreatedWindowId = Math.max(lastCreatedWindowId, ...windows.keys()) + 1;
+        if (Number.isInteger(options.tabId)) {
+          const tab = tabs.get(options.tabId);
+          assert.equal(windows.get(tab.windowId).tabs.length, 1);
+          windows.delete(tab.windowId);
+          activeByWindow.delete(tab.windowId);
+          tab.windowId = windowId;
+          activeByWindow.set(windowId, tab.id);
+          windows.set(windowId, { id: windowId, tabs: [tab], state: "normal" });
+          return { id: windowId, state: "normal", focused: false, tabs: [{ ...tab }] };
+        }
         const tabId = lastCreatedTabId = Math.max(lastCreatedTabId, ...tabs.keys()) + 10;
         const tab = { id: tabId, windowId, active: true, url: options.url };
         tabs.set(tab.id, tab);
