@@ -170,6 +170,57 @@ test("telemetry failure cannot prevent release or replace its outcome", async t 
   assert.deepEqual(order, ["report", "release", "report"]);
 });
 
+test("cleanup replays the same evidence once without reopening the release operation", async t => {
+  for (const scenario of ["lost", "timeout", "503", "denied", "replaced", "lease", "storage", "exhausted", "retry-after"]) {
+    await t.test(scenario, async sub => {
+      const order = [], posts = [], diagnostics = [], timings = [];
+      let owner = "original";
+      const reporter = createReporterFixture({
+        bridgeHeaders: () => ({ "X-Aku-Capture-Instance": owner }),
+        responseError: async () => "failed",
+        report: (...args) => diagnostics.push(args.join("/")),
+        measureBridge: (phase, call) => { timings.push(phase); return call(); },
+        stillCurrent: async (url, token, lease) => {
+          assert.deepEqual([url, token, lease], [endpoint, "token", "s"]);
+          if (scenario === "storage") throw new Error("storage unavailable");
+          return scenario !== "lease";
+        },
+        wait: async ms => {
+          assert.equal(ms, 250);
+          if (scenario === "replaced") owner = "new";
+        },
+      });
+      sub.mock.method(globalThis, "fetch", async (_url, options) => {
+        if (JSON.parse(options.body).events[0].event === "release_requested") return { ok: true };
+        posts.push(options);
+        if (posts.length === 2 && scenario !== "exhausted") return { ok: true };
+        if (scenario === "timeout") throw new DOMException("timeout", "TimeoutError");
+        if (scenario === "denied") return { status: 401 };
+        if (scenario === "503") return { status: 503 };
+        if (scenario === "retry-after") return { status: 503, headers: new Headers({ "Retry-After": "60" }) };
+        throw new TypeError("private transport failure");
+      });
+      const outcome = { events: [
+        { event: "reconciled", outcome: "cleanup_verified",
+          detail: { cleanupScope: "browser_lease", cleanup: { leaseId: "s" } } },
+      ] };
+      const operation = releaseFixture(reporter, order, () => outcome);
+      assert.equal(await operation.releaseCaptureSurfaceWithTelemetry({ leaseId: "s", source: "x" }), outcome);
+      assert.deepEqual(order, ["report", "release", "report"]);
+      const denied = ["denied", "retry-after"].includes(scenario);
+      const changed = ["replaced", "lease", "storage"].includes(scenario);
+      assert.equal(posts.length, denied || changed ? 1 : 2);
+      assert.deepEqual(timings, Array(posts.length + 1).fill("surface_events"));
+      if (posts.length === 2) {
+        assert.equal(posts[1].body, posts[0].body);
+        assert.notEqual(posts[1].signal, posts[0].signal);
+      }
+      const result = changed ? "owner_changed" : scenario === "exhausted" ? "exhausted" : "recovered";
+      assert.deepEqual(diagnostics, denied ? ["receipt/failed"] : ["receipt/retry", "receipt/" + result]);
+    });
+  }
+});
+
 test("surface release failure stays authoritative and prevents result reporting", async t => {
   const f = fixture(t), order = [], marker = new Error("release failed");
   const operation = releaseFixture(f, order, () => { throw marker; });

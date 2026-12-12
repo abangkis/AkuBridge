@@ -100,8 +100,9 @@ Filter the extension service-worker console for `bridge_activity` and inspect
 | Operation | What to inspect | Scope of sequence |
 | --- | --- | --- |
 | `x_post_roots` | `post_root` explains why the Home row or its article was selected. `quote_root` identifies the first matching quote shape or `none`. | One document. Each distinct shape or fallback is sampled once. |
-| `background_lease` | `inspect` records the session check. `decision` records the selected action. `source_cleanup` and `terminal_cleanup` report whether the corresponding receipt passed validation. | One active lease in a worker instance. |
-| `background_dispatch` | `wake` identifies the trigger. `admission` records the queue decision. `command` records execution or a lost claim. | One worker instance. Only transitions are logged. |
+| `background_lease` | `inspect` records the session check. `decision` records the selected action. `source_cleanup` and `terminal_cleanup` report local validation. | One active lease in a worker instance. |
+| `surface_delivery` | `receipt` records HTTP delivery, including one bounded retry of the same event IDs while ownership holds. | One worker instance. Only transitions are logged. |
+| `background_dispatch` | `wake` identifies the trigger. `admission` records the queue decision. `command` records execution or Sidecar's dispatch state. A legacy 204 means `unavailable`. `retry` records scheduling within the pump budget or deferral until a later wake. | One worker instance. Only transitions are logged. |
 | `capture_host` | `worker_receipt=received` means the worker received CONNECT. `connect=accepted` means the host received a positive response. Failures distinguish timeout, message failure and missing acknowledgement. `retry` records scheduling, exhaustion or recovery. | One capture-host document, including retries. |
 
 The host, lease and dispatch reporters suppress repeated outcomes within each phase.

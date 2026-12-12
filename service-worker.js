@@ -119,7 +119,7 @@ import {
   createSourceSessionObservation,
   sourceSessionStateForTabs,
 } from "./session-readiness-policy.js";
-import { createSingleFlightSessionPump } from "./background-session-pump.js";
+import { createSingleFlightSessionPump, createDispatchPacing, readDispatchDecision } from "./background-session-pump.js";
 import { captureRequiresVisualHydration } from "./capture-readiness-policy.js";
 
 const AKU_BROWSER_ORIGIN = AKU_BROWSER_LOOPBACK_ORIGIN;
@@ -157,6 +157,7 @@ const BACKGROUND_DISPATCH_CONFIG_KEY = "akuBridgeBackgroundDispatch";
 const BACKGROUND_DISPATCH_ALARM = "akuBridgeBackgroundDispatch";
 const BACKGROUND_RELEASE_PUMP_MS = 55_000;
 const BACKGROUND_RELEASE_POLL_MS = 650;
+const dispatchPacing = createDispatchPacing();
 let backgroundDispatching = false;
 const reportDispatch = globalThis.AkuCaptureDecisionDiagnostics.create("background_dispatch");
 const deliverHeartbeat = createHeartbeatDelivery(sendBackgroundHeartbeat, attempt => {
@@ -268,6 +269,11 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
 
 const { postCaptureSurfaceEvents, captureSurfaceEvent } = createCaptureSurfaceReporter({
   measureBridge, bridgeHeaders, responseError,
+  report: globalThis.AkuCaptureDecisionDiagnostics.create("surface_delivery"),
+  stillCurrent: async (endpoint, token, lease) => {
+    const config = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))[BACKGROUND_DISPATCH_CONFIG_KEY];
+    return config?.endpoint === endpoint && config.token === token && config.activeLeaseId === lease;
+  },
 });
 const releaseTerminalBackgroundLease = createBackgroundLeaseReleaser({
   measureBridge, previousBridgeTiming, reloadCoordinator, splitCaptureClient,
@@ -825,7 +831,7 @@ async function resumePendingSelfReload() {
 
 async function dispatchRun(message) {
   assertEndpoint(message.endpoint);
-  const command = await claimCommand(message.endpoint, message.token, message.runId);
+  const command = await claimCommand(message.endpoint, message.token, message.runId, message.background);
   if (!command) throw new Error("No queued browser command was available for this run.");
   if (!commandGuard.begin(command.id)) {
     throw new AkuBridgeError("duplicate_command", "dispatch", `AkuBridge rejected duplicate command ${command.id}.`);
@@ -1079,17 +1085,20 @@ async function pumpBackgroundSession(endpoint, token, initial = false,
     return sameOwner() && value?.endpoint === endpoint && value.token === token ? value : null;
   };
   let deadline = Date.now() + BACKGROUND_RELEASE_PUMP_MS;
+  let retry = null;
   backgroundDispatching = true;
   try {
     while (Date.now() < deadline) {
       let config = await readConfig();
       if (!config) return reportDispatch("admission", "owner_changed");
+      if (retry && retry.lease !== config.activeLeaseId) return reportDispatch("admission", "owner_changed");
       try {
         config = await releaseTerminalBackgroundLease(config, sameOwner);
       } catch (error) {
         throw backgroundDispatchStageError("lease_reconciliation", error);
       }
       if (!config) return reportDispatch("admission", "lease_blocked");
+      if (retry && retry.lease !== config.activeLeaseId) return reportDispatch("admission", "owner_changed");
       if (!initial && !config.activeLeaseId) return;
       if (!sameOwner()) return reportDispatch("admission", "owner_changed");
       let runId;
@@ -1099,6 +1108,7 @@ async function pumpBackgroundSession(endpoint, token, initial = false,
         }));
         if (response.status === 204) {
           reportDispatch("admission", "empty");
+          if (retry) return;
           if (!config.activeLeaseId) return;
           await delay(BACKGROUND_RELEASE_POLL_MS);
           initial = false;
@@ -1117,6 +1127,7 @@ async function pumpBackgroundSession(endpoint, token, initial = false,
         throw backgroundDispatchStageError("pending_command_poll", error);
       }
       if (typeof runId !== "string" || !runId) return;
+      if (retry && retry.runId !== runId) return reportDispatch("admission", "run_changed");
       try {
         let started = false;
         await reloadCoordinator.run(async () => {
@@ -1129,9 +1140,18 @@ async function pumpBackgroundSession(endpoint, token, initial = false,
         }, { kind: "background", runId });
         if (!started || !sameOwner()) return reportDispatch("admission", "owner_changed");
         reportDispatch("command", "completed");
+        retry = null;
       } catch (error) {
-        if (error?.message === "No queued browser command was available for this run.") {
-          return reportDispatch("command", "already_claimed");
+        if (error?.dispatchDecision) {
+          const { state, notBefore } = error.dispatchDecision;
+          reportDispatch("command", state);
+          const wait = notBefore - Date.now();
+          if (!(wait > 0)) return;
+          if (notBefore >= deadline || retry?.count >= 2) return reportDispatch("retry", "deferred");
+          retry = { runId, lease: config.activeLeaseId, count: (retry?.count ?? 0) + 1 };
+          reportDispatch("retry", "scheduled");
+          await delay(wait);
+          continue;
         }
         reportDispatch("command", "failed");
         reportWorkerIssue("background_command", error);
@@ -1518,7 +1538,13 @@ async function collectXStructuredMediaEvidence(tabId, recaptureTarget = null) {
   }
 }
 
-async function claimCommand(endpoint, token, runId) {
+async function claimCommand(endpoint, token, runId, background = false) {
+  const owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"];
+  const scope = { endpoint, token, runId, owner };
+  const unavailable = dispatchDecision => Object.assign(
+    new Error("No queued browser command was available for this run."), { dispatchDecision });
+  const hold = dispatchPacing.current(scope, Date.now());
+  if (hold) throw unavailable(hold);
   const response = await measureBridge("claim", () => fetch(
     `${endpoint}/api/bridge/commands/next?runId=${encodeURIComponent(runId)}`,
     {
@@ -1526,7 +1552,17 @@ async function claimCommand(endpoint, token, runId) {
       cache: "no-store",
     },
   ));
-  if (response.status === 204) return null;
+  if (response.status === 204) {
+    const decision = readDispatchDecision(response);
+    if (!background) reportDispatch("command", decision.state);
+    dispatchPacing.remember(scope, decision, Date.now());
+    if (!background && decision.notBefore > Date.now() &&
+        owner === splitCaptureClient.headers()["X-Aku-Capture-Instance"]) {
+      void queueBackgroundSessionPump(endpoint, token, true, owner)
+        .catch(error => reportWorkerIssue("pump_after_dispatch", error));
+    }
+    throw unavailable(decision);
+  }
   if (!response.ok) throw new Error(await responseError(response, "Could not claim bridge command"));
   return (await measureBridge("claim_body", () => response.json())).command;
 }

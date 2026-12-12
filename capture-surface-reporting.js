@@ -4,7 +4,9 @@ import { focusPolicyEvidence } from "./capture-surface-telemetry.js";
 
 // Reporting has no resource authority. Read headers at request time so the
 // current split-capture instance remains the request owner.
-export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, measureBridge = (_, call) => call() }) {
+export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, measureBridge = (_, call) => call(),
+  report = () => {}, stillCurrent = async () => true,
+  wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   async function postCaptureSurfaceEvents(
     endpoint,
     token,
@@ -46,18 +48,57 @@ export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, mea
       }];
     });
     if (payload.length === 0) return;
-    const response = await measureBridge("surface_events", () => fetch(`${endpoint}/api/bridge/capture-surfaces/events`, {
-      method: "POST",
-      signal: AbortSignal.timeout(5000),
-      headers: {
-        ...bridgeHeaders(token),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ events: payload }),
-    }));
-    if (!response.ok) {
-      throw new Error(await responseError(response, "Could not record capture-surface telemetry"));
+    // Only replay a cleanup batch. Sidecar deduplicates each event by ID,
+    // including a partially accepted batch whose response was lost.
+    const cleanup = payload.some(row => row.event === "released" ||
+      (row.event === "reconciled" && row.detail.cleanupScope === "browser_lease" &&
+       row.detail.cleanup?.leaseId === sessionId));
+    const body = JSON.stringify({ events: payload });
+    const headers = bridgeHeaders(token);
+    const send = (current, timeout) => measureBridge("surface_events", () =>
+      fetch(`${endpoint}/api/bridge/capture-surfaces/events`, {
+        method: "POST", signal: AbortSignal.timeout(timeout),
+        headers: { ...current, "Content-Type": "application/json" }, body,
+      }));
+    const deadline = Date.now() + 5000;
+    let response, failure;
+    try {
+      response = await send(headers, cleanup ? 3000 : 5000);
+    } catch (error) {
+      failure = error;
     }
+    const transient = response
+      ? [408, 500, 502, 503, 504].includes(response.status) && !response.headers?.get("Retry-After")
+      : ["TimeoutError", "TypeError", "NetworkError"].includes(failure?.name);
+    if (cleanup && transient) {
+      report("receipt", "retry");
+      await wait(250);
+      let valid = false;
+      try {
+        valid = await stillCurrent(endpoint, token, sessionId);
+      } catch {
+        // Ownership cannot be verified. Preserve the original transport error.
+      }
+      const current = bridgeHeaders(token);
+      const remaining = Math.min(1750, deadline - Date.now());
+      if (!valid || current["X-Aku-Capture-Instance"] !== headers["X-Aku-Capture-Instance"]) {
+        report("receipt", "owner_changed");
+      } else if (remaining > 0) {
+        try {
+          response = await send(current, remaining);
+          failure = null;
+        } catch (error) {
+          failure = error;
+        }
+        report("receipt", !failure && response?.ok ? "recovered" : "exhausted");
+      } else {
+        report("receipt", "exhausted");
+      }
+    } else if (cleanup) {
+      report("receipt", response?.ok ? "recorded" : "failed");
+    }
+    if (failure) throw failure;
+    if (!response.ok) throw new Error(await responseError(response, "Could not record capture-surface telemetry"));
   }
 
   function captureSurfaceEvent(event, source, detail = {}) {

@@ -7,8 +7,9 @@
     },
     background_dispatch: {
       wake: ["host", "alarm", "startup", "configured", "after_command"],
-      admission: ["busy", "owner_changed", "lease_blocked", "empty", "ready", "expired"],
-      command: ["started", "completed", "failed", "already_claimed"],
+      admission: ["busy", "owner_changed", "lease_blocked", "empty", "ready", "expired", "run_changed"],
+      command: ["started", "completed", "failed", "already_claimed", "capture_spacing", "temporary_backoff", "empty", "capture_active", "unavailable"],
+      retry: ["scheduled", "deferred"],
     },
     background_lease: {
       worker_recovery: ["blocked", "verified"],
@@ -16,6 +17,9 @@
       source_cleanup: ["verified", "unverified"],
       decision: ["continue", "wait", "retire", "release"],
       terminal_cleanup: ["verified", "unverified"],
+    },
+    surface_delivery: {
+      receipt: ["recorded", "failed", "retry", "owner_changed", "recovered", "exhausted"],
     },
     capture_host: {
       entry: ["started"],
@@ -31,7 +35,7 @@
   }
 
   function publish(event) {
-    if (event.operation === "background_lease" || event.operation === "background_dispatch" ||
+    if (["background_lease", "background_dispatch", "surface_delivery"].includes(event.operation) ||
         !globalThis.chrome?.runtime?.sendMessage) {
       write(event);
       return;
