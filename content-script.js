@@ -16,7 +16,7 @@
   const mediaPostProcessor = globalThis.AkuMediaPostProcessor;
   let captureProgress;
   const xReplyDOM = new WeakMap();
-  const instagramQualityFacts = new WeakMap();
+  const deferredQualityFacts = new WeakMap();
   const activeProgress = new Map();
   try { captureProgress = newCaptureProgress(); } catch { /* Diagnostics are optional. */ }
   if (!capturePolicy) throw new Error("AkuBridge bounded-capture policy was not loaded.");
@@ -1049,7 +1049,7 @@
         continue;
       }
       if (source === "instagram" && status !== "identified") continue;
-      const matchesCapture = source === "instagram"
+      const matchesCapture = source === "instagram" || (source === "facebook" && initialIdentity?.id)
         ? adapter.mediaAcquisition.createOwnerGuard(container, initialIdentity.id) : null;
       const expansion = await expandSourceContent(container, source, operationDeadlineAtMs);
       let block;
@@ -1082,7 +1082,7 @@
         let mediaEvidence = observeMedia();
         let qualityAttempt = 0;
         const assess = remaining => evaluateBlockQuality(container, source, block, candidateKey,
-          qualityAttempt, remaining, mediaEvidence, source === "instagram" ? instagramQualityFacts : null);
+          qualityAttempt, remaining, mediaEvidence, matchesCapture ? deferredQualityFacts : null);
         captureQuality = assess(retryBudget - qualityAttempt);
         while (
           captureQuality.verdict === "retryable" &&
@@ -1374,7 +1374,8 @@
     const adapter = sourceAdapters.get(source);
     const selectors = adapter.qualitySelectors ?? {};
     const quotedRoot = adapter.findQuotedRoot?.(container) ?? null;
-    const facts = factsByBlock?.get(block) ?? (["x", "linkedin"].includes(source) ? qualityPolicy.observeCandidateFacts({
+    const saved = factsByBlock?.get(block);
+    const facts = saved ?? (["x", "linkedin"].includes(source) ? qualityPolicy.observeCandidateFacts({
       container, adapter, candidate: block, mediaEvidence,
     }) : {
       contentRootDetected: selectorDetectedOutside(container, selectors.content, quotedRoot),
@@ -1397,6 +1398,11 @@
         block.presentation?.timestampAvailability === "not_exposed_promoted",
       stableTextIdentity: compactText(block.text).length >= 40,
     });
+    if (saved && source === "facebook") {
+      facts.mediaPlaybackMissing = !adapter.mediaAcquisition.isComplete(block.media, {
+        contentKind: block.contentKind, expectedKinds: block.mediaRecovery?.expectedKinds,
+      });
+    }
     factsByBlock?.set(block, facts);
     const quality = qualityPolicy.evaluateCandidate({
       candidate: block,
@@ -1418,9 +1424,9 @@
     const lookup = candidateId => runtime.lookup?.(candidateId) ?? [];
     return mediaPostProcessor.processSnapshots(source, snapshots, lookup, (snapshot, block) => {
       // The feed can recycle a DOM card before the deferred media arrives.
-      if (source !== "instagram" || !instagramQualityFacts.has(block)) return;
+      if (!deferredQualityFacts.has(block)) return;
       const previous = block.captureQuality;
-      const report = evaluateBlockQuality(null, source, block, block.platformId, previous.attempt, 0, null, instagramQualityFacts);
+      const report = evaluateBlockQuality(null, source, block, block.platformId, previous.attempt, 0, null, deferredQualityFacts);
       const index = snapshot.qualityReports.indexOf(previous);
       if (index >= 0) snapshot.qualityReports[index] = report;
       block.captureQuality = report;

@@ -47,6 +47,7 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
     }
 
     const seen = new Set();
+    const attachmentOwners = new WeakMap();
     const queue = [{ value: root, depth: 0 }];
     while (
       queue.length > 0 &&
@@ -62,8 +63,9 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
       const media = mediaFromObject(value);
       if (media) {
         matchedMediaObjectCount += 1;
-        const candidateId = candidateIdFromMediaObject(value);
-        if (candidateId && (requestedIds.size === 0 || requestedIds.has(candidateId))) {
+        for (const candidateId of mediaOwners(value, attachmentOwners.get(value))) {
+          if (candidates.size >= maxCandidates) break;
+          if (requestedIds.size && !requestedIds.has(candidateId)) continue;
           const existing = candidates.get(candidateId);
           if (!existing || mediaScore(media) >= mediaScore(existing.media[0])) {
             candidates.set(candidateId, { candidateId, media: [media] });
@@ -72,6 +74,14 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
       }
 
       if (current.depth >= maxDepth) continue;
+      // Only a direct attachment proves ownership. Never propagate a story ID
+      // through comments, recommendations or arbitrary nested objects.
+      const attachments = dataProperty(value, "attachments");
+      if (Array.isArray(attachments) && attachments.length === 1) {
+        const attached = dataProperty(attachments[0], "media");
+        const post = structuredId(dataProperty(value, "post_id"));
+        if (post && isObject(attached)) attachmentOwners.set(attached, post);
+      }
       for (const child of dataValues(value, 160)) {
         if (isObject(child) && !seen.has(child)) {
           queue.push({ value: child, depth: current.depth + 1 });
@@ -100,6 +110,9 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
   function mediaFromObject(value) {
     const deliveryFragment = dataProperty(value, "videoDeliveryResponseFragment");
     const deliveryResult = dataProperty(deliveryFragment, "videoDeliveryResponseResult");
+    const deliveryId = structuredId(dataProperty(deliveryResult, "id"));
+    const mediaId = structuredId(dataProperty(value, "id"));
+    if (deliveryId && mediaId && deliveryId !== mediaId) return null;
     const progressive = dataProperty(deliveryResult, "progressive_urls");
     const legacy = dataProperty(value, "videoDeliveryLegacyFields");
     const playbackCandidates = [];
@@ -138,22 +151,44 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
     };
   }
 
-  function candidateIdFromMediaObject(value) {
-    const candidates = [
-      dataProperty(value, "id"),
-      dataProperty(value, "permalink_url"),
-      dataProperty(value, "shareable_url"),
-    ];
-    return candidates.map(normalizeCandidateId).find(Boolean) ?? null;
+  function postId(value) {
+    return typeof value === "string" && /^(?:pfbid[A-Za-z0-9]+|\d{5,30})$/i.test(value)
+      ? "facebook:post:" + value : null;
+  }
+
+  // Structured IDs may already be canonical. URL components still require bare IDs.
+  function structuredId(value) {
+    return typeof value === "string" ? postId(value.trim().replace(/^facebook:post:/i, "")) : null;
+  }
+
+  function mediaOwners(value, attachmentOwner) {
+    const owners = new Set([attachmentOwner, structuredId(dataProperty(value, "post_id"))].filter(Boolean));
+    const mediaIds = new Set([structuredId(dataProperty(value, "id"))].filter(Boolean));
+    for (const field of ["permalink_url", "shareable_url"]) {
+      const raw = dataProperty(value, field);
+      if (typeof raw !== "string") continue;
+      try {
+        const url = new URL(raw, "https://www.facebook.com/");
+        if (url.protocol !== "https:" || url.username || url.password || url.port ||
+            !["facebook.com", "www.facebook.com", "m.facebook.com"].includes(url.hostname)) continue;
+        const path = url.pathname.match(/^\/(?:(?:groups\/)?[^/]+\/)?(posts|videos|reel)\/([^/]+)\/?$/);
+        const post = path?.[1] === "posts" ? postId(path[2]) :
+          /^\/(?:story|permalink)\.php$/.test(url.pathname) && postId(url.searchParams.get("story_fbid"));
+        const video = path && path[1] !== "posts" ? postId(path[2]) :
+          /^\/(?:watch\/?|video\.php)$/.test(url.pathname) && postId(url.searchParams.get("v"));
+        // A share target alone cannot establish a different post as the owner.
+        if (post && (field === "permalink_url" || owners.size)) owners.add(post);
+        if (video) mediaIds.add(video);
+      } catch { /* Ignore malformed links. */ }
+    }
+    if (owners.size > 1 || mediaIds.size > 1) return [];
+    return new Set([...owners, ...mediaIds]);
   }
 
   function normalizeCandidateId(value) {
     if (typeof value !== "string") return null;
-    const direct = value.trim().match(/^facebook:post:(pfbid[A-Za-z0-9]+|\d{5,30})$/i);
-    if (direct) return `facebook:post:${direct[1]}`;
-    if (/^(?:pfbid[A-Za-z0-9]+|\d{5,30})$/i.test(value.trim())) {
-      return `facebook:post:${value.trim()}`;
-    }
+    const direct = structuredId(value);
+    if (direct) return direct;
     try {
       const url = new URL(value, "https://www.facebook.com/");
       if (!["facebook.com", "www.facebook.com", "m.facebook.com"].includes(url.hostname.toLowerCase())) {
