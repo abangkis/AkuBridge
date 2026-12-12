@@ -176,23 +176,26 @@
       const url = wrappedPostPermalink(container);
       return url ? { url, source: "post_wrapper" } : null;
     },
-    findAvatar: (container, { normalizeHttpUrl }) => {
+    findAvatar: (container, { normalizeHttpUrl, quotedRoot = findQuotedPostContainer(container) }) => {
       const wrapped = wrappedPostPermalink(container);
       const selectors = [
         '[data-testid="Tweet-User-Avatar"] img',
         '[data-testid^="UserAvatar-Container-"] img',
       ];
       for (const selector of selectors) {
-        const image = wrapped ? firstOwnElement(container, selector) : container.querySelector(selector);
+        const image = firstOwnElement(container, selector, quotedRoot);
         const url = imageUrls(image).map(normalizeHttpUrl).find(Boolean);
         if (url) return url;
       }
-      const avatar = wrapped && firstOwnElement(container, wrappedAvatarSelector);
+      const avatar = wrapped && firstOwnElement(container, wrappedAvatarSelector, quotedRoot);
       const avatarUrl = imageUrls(avatar).map(normalizeHttpUrl).find(Boolean);
       if (avatarUrl) return avatarUrl;
       const runtime = globalThis.AkuXMediaEvidenceRuntime;
-      return normalizeHttpUrl(wrapped ? runtime?.lookupAvatar?.(`x:status:${statusID(wrapped)}`)
-        : runtime?.lookupAvatarContainer?.(container));
+      if (wrapped || quotedRoot) {
+        const id = statusID(ownPostURL(container, quotedRoot));
+        return id ? normalizeHttpUrl(runtime?.lookupAvatar?.(`x:status:${id}`)) : null;
+      }
+      return normalizeHttpUrl(runtime?.lookupAvatarContainer?.(container, quotedRoot));
     },
     findQuotedRoot: findQuotedPostContainer,
     contentExpansion: Object.freeze({
@@ -311,8 +314,15 @@
     ].join(","),
   });
 
+  const xLabelExcludedRoots = [
+    xContentRootSelector, '[data-testid="quoteTweet"]', '[role="comment"]', '[data-comment-id]', '[data-commentid]',
+    '[hidden]', '[aria-hidden="true"]',
+  ].join(", ");
+  const xLabelMediaRoots = ['[data-testid="tweetPhoto"]', explicitVideoSelector, photoPermalinkSelector].join(", ");
+
   function extractXPresentation(container) {
     const adEvidence = extractXAdEvidence(container);
+    const quote = findQuotedPostContainer(container);
     return {
       ...(adEvidence ? { adEvidence } : {}),
       originSignals: registry.extractOriginSignals(container, {
@@ -321,6 +331,21 @@
           kind: "platform_ai_label",
           scope: "attached_media",
           labels: ["Made with AI", "AI-generated"],
+          readLabels(element) {
+            const media = element.closest?.(xLabelMediaRoots);
+            if (!media || !container.contains(media) || quote?.contains(element) ||
+                element.closest(xLabelExcludedRoots)) return [];
+            const article = element.closest('article, [role="article"]');
+            if (article && article !== container && container.contains(article)) return [];
+            const photoLink = element.closest(photoPermalinkSelector);
+            if (photoLink) {
+              const id = statusID(canonicalizeXPermalink(photoLink.href));
+              if (!id || id !== statusID(ownPostURL(container, quote))) return [];
+            }
+            if (!element.getClientRects?.().length ||
+                element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) return [];
+            return [element.getAttribute?.("aria-label"), element.getAttribute?.("title"), element.innerText];
+          },
         }],
       }),
     };

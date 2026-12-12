@@ -43,7 +43,7 @@ class Article {
       return [];
     }
     if (selector === '[data-testid="User-Name"]' && this.author) return [{ innerText: this.author }];
-    if (selector.includes('[data-testid="tweetText"]') && this.text) return [{ innerText: this.text }];
+    if (selector.includes('[data-testid="tweetText"]') && this.text) return [{ innerText: this.text, querySelectorAll: () => [] }];
     if (selector === '[data-testid="tweetPhoto"]' && this.media) return [{}];
     return [];
   }
@@ -379,6 +379,39 @@ test("Windowed X extracts a wrapped post and quote as separate identities and te
   assert.equal(block.quotedPost.text, "Quoted words");
   assert.equal(block.quotedPost.permalink, "https://x.com/quoted/status/456");
   assert.equal(block.directContext[0].target.id, "456");
+});
+
+test("Windowed X keeps quoted avatars out of image, lazy image and CSS fallbacks", () => {
+  const quote = new Article({ wrapperHref: "/quoted/status/456", profileHref: "https://x.com/quoted",
+    author: "Quoted author", text: "Quoted words" });
+  const owner = new Article({ primary: true, author: "Owner name", text: "Owner words", permalink: detailURL, quote });
+  const foreign = "https://pbs.twimg.com/profile_images/456/quote.jpg";
+  const primary = "https://pbs.twimg.com/profile_images/123/owner.jpg";
+  const background = url => ({ style: { backgroundImage: `url("${url}")` }, querySelectorAll: () => [] });
+  const image = { src: foreign };
+  const root = background(foreign);
+  const images = [image];
+  const roots = [root];
+  quote.contains = node => node === image || node === root || Article.prototype.contains.call(quote, node);
+  for (const article of [quote, owner]) {
+    article.querySelectorAll = selector => {
+      if (selector === '[data-testid^="UserAvatar-Container-"] img') return article === quote ? [image] : images;
+      if (selector === '[data-testid="Tweet-User-Avatar"], [data-testid^="UserAvatar-Container-"]') return roots;
+      return Article.prototype.querySelectorAll.call(article, selector);
+    };
+  }
+  const probe = createProbe([owner], { sharedDOM: true });
+  const post = probe.extract(owner);
+  assert.equal(post.quotedPost.avatarUrl, foreign);
+  assert.equal(post.avatarUrl, null);
+  images.push({ src: primary });
+  assert.equal(probe.extract(owner).avatarUrl, primary);
+  images.splice(0, 2, { getAttribute: name => name === "data-src" ? primary : null });
+  assert.equal(probe.extract(owner).avatarUrl, primary);
+  images.length = 0;
+  assert.equal(probe.extract(owner).avatarUrl, null);
+  roots.push(background(primary));
+  assert.equal(probe.extract(owner).avatarUrl, primary);
 });
 
 test("a wrapper URL alone cannot admit a placeholder or let a quote stand in for its author", () => {

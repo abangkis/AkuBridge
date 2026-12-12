@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { windowedMediaFixture } from "./windowed-media-fixture.mjs";
 
 const asset = "2119481355943948288";
 const quoteAsset = "2119471570100113408";
@@ -21,16 +22,11 @@ function fixture(resources, directPlayback = "blob:https://x.com/fixture") {
     URL,
     performance: { getEntriesByType: type => type === "resource" ? resources : [] },
     AkuSourceAdapters: { get: () => adapter },
-    sourceAdapters: { get: () => adapter },
-    normalizeHttpUrl: value => value,
-    renderedBackgroundUrl: () => null,
   });
   for (const file of ["bounded-capture-policy.js", "media-post-processor.js"]) {
     vm.runInContext(read(file), context);
   }
-  context.capturePolicy = context.AkuBoundedCapturePolicy;
-  const content = read("content-script.js");
-  vm.runInContext(content.slice(content.indexOf("  function findMedia("), content.indexOf("  function findPermalink(")), context);
+  const findMedia = windowedMediaFixture(context);
   const video = (posterURL, currentSrc) => ({
     poster: posterURL,
     currentSrc,
@@ -41,7 +37,7 @@ function fixture(resources, directPlayback = "blob:https://x.com/fixture") {
   const primary = video(poster, directPlayback);
   const quoted = video(poster.replace(asset, quoteAsset), "blob:https://x.com/quote");
   const article = { querySelectorAll: selector => selector === "video" ? [primary, quoted] : [] };
-  const media = context.findMedia(article, "x", { excludeRoot: { contains: node => node === quoted } });
+  const media = findMedia(article, "x", { excludeRoot: { contains: node => node === quoted } });
   return { media, processor: context.AkuMediaPostProcessor };
 }
 

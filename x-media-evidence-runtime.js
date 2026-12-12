@@ -288,9 +288,9 @@
       return cache.get(candidateId);
     }
 
-    function lookupAvatarContainer(container) {
-      return avatarCache.get(candidateIdFromContainer(container)) ??
-        avatarCache.get(avatarKeyFromContainer(container));
+    function lookupAvatarContainer(container, quote = avatarQuoteRoot(container)) {
+      return avatarCache.get(candidateIdFromContainer(container, quote)) ??
+        avatarCache.get(avatarKeyFromContainer(container, quote));
     }
 
     function lookupAvatar(candidateId) {
@@ -341,9 +341,10 @@
     }
 
     function avatarKeysForContainer(container) {
+      const quote = avatarQuoteRoot(container);
       const keys = [...new Set([
-        candidateIdFromContainer(container),
-        avatarKeyFromContainer(container),
+        candidateIdFromContainer(container, quote),
+        avatarKeyFromContainer(container, quote),
       ].filter(Boolean))].slice(0, 2);
       return keys.some((key) => avatarCache.get(key)) ? [] : keys;
     }
@@ -486,29 +487,32 @@
     return keys.every((key) => allowed.includes(key));
   }
 
-  function candidateIdFromContainer(container) {
+  function candidateIdFromContainer(container, quote = null) {
     if (!container) return null;
     const values = [];
     for (const time of container.querySelectorAll?.("time") ?? []) {
-      if (insideQuotedPost(time, container)) continue;
+      if (quote?.contains(time) || insideQuotedPost(time, container)) continue;
       values.push(time.closest?.('a[href*="/status/"]')?.href);
     }
     for (const anchor of container.querySelectorAll?.('a[href*="/status/"]') ?? []) {
-      if (insideQuotedPost(anchor, container)) continue;
+      if (quote?.contains(anchor) || insideQuotedPost(anchor, container)) continue;
       values.push(anchor.href, anchor.getAttribute?.("href"));
     }
     return values.map(normalizeCandidateId).find(Boolean) ?? null;
   }
 
-  function avatarKeyFromContainer(container) {
+  // The response observer can start before capture primitives are injected.
+  function avatarQuoteRoot(container) {
+    return container ? globalThis.AkuCapturePrimitives?.xQuotedPostRoot?.(container) ?? null : null;
+  }
+
+  function avatarKeyFromContainer(container, quote = avatarQuoteRoot(container)) {
     if (!container) return null;
-    const roots = [
-      container.querySelector?.('[data-testid="User-Name"]'),
-      container.querySelector?.('[data-testid="Tweet-User-Avatar"]'),
-    ].filter(Boolean);
-    for (const root of roots) {
-      for (const anchor of root.querySelectorAll?.("a[href]") ?? []) {
-        if (insideQuotedPost(anchor, container)) continue;
+    for (const selector of ['[data-testid="User-Name"]', '[data-testid="Tweet-User-Avatar"]']) {
+      const root = quote ? globalThis.AkuCapturePrimitives.xFirstOwnElement(container, selector, quote)
+        : container.querySelector?.(selector);
+      for (const anchor of root?.querySelectorAll?.("a[href]") ?? []) {
+        if (quote?.contains(anchor) || insideQuotedPost(anchor, container)) continue;
         const key = normalizeAvatarKey(anchor.href ?? anchor.getAttribute?.("href"));
         if (key) return key;
       }

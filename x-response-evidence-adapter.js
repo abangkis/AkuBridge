@@ -86,26 +86,36 @@ function installXResponseEvidenceAdapterInMainWorld(configuration = {}) {
 
   function retainAndEmit(candidates, diagnostics) {
     const safeCandidates = sanitizeCandidateBatch(candidates, maxCandidatesPerPayload);
-    for (const candidate of safeCandidates) {
-      const cached = cache.get(candidate.candidateId);
-      const prior = cached?.media ?? [];
-      const merged = sanitizeMedia([...candidate.media, ...prior]);
-      const avatarUrl = safeXAvatarURL(candidate.avatarUrl) ?? cached?.avatarUrl ?? null;
-      cache.delete(candidate.candidateId);
-      cache.set(candidate.candidateId, Object.freeze({
-        candidateId: candidate.candidateId,
-        media: merged,
-        ...(candidate.replyToId ? { replyToId: candidate.replyToId } : {}),
-        ...(avatarUrl ? { avatarUrl } : {}),
-      }));
-    }
+    const updates = safeCandidates.map(candidate => {
+      const { candidateId, media } = candidate;
+      const cached = cache.get(candidateId);
+      // Missing fields are common in partial responses. Quarantine a disputed
+      // binding until eviction, without invalidating the other independent fields.
+      const replyConflict = cached?.replyConflict ||
+        Boolean(cached?.replyToId && candidate.replyToId && cached.replyToId !== candidate.replyToId);
+      const avatarConflict = cached?.avatarConflict ||
+        Boolean(cached?.avatarKey && candidate.avatarKey && cached.avatarKey !== candidate.avatarKey);
+      const replyToId = replyConflict ? null : candidate.replyToId ?? cached?.replyToId;
+      const avatarUrl = avatarConflict ? null : candidate.avatarUrl ?? cached?.avatarUrl;
+      const avatarKey = avatarConflict ? null : candidate.avatarKey ??
+        (avatarUrl === cached?.avatarUrl ? cached?.avatarKey : null);
+      cache.delete(candidateId);
+      cache.set(candidateId, {
+        candidateId, media: sanitizeMedia([...media, ...(cached?.media ?? [])]),
+        replyToId, avatarUrl, avatarKey, replyConflict, avatarConflict,
+      });
+      // Keep live delivery incremental. emit() also allowlists fields on replay.
+      if (!replyConflict && !avatarConflict) return candidate;
+      return { ...candidate, replyToId: replyConflict ? null : candidate.replyToId,
+        avatarUrl: avatarConflict ? null : candidate.avatarUrl };
+    });
     while (cache.size > maxCachedCandidates) cache.delete(cache.keys().next().value);
-    if (safeCandidates.length === 0) {
+    if (updates.length === 0) {
       emit([], diagnostics);
       return;
     }
-    for (let offset = 0; offset < safeCandidates.length; offset += maxCandidatesPerResponse) {
-      emit(safeCandidates.slice(offset, offset + maxCandidatesPerResponse), diagnostics);
+    for (let offset = 0; offset < updates.length; offset += maxCandidatesPerResponse) {
+      emit(updates.slice(offset, offset + maxCandidatesPerResponse), diagnostics);
     }
   }
 

@@ -228,7 +228,7 @@
       if (!labels.size) continue;
       const selector = definition.selector || '[aria-label],[title],[role="button"],button,a';
       for (const element of container?.querySelectorAll?.(selector) ?? []) {
-        const candidates = [
+        const candidates = definition.readLabels?.(element) ?? [
           element.getAttribute?.("aria-label"),
           element.getAttribute?.("title"),
           element.innerText,

@@ -198,7 +198,7 @@ test("X adapter uses response-backed avatar evidence when the DOM avatar is not 
   run(context, "source-adapter-runtime.js");
   run(context, "adapters/x-adapter.js");
   const adapter = context.AkuSourceAdapters.get("x");
-  const container = { querySelector: () => null };
+  const container = { querySelector: () => null, querySelectorAll: () => [] };
 
   assert.equal(
     adapter.findAvatar(container, { normalizeHttpUrl }),
@@ -337,6 +337,7 @@ function syntheticCandidate(source, adText = null, { foreignBoundary = false, vi
       return null;
     },
     querySelectorAll(selector) {
+      if (source === "x" && selector.includes("UserAvatar-Container")) return [mainAvatar];
       if (source === "x" && selector === '[data-testid="tweetText"]') return [mainText, quotedText];
       if (source === "x" && selector === 'a[href*="/status/"]') return [];
       if (source === "linkedin" && selector === "button[aria-label]") return [menuButton, reactionButton, repostButton];

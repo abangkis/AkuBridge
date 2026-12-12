@@ -1441,7 +1441,7 @@
     const block = {
       text,
       author: sourceAdapters.get(source).findAuthor(container, { compactText }),
-      avatarUrl: findAvatar(container, source),
+      avatarUrl: findAvatar(container, source, quotedRoot),
       publishedAt: nativePublishedAt ?? relativeTimestamp?.publishedAt ?? null,
       permalink,
       platformId: postIdentity ? postIdentity.id ?? capturePolicy.platformIdFromCandidates(source, [permalink])
@@ -1542,21 +1542,28 @@
   }
 
 
-  function findAvatar(container, source) {
+  function firstOutside(container, selector, excludeRoot) {
+    if (!excludeRoot) return container.querySelector(selector);
+    return [...container.querySelectorAll(selector)].find(element => !excludeRoot.contains(element));
+  }
+
+  function findAvatar(container, source, quotedRoot) {
     const adapter = sourceAdapters.get(source);
     const adapterAvatar = adapter.findAvatar?.(container, {
       compactText,
       normalizeHttpUrl,
+      quotedRoot,
     });
     if (normalizeHttpUrl(adapterAvatar)) return normalizeHttpUrl(adapterAvatar);
     for (const selector of adapter.avatarFallbackSelectors ?? []) {
-      const image = container.querySelector(selector);
+      const image = firstOutside(container, selector, quotedRoot);
       const url = normalizeHttpUrl(readImageUrl(image));
       if (url) return url;
     }
     if (adapter.avatarBackgroundSelectors?.length) {
       const avatarRoots = container.querySelectorAll(adapter.avatarBackgroundSelectors.join(", "));
       for (const avatarRoot of avatarRoots) {
+        if (quotedRoot?.contains(avatarRoot)) continue;
         const url = renderedBackgroundUrl(avatarRoot);
         if (url) return url;
       }
@@ -1582,7 +1589,8 @@
     let mediaContainerCount = 0;
     let hydratedMediaContainerCount = 0;
     for (const container of candidates.slice(0, 20)) {
-      const avatarRoot = container.querySelector(visualHydration.avatarRootSelector);
+      const quotedRoot = adapter.findQuotedRoot?.(container);
+      const avatarRoot = firstOutside(container, visualHydration.avatarRootSelector, quotedRoot);
       if (avatarRoot) {
         primaryAvatarContainerCount += 1;
         const imageUrl = readImageUrl(avatarRoot.matches?.("img") ? avatarRoot : avatarRoot.querySelector("img"));
@@ -1691,10 +1699,6 @@
       }
     }
     return capturePolicy.normalizeMediaCandidates(source, candidates);
-  }
-
-  function findPermalink(container, source, time) {
-    return findPermalinkDetails(container, source, time)?.url ?? null;
   }
 
   function findPermalinkDetails(container, source, time, postIdentity) {
@@ -1980,10 +1984,6 @@
       if (url) return { url, source: candidate.source };
     }
     return null;
-  }
-
-  function readImageUrls(image) {
-    return readImageCandidates(image).map((candidate) => candidate.url);
   }
 
   function readImageCandidates(image) {

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function loadEvidence({ hostname = "example.test", origin = "https://example.test" } = {}) {
+function loadEvidence({ hostname = "example.test", origin = "https://example.test", capturePrimitives = false } = {}) {
   const context = {
     URL,
     location: { hostname, origin },
@@ -20,6 +20,9 @@ function loadEvidence({ hostname = "example.test", origin = "https://example.tes
     fs.readFileSync(path.join(projectRoot, "x-media-evidence-runtime.js"), "utf8"),
     context,
   );
+  if (capturePrimitives) {
+    vm.runInNewContext(fs.readFileSync(path.join(projectRoot, "capture-primitives.js"), "utf8"), context);
+  }
   return context.AkuXMediaEvidence;
 }
 
@@ -315,6 +318,36 @@ test("response evidence bridge publishes avatars separately from post media", ()
     lastTraversedNodeCount: 50,
     lastBounded: false,
   });
+});
+
+test("avatar lookup and persistence skip a wrapped quote's status and handle", () => {
+  const evidence = loadEvidence({ capturePrimitives: true });
+  const runtime = evidence.createRuntime({ document: null });
+  const user = name => ({ querySelectorAll: () => [{ href: "https://x.com/" + name }] });
+  const foreign = user("quoted");
+  const status = { href: "https://x.com/quoted/status/55555" };
+  const quote = { tagName: "ARTICLE", parentElement: {
+    matches: () => true, getAttribute: () => status.href,
+  }, contains: node => node === foreign || node === status };
+  const authors = [foreign];
+  const container = {
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+    querySelectorAll(selector) {
+      if (selector === "article") return [quote];
+      if (selector === '[data-testid="User-Name"]') return authors;
+      if (selector === 'a[href*="/status/"]') return [status];
+      return [];
+    },
+  };
+  assert.deepEqual(Array.from(runtime.avatarKeysForContainer(container)), []);
+  const url = "https://pbs.twimg.com/profile_images/55555/quoted.jpg";
+  runtime.ingestPersistentAvatarEvidence({ entries: [
+    { key: "x:status:55555", url }, { key: "x:user:quoted", url },
+  ] });
+  assert.equal(runtime.lookupAvatarContainer(container), null);
+  authors.push(user("owner"));
+  assert.equal(evidence.avatarKeyFromContainer(container), "x:user:owner");
+  assert.deepEqual(Array.from(runtime.avatarKeysForContainer(container)), ["x:user:owner"]);
 });
 
 test("cross-run avatar evidence hydrates the ephemeral cache without republishing", () => {

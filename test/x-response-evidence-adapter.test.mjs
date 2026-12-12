@@ -420,6 +420,69 @@ test("installation is idempotent and READY replays only bounded sanitized cache"
   }
 });
 
+function sendTweet(value) {
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", HOME_URL);
+  xhr.respond(HOME_URL, { data: value });
+  xhr.send();
+}
+
+function replyWithAvatar(handle, parentId) {
+  const value = tweet("12345", [], "https://pbs.twimg.com/profile_images/12345/" + handle + ".jpg");
+  value.core.user_results.result.core = { screen_name: handle };
+  value.legacy.in_reply_to_status_id_str = parentId;
+  return value;
+}
+
+test("READY retains the sanitized avatar binding and parent across a media-only update", () => {
+  const harness = installHarness();
+  try {
+    sendTweet(replyWithAvatar("Owner", "67890"));
+    const initial = harness.messages.at(-1).candidates[0];
+    assert.equal(initial.avatarKey, "x:user:owner");
+    assert.equal(initial.replyToId, "67890");
+    harness.ready();
+    assert.deepEqual(harness.messages.at(-1).candidates, [initial]);
+    sendTweet(tweet("12345", photo("more")));
+    const media = harness.messages.at(-1).candidates[0].media;
+    assert.equal(media.length, 1);
+    harness.ready();
+    assert.deepEqual(harness.messages.at(-1).candidates, [{ ...initial, media }]);
+  } finally { harness.restore(); }
+});
+
+test("READY withholds conflicting identity fields without losing independent evidence", () => {
+  const harness = installHarness();
+  try {
+    sendTweet(replyWithAvatar("Owner", "67890"));
+    sendTweet(replyWithAvatar("Owner", "77777"));
+    harness.ready();
+    const retained = harness.messages.at(-1).candidates[0];
+    assert.equal(retained.avatarKey, "x:user:owner");
+    assert.equal(retained.replyToId, undefined);
+    sendTweet(replyWithAvatar("Other", "67890"));
+    sendTweet(tweet("12345", photo("current")));
+    harness.ready();
+    const replay = harness.messages.at(-1).candidates[0];
+    assert.deepEqual(Object.keys(replay).sort(), ["candidateId", "media"]);
+    assert.equal(replay.media.length, 1);
+  } finally { harness.restore(); }
+});
+
+test("an unkeyed replacement avatar cannot inherit a different URL's handle", () => {
+  const harness = installHarness();
+  try {
+    sendTweet(replyWithAvatar("Owner", "67890"));
+    const url = "https://pbs.twimg.com/profile_images/12345/updated.jpg";
+    sendTweet(tweet("12345", [], url));
+    harness.ready();
+    const replay = harness.messages.at(-1).candidates[0];
+    assert.equal(replay.avatarUrl, url);
+    assert.equal(replay.avatarKey, undefined);
+    assert.equal(replay.replyToId, "67890");
+  } finally { harness.restore(); }
+});
+
 test("READY replay evicts older evidence at the configured cache bound", async () => {
   let sequence = 0;
   const harness = installHarness(() => {

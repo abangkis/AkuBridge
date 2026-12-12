@@ -263,13 +263,17 @@ test("every source exposes platform origin labels through one presentation field
     ["facebook", "AI info", "platform_ai_label"],
     ["instagram", "AI info", "platform_ai_label"],
   ]) {
+    const media = {};
     const element = {
+      closest: selector => selector.includes("tweetPhoto") ? media : null,
+      getClientRects: () => [{}],
       innerText: label,
       textContent: label,
       getAttribute(name) { return name === "aria-label" ? label : null; },
     };
     const container = {
       innerText: "",
+      contains: node => node === media || node === element,
       querySelector() { return null; },
       querySelectorAll(selector) {
         return selector === '[aria-label],[title],[role="button"],button,a' ? [element] : [];
@@ -279,6 +283,40 @@ test("every source exposes platform origin labels through one presentation field
     assert.equal(presentation.originSignals[0]?.kind, expectedKind, `${source} signal`);
     assert.equal(presentation.originSignals[0]?.scope, "attached_media", `${source} scope`);
   }
+});
+
+test("X accepts only visible AI labels on the primary post's media", () => {
+  const context = createBrowserContext();
+  runScript(context, "source-adapter-runtime.js");
+  runScript(context, path.join("adapters", "x-adapter.js"));
+  const adapter = context.AkuSourceAdapters.get("x");
+  const media = {};
+  const quote = { contains: node => node.quoted };
+  const signals = ({ boundary, detached, ...overrides } = {}) => {
+    const element = {
+      innerText: "AI-generated", textContent: "AI-generated",
+      getClientRects: () => [{}],
+      closest: selector => boundary && selector.includes(boundary) ? {} :
+        !detached && selector.includes("tweetPhoto") ? media : null,
+      ...overrides,
+    };
+    const container = {
+      contains: node => node === media || node === element || node === quote,
+      querySelector: selector => selector === '[data-testid="quoteTweet"]' ? quote : null,
+      querySelectorAll: selector => selector === '[aria-label],[title],[role="button"],button,a' ? [element] : [],
+    };
+    return adapter.extractPresentation(container).originSignals;
+  };
+  for (const boundary of ["tweetText", "twitterArticleReadView", "whitespace-pre-wrap", "comment", "aria-hidden", "[hidden]"]) {
+    assert.equal(signals({ boundary }).length, 0, boundary);
+  }
+  assert.equal(signals({ quoted: true }).length, 0);
+  assert.equal(signals({ detached: true }).length, 0);
+  assert.equal(signals({ getClientRects: () => [] }).length, 0);
+  assert.equal(signals({ checkVisibility: () => false }).length, 0);
+  assert.equal(signals({ innerText: "" }).length, 0, "hidden descendant text");
+  assert.equal(signals()[0]?.label, "AI-generated");
+  assert.equal(signals({ innerText: "", getAttribute: name => name === "aria-label" ? "Made with AI" : null })[0]?.label, "Made with AI");
 });
 
 test("a reinjected adapter runtime replaces the stale registry generation", () => {
