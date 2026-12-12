@@ -19,6 +19,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 
 function reconstructedPost(id = target) {
   const post = { owner: id, isConnected: true, players: [], hasVideo: true,
+    contains: node => node === post || post.players.includes(node), closest: () => null, matches: () => false,
     getAttribute: name => ["data-urn", "data-id"].includes(name) && post.owner
       ? post.owner.replace("linkedin:", "urn:li:").replace("ugcpost:", "ugcPost:") : null,
     querySelector: () => null,
@@ -37,7 +38,7 @@ function reconstructedPost(id = target) {
   return post;
 }
 function playerNode(owner, id) {
-  return { id, closest: () => owner, matches: () => true,
+  return { id, closest: selector => selector.includes('feed-full-update') ? owner : null, matches: () => true,
     querySelector: () => ({ videoWidth: 1280, videoHeight: 720 }),
     getBoundingClientRect: () => ({ width: 1280, height: 720 }) };
 }
@@ -48,7 +49,7 @@ function runtime(send = async () => ({ ok: true, evidence: { candidates: [] } })
     location: { href: "https://www.linkedin.com/feed/" },
     chrome: { runtime: { sendMessage(message) { requests.push(message); return send(message); } } },
   });
-  for (const file of ["source-adapter-runtime.js", "bounded-capture-policy.js", "capture-quality-policy.js",
+  for (const file of ["source-adapter-runtime.js", "linkedin-permalink-policy.js", "bounded-capture-policy.js", "capture-quality-policy.js",
     "media-post-processor.js", "adapters/linkedin-adapter.js", "media-acquisition-engine.js", "capture-primitives.js"]) {
     vm.runInContext(fs.readFileSync(new URL(file, root), "utf8"), context);
   }

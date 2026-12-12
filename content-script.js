@@ -327,16 +327,12 @@
     ));
     const feedRoot = adapter.feedRootPresent?.() === true;
     const scrollContext = getScrollContext(source, discovery.candidates);
-    const visibleCandidates = candidates.filter((element) =>
-      isVisibleInViewport(element, scrollContext),
-    );
-    const visibleReadinessCandidates = readinessCandidates.filter((element) =>
-      isVisibleInViewport(element, scrollContext),
-    );
+    const visible = element => candidateVisible(adapter, element, scrollContext);
+    const visibleCandidates = candidates.filter(visible);
+    const visibleReadinessCandidates = readinessCandidates === candidates ? visibleCandidates : readinessCandidates.filter(visible);
     const visualHydration = summarizeVisualHydration(source, visibleCandidates);
-    const windowVisibleCandidates = candidates.filter((element) =>
-      isVisibleInViewport(element, window),
-    );
+    const windowVisibleCandidates = scrollContext === window ? visibleCandidates :
+      candidates.filter(element => candidateVisible(adapter, element, window));
     const baseState = capturePrimitives.sourceReadinessState({
       availability, loginRequired, loading, documentReady: document.readyState === "complete",
       visibleCandidateCount: visibleCandidates.length,
@@ -1003,9 +999,7 @@
     }
     const selectorCandidates = discovery.candidates;
     const structuralCandidates = discovery.readinessCandidates ?? selectorCandidates;
-    const containers = selectorCandidates.filter((element) =>
-      isVisibleInViewport(element, scrollContext),
-    );
+    const containers = selectorCandidates.filter(element => candidateVisible(adapter, element, scrollContext));
     const boundedContainers = targetSelection
       ? targetSelection.container ? [targetSelection.container] : []
       : containers.slice(0, Math.min(
@@ -1043,12 +1037,19 @@
 
     const blocks = [];
     const qualityReports = [];
+    const identityRejections = {};
     for (const [containerIndex, container] of boundedContainers.entries()) {
       if (Date.now() >= operationDeadlineAtMs) {
         if (targetSelection) targetSelection.diagnostics.outcome = "target_deadline";
         break;
       }
       reportProgress("extracting_block", { source, containerIndex });
+      const status = adapter.resolvePostIdentity?.(container)?.status;
+      if (status === "conflicting" || status === "unverified") {
+        const reason = status === "conflicting" ? "ambiguous_identity" : "identity_unverified";
+        identityRejections[reason] = (identityRejections[reason] ?? 0) + 1;
+        continue;
+      }
       const expansion = await expandSourceContent(container, source, operationDeadlineAtMs);
       let block;
       let captureQuality;
@@ -1219,8 +1220,8 @@
         if (targetSelection) targetSelection.diagnostics.outcome = "target_quality_rejected";
         continue;
       }
-      const dedupKey = admittedBlockKey(block);
-      if (blocks.some((existing) => admittedBlockKey(existing) === dedupKey)) continue;
+      const dedupKey = admittedBlockKey(block, source);
+      if (blocks.some((existing) => admittedBlockKey(existing, source) === dedupKey)) continue;
       block.feedPosition = selectorCandidates.indexOf(container) + 1;
       blocks.push(block);
       if (targetSelection) targetSelection.diagnostics.outcome = "target_captured";
@@ -1244,7 +1245,8 @@
         ? { linkedinAnchorGeometrySamples: boundedContainers.map(container => recoveredPermalinks.get(container)?.anchorGeometryDiagnostic).filter(Boolean).slice(0, 8) } : {}),
       ...(targetSelection ? { xRecaptureSelection: targetSelection.diagnostics } : {}),
       candidateDiagnostics: normalizeCandidateDiagnostics(
-        discovery.candidateDiagnostics,
+        Object.keys(identityRejections).length ? { ...discovery.candidateDiagnostics,
+          rejectedReasons: { ...discovery.candidateDiagnostics?.rejectedReasons, ...identityRejections } } : discovery.candidateDiagnostics,
         structuralCandidates.length,
         selectorCandidates.length,
         containers.length,
@@ -1255,6 +1257,12 @@
       blocks,
       qualityReports,
     };
+  }
+
+  function candidateVisible(adapter, element, scrollContext) {
+    return adapter.isCandidateVisible
+      ? adapter.isCandidateVisible(element, node => isVisibleInViewport(node, scrollContext))
+      : isVisibleInViewport(element, scrollContext);
   }
 
   function selectXRecaptureCandidate(adapter, candidates, targetId, scrollContext) {
@@ -1419,17 +1427,22 @@
     });
   }
 
-  function admittedBlockKey(block) {
+  function admittedBlockKey(block, source) {
     if (block?.platformId) return `platform:${block.platformId}`;
     if (block?.permalink) return `permalink:${block.permalink}`;
-    const text = compactText(block?.text).toLowerCase();
+    const text = fallbackTextKey(source, block);
     return text ? `text:${stableTextHash(text)}` : `candidate:${provisionalCandidateKey("unknown", block, 0, "")}`;
+  }
+
+  function fallbackTextKey(source, block) {
+    const text = compactText(block?.text).toLowerCase();
+    return text && source === "linkedin" ? JSON.stringify([compactText(block.author).toLowerCase(), text]) : text;
   }
 
   function provisionalCandidateKey(source, block, containerIndex, capturedAt) {
     if (block?.platformId) return block.platformId;
     if (block?.permalink) return block.permalink;
-    const text = compactText(block?.text).toLowerCase();
+    const text = fallbackTextKey(source, block);
     if (text) return `${source}:text:${stableTextHash(text)}`;
     return `${source}:dom:${capturedAt}:${containerIndex + 1}`;
   }
@@ -1495,6 +1508,7 @@
     const time = sharedIdentity ? ownTimes.find((node) =>
       capturePrimitives.canonicalizeXPermalink(node.closest("a[href]")?.href) === sharedIdentity.permalink) : legacyTime;
     const postIdentity = adapter.resolvePostIdentity?.(container);
+    if (postIdentity && !["missing", "identified"].includes(postIdentity.status)) return null;
     const directPermalink = findPermalinkDetails(container, source, legacyTime, postIdentity);
     const usableRecovery = !postIdentity || postIdentity.status === "missing" ? recoveredPermalink : null;
     const legacyPermalink = directPermalink?.url ?? usableRecovery?.url ?? null;
@@ -1621,6 +1635,7 @@
       attachments,
       media,
       links: [...(contentRoot?.querySelectorAll("a[href]") ?? [])]
+        .filter(anchor => adapter.ownsPostNode?.(container, anchor) !== false)
         .map((anchor) => ({
           text: compactText(anchor.innerText).slice(0, 300),
           href: normalizeHttpUrl(anchor.href),
@@ -1659,7 +1674,7 @@
   }
 
   function readExpansionText(root, source, adapter) {
-    return source === "x"
+    return source === "x" || source === "linkedin"
       ? adapter.extractText(root, { compactText, structuredText })
       : cleanExpandedText(structuredText(root));
   }
@@ -1790,7 +1805,7 @@
     const adapter = sourceAdapters.get(source);
     const rendering = adapter.mediaRendering ?? {};
     for (const image of container.querySelectorAll(adapter.imageSelector ?? "img")) {
-      if (excludeRoot?.contains?.(image)) continue;
+      if (excludeRoot?.contains?.(image) || adapter.ownsPostNode?.(container, image) === false) continue;
       if (adapter.shouldSkipImage?.(image)) continue;
       const rect = image.getBoundingClientRect();
       const trustedRoot = rendering.trustedRootSelector
@@ -1819,7 +1834,7 @@
       });
     }
     for (const video of container.querySelectorAll("video")) {
-      if (excludeRoot?.contains?.(video)) continue;
+      if (excludeRoot?.contains?.(video) || adapter.ownsPostNode?.(container, video) === false) continue;
       const rect = video.getBoundingClientRect();
       const playbackUrl = [
         video.currentSrc,

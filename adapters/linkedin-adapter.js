@@ -51,6 +51,9 @@
     scrollRootSelectors: Object.freeze(['[data-testid="mainFeed"]', "main", "#workspace"]),
     contentExpansion: Object.freeze({
       buttonSelector: '[data-testid="expandable-text-button"]',
+      ownsButton: (container, button) => ownsPostNode(container, button) &&
+        Boolean(primaryBody(container)?.contains?.(button)),
+      createRestoreGuard,
       restorable: true,
       verifyTextOverflow: true,
       attempts: 10,
@@ -63,8 +66,9 @@
       ".update-components-actor img",
       ".feed-shared-actor img",
     ]),
-    resolvePostIdentity: container => globalThis.AkuLinkedInPermalinkPolicy?.resolvePostIdentity(container)
-      ?? { status: "unverified" },
+    resolvePostIdentity,
+    ownsPostNode,
+    isCandidateVisible,
     estimateRelativeTimestamp: (timestampText, capturedAt) =>
       globalThis.AkuLinkedInTimestampPolicy?.estimateFromRelativeText(timestampText, capturedAt) ?? null,
     recoverPermalinks: recoverLinkedInPermalinks,
@@ -134,15 +138,12 @@
       document.querySelector('[data-testid="mainFeed"], #workspace main, main'),
     ),
     discoverCandidates: ({ compactText, uniqueElements }) => {
-      const selectorCounts = Object.fromEntries(
-        selectors.map((selector) => [selector, document.querySelectorAll(selector).length]),
-      );
-      const semantic = filterCandidates(uniqueElements(selectors.flatMap(
-        (selector) => [...document.querySelectorAll(selector)],
-      )));
+      const matches = selectors.map(selector => [...document.querySelectorAll(selector)]);
+      const selectorCounts = Object.fromEntries(selectors.map((selector, i) => [selector, matches[i].length]));
+      const semantic = filterCandidates(uniqueElements(matches.flat()));
       const actionAnchored = actionAnchoredCandidates(compactText, uniqueElements);
       return {
-        candidates: uniqueElements([...semantic, ...actionAnchored]),
+        candidates: uniqueElements([...semantic, ...actionAnchored]).filter(isPrimaryCard),
         semanticCandidateCount: semantic.length,
         actionAnchoredCandidateCount: actionAnchored.length,
         strategy: selectors.find((selector) => selectorCounts[selector] > 0) ??
@@ -159,9 +160,9 @@
             .map((anchor) => normalizeHttpUrl(anchor.href))
             .find((href) => /\/feed\/update\/|activity-\d+/i.test(href ?? "")) ?? null;
       return {
-        contentKind: container.querySelector("video")
+        contentKind: firstOwned(container, "video")
           ? "video"
-          : container.querySelector('[data-test-document-container], iframe[title*="document" i]')
+          : firstOwned(container, '[data-test-document-container], iframe[title*="document" i]')
             ? "document"
             : "post",
         relationshipType,
@@ -169,30 +170,14 @@
         engagement: engagementCounts(container, compactText),
       };
     },
-    findAuthor: (container, { compactText }) => {
-      const menuLabel = [...container.querySelectorAll('button[aria-label]')]
-        .map((button) => compactText(button.getAttribute("aria-label")))
-        .find((label) => /^Open control menu for post by\s+/i.test(label));
-      if (menuLabel) return menuLabel.replace(/^Open control menu for post by\s+/i, "").trim();
-      for (const selector of [
-        ".update-components-actor__name",
-        ".feed-shared-actor__name",
-        ".update-components-actor__title",
-        ".feed-shared-actor__title",
-        '[data-view-name="feed-actor-name"]',
-        '[data-view-name="feed-actor-image"]',
-      ]) {
-        const value = compactText(container.querySelector(selector)?.innerText).slice(0, 300);
-        if (value) return value;
-      }
-      return "";
-    },
+    findAuthor: (container, { compactText }) => postAuthor(container, compactText),
     contentRootSelector: '[data-testid="expandable-text-box"]',
+    resolveContentRoot: primaryBody,
     extractText: (container, { compactText, structuredText }) => {
-      const read = typeof structuredText === "function" ? structuredText : compactText;
-      return stripExpansionControl(
-        read(container.querySelector('[data-testid="expandable-text-box"]')),
-      ) || read(container);
+      const body = primaryBody(container);
+      if (!body) return "";
+      const clean = authoredContent(body);
+      return structuredText ? structuredText(clean) : compactText(clean.innerText || clean.textContent);
     },
     extractDirectContext: extractLinkedInDirectContext,
     extractPresentation: (container, { compactText, normalizeHttpUrl }) => {
@@ -268,7 +253,7 @@
       extractLinkedInAttachments(container, { compactText, normalizeHttpUrl, normalizeHttpsUrl }),
     findAvatar: (container, { compactText, normalizeHttpUrl }) => {
       const author = postAuthor(container, compactText);
-      const candidates = [...container.querySelectorAll(actorAvatarSelector)];
+      const candidates = [...container.querySelectorAll(actorAvatarSelector)].filter(node => ownsPostNode(container, node));
       const image = candidates.find((candidate) => {
         const alt = compactText(candidate.alt);
         const rect = candidate.getBoundingClientRect();
@@ -337,13 +322,82 @@
     return visibleLabel(disclosure);
   }
 
+  function resolvePostIdentity(container) {
+    return globalThis.AkuLinkedInPermalinkPolicy?.resolvePostIdentity(container) ?? { status: "unverified" };
+  }
+
+  function isPrimaryCard(container) {
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    if (policy && container.closest?.(policy.excludedSelector)) return false;
+    return !container.parentElement?.closest?.('[data-view-name="feed-full-update"], .feed-shared-update-v2, article');
+  }
+
+  function ownsPostNode(container, node) {
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    // The shadow evaluator also supplies a prefiltered view without DOM methods.
+    return !policy || !container.contains || !node.closest || policy.ownsPrimaryNode(container, node);
+  }
+
+  function firstOwned(container, selector) {
+    const first = container.querySelector?.(selector);
+    if (!first && container.querySelector) return null;
+    if (first && ownsPostNode(container, first)) return first;
+    return [...(container.querySelectorAll?.(selector) ?? [])].find(node => ownsPostNode(container, node));
+  }
+
+  function primaryBody(container) {
+    if (!container) return null;
+    if (container.matches?.(linkedInPostBodySelector)) return container;
+    return firstOwned(container, '[data-testid="expandable-text-box"]') ??
+      firstOwned(container, '.update-components-text, .feed-shared-update-v2__description') ?? null;
+  }
+
+  function authoredContent(body) {
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    const ignored = ['[data-testid="expandable-text-button"]', policy?.excludedSelector, policy?.primaryCardSelector]
+      .filter(Boolean).join(", ");
+    if (!body.querySelector?.(ignored)) return body;
+    const copy = body.cloneNode(true);
+    for (const node of copy.querySelectorAll(ignored)) node.remove();
+    return copy;
+  }
+
+  function createRestoreGuard(container) {
+    const initial = resolvePostIdentity(container);
+    if (initial.status === "identified") return current => {
+      const identity = resolvePostIdentity(current);
+      return identity.status === "identified" && identity.id === initial.id;
+    };
+    const owner = initial.status === "missing" && recoveryOwner(container);
+    return current => Boolean(owner && current === container && resolvePostIdentity(current).status === "missing" &&
+      recoveryOwnerMatches(owner, true));
+  }
+
+  function isCandidateVisible(container, inViewport) {
+    const visible = node => {
+      if (!inViewport(node)) return false;
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+      }
+      return true;
+    };
+    if (visible(container)) return true;
+    if (getComputedStyle(container).display !== "contents") return false;
+    const selector = linkedInPostBodySelector + ", .update-components-image, .feed-shared-image, video, [data-test-document-container]";
+    return [...container.querySelectorAll(selector)].some(node => ownsPostNode(container, node) && visible(node));
+  }
+
   function postAuthor(container, compactText) {
     const label = [...container.querySelectorAll('button[aria-label]')]
+      .filter(button => ownsPostNode(container, button))
       .map((button) => compactText(button.getAttribute("aria-label")))
       .find((value) => /^Open control menu for post by\s+/i.test(value));
     if (label) return label.replace(/^Open control menu for post by\s+/i, "").trim();
-    for (const selector of [".update-components-actor__name", ".feed-shared-actor__name", '[data-view-name="feed-actor-name"]']) {
-      const name = compactText(container.querySelector(selector)?.innerText);
+    for (const selector of [".update-components-actor__name", ".feed-shared-actor__name",
+      ".update-components-actor__title", ".feed-shared-actor__title",
+      '[data-view-name="feed-actor-name"]', '[data-view-name="feed-actor-image"]']) {
+      const name = compactText(firstOwned(container, selector)?.innerText).slice(0, 300);
       if (name) return name;
     }
     return "";
@@ -441,6 +495,7 @@
 
     const readPlayers = () => [...container.querySelectorAll?.("[data-vjs-player][id]") ?? []]
         .filter(element => {
+          if (!ownsPostNode(container, element)) return false;
           const owner = element.closest?.('[data-view-name="feed-full-update"], .feed-shared-update-v2, [role="listitem"], article');
           return !owner || owner === container || linkedinCandidateIdFromContainer(owner) === normalizedCandidateId;
         })
@@ -551,11 +606,11 @@
   const compactRecoveryText = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
   function recoveryOwner(container) {
-    const button = container.querySelector(linkedinMenuButtonSelector);
-    const body = container.querySelector('[data-testid="expandable-text-box"]') ??
-      container.querySelector('.update-components-text, .feed-shared-update-v2__description');
+    const button = firstOwned(container, linkedinMenuButtonSelector);
+    const body = primaryBody(container);
     const label = button?.getAttribute?.("aria-label") ?? "";
-    const text = compactRecoveryText(stripExpansionControl(body?.innerText ?? body?.textContent));
+    const clean = body && authoredContent(body);
+    const text = compactRecoveryText(clean?.innerText ?? clean?.textContent);
     return button && text && /^Open control menu for post by\s+\S/i.test(label)
       ? { container, button, body, label, text, route: String(globalThis.location?.href ?? window.location?.href ?? "") }
       : null;
@@ -926,7 +981,7 @@
         .map((root) => ({ root, kind: "document" })),
     ];
     return values.filter(({ root }, index, all) =>
-      !excludeRoot?.contains?.(root) && all.findIndex((entry) => entry.root === root) === index,
+      ownsPostNode(container, root) && !excludeRoot?.contains?.(root) && all.findIndex((entry) => entry.root === root) === index,
     );
   }
 
@@ -1004,6 +1059,7 @@
   function extractLinkedInAttachments(container, helpers) {
     const attachments = [];
     for (const link of container.querySelectorAll('a[href]')) {
+      if (!ownsPostNode(container, link)) continue;
       const directUrl = helpers.normalizeHttpsUrl(link.href);
       if (!directUrl) continue;
       const attachment = /\/jobs\/view\//i.test(directUrl)
@@ -1113,12 +1169,6 @@
     }
   }
 
-  function stripExpansionControl(value) {
-    return String(value ?? "")
-      .replace(/(?:\s+|^)(?:…\s*)?(?:show |see )?(?:more|less)$/i, "")
-      .trim();
-  }
-
   function profileIdentity(href) {
     try { const url = new URL(href); return url.protocol === "https:" && url.hostname === "www.linkedin.com"
       && /^\/in\/[^/]+\/?$/.test(url.pathname) ? `${url.origin}${url.pathname.replace(/\/$/, "")}` : ""; } catch { return ""; }
@@ -1126,7 +1176,8 @@
 
   const linkedInCommentRootSelector = '.comments-comment-item, .comments-comment-entity, [data-id^="urn:li:comment:"], [id^="replaceableComment_urn:li:comment:"], [componentkey^="replaceableComment_urn:li:comment:"]';
   const linkedInCommentBodySelector = '.comments-comment-item__main-content, .comments-comment-item-content-body, .comments-comment-entity__content, [data-testid="expandable-text-box"]';
-  const linkedInPostBodySelector = '[data-testid="expandable-text-box"], .update-components-text, .feed-shared-update-v2__description';
+  const linkedInPostBodySelector = globalThis.AkuLinkedInPermalinkPolicy?.authoredBodySelector ??
+    '[data-testid="expandable-text-box"], .update-components-text, .feed-shared-update-v2__description';
 
   function cleanCommentName(node, compactText) {
     const buttons = [...(node.querySelectorAll?.('button[aria-label]') || [])]

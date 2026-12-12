@@ -597,6 +597,7 @@
 
     const clippedBody = box?.clipped && initialRoot.contains?.(button)
       ? textWithoutControl(initialRoot, button) : null;
+    const canRestore = policy.createRestoreGuard?.(initialContainer);
     try {
       button.click();
     } catch {
@@ -629,7 +630,7 @@
           capturedRoute: startRoute,
         };
         if (!verifiedByLayout) {
-          expansionContexts.set(expansion, { container, adapter, readText, route, wait, intervalMs, attempts });
+          expansionContexts.set(expansion, { container, adapter, readText, route, wait, intervalMs, attempts, canRestore });
         }
         return expansion;
       }
@@ -666,6 +667,10 @@
       return expansion.state;
     }
     let container = getContainer();
+    if (context.canRestore && (!context.canRestore(container) || Date.now() >= deadlineAt)) {
+      expansion.state = "expanded_restore_failed";
+      return expansion.state;
+    }
     let contentRoot = findContentRoot(container, adapter);
     let button = findExpansionButton(container, adapter, "less");
     if (!button) {
@@ -686,6 +691,7 @@
         return expansion.state;
       }
       container = getContainer();
+      if (context.canRestore && (!context.canRestore(container) || Date.now() >= deadlineAt)) break;
       contentRoot = findContentRoot(container, adapter);
       const currentText = context.readText(contentRoot) || "";
       button = findExpansionButton(container, adapter, "more") ?? findExpansionButton(container, adapter, "less");
@@ -797,7 +803,7 @@
     }
     if (adapter.contentRootSelector) {
       const roots = [...(container?.querySelectorAll?.(adapter.contentRootSelector) ?? [])];
-      const selected = roots.find((root) => !quotedRoot?.contains?.(root));
+      const selected = roots.find((root) => !quotedRoot?.contains?.(root) && adapter.ownsPostNode?.(container, root) !== false);
       if (selected) return selected;
     }
     return container;
@@ -816,6 +822,7 @@
     const quotedRoot = adapter.findQuotedRoot?.(container) ?? null;
     const legacyButton = policy.buttonSelector && [...(container.querySelectorAll?.(policy.buttonSelector) ?? [])]
       .find((candidate) => !quotedRoot?.contains?.(candidate) &&
+        (!policy.ownsButton || policy.ownsButton(container, candidate)) &&
         expansionLabel(candidate?.innerText || candidate?.textContent, direction));
     if (legacyButton) return legacyButton;
     const button = policy.findInlineButton?.(container, direction, quotedRoot);

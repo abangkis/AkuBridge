@@ -12,7 +12,16 @@ const husseinURL = "https://www.linkedin.com/feed/update/urn:li:share:7526896755
 function scenario({ block = joel, url = block.permalink, embed = false, onOpen, onEmbed } = {}) {
   const state = { author: block.author, text: block.text, menuClicks: 0, embedClicks: 0, closeClicks: 0 };
   const location = { href: "https://www.linkedin.com/feed/", hostname: "www.linkedin.com", pathname: "/feed/" };
-  const body = { get innerText() { return state.text; }, querySelectorAll: () => [] };
+  const body = {
+    get innerText() { return state.text; },
+    querySelector: selector => state.more && selector.includes('expandable-text-button') ? state.more : null,
+    cloneNode() {
+      const copy = { innerText: state.text };
+      copy.querySelectorAll = () => [{ remove() { copy.innerText = state.text.slice(0, -state.more.length); } }];
+      return copy;
+    },
+    querySelectorAll: () => [],
+  };
   const button = { id: "post-control", isConnected: true,
     getAttribute: name => name === "aria-label" ? `Open control menu for post by ${state.author}` : null,
     click() { state.menuClicks++; menu.visible = !menu.visible; if (menu.visible) onOpen?.(api); },
@@ -253,8 +262,9 @@ for (const mutation of ['author', 'text', 'route', 'disconnected', 'button']) {
 }
 
 test('owned expansion can extend the original text without invalidating recovery', async () => {
-  const s = scenario(); s.state.text = joel.text.slice(0, 240) + '… See more';
+  const s = scenario(); s.state.more = 'See more'; s.state.text = joel.text.slice(0, 240) + '… See more';
   const result = await s.recover(); assert.equal(result.url, joel.permalink); s.state.text = joel.text;
+  s.state.more = null;
   assert.equal(s.adapter.validateRecoveredPermalink(s.container, result), true);
 });
 
