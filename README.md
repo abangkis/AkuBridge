@@ -24,28 +24,19 @@ window; AkuBridge clamps the value again before using it.
 
 AkuBridge is the read-only Chrome extension used by AkuBrowser to collect a bounded set of visible observations from X, LinkedIn, Facebook, or Instagram.
 
-## Historical Chrome Store runtime bootstrap
+## Installation and connection recovery
 
-The Native Messaging and companion-runtime details below are retained for the
-frozen Store package and shipped portable tuples. They are compatibility
-history, not a current onboarding path: new installations start in the
-AkuSidecar loopback app described in the Development section.
+Use the [Windows installation guide](https://github.com/abangkis/AkuBrowser/blob/main/docs/windows-installation.md)
+for the installed app. Its launcher loads the packaged extension. Sidecar
+owns setup, provider readiness and the local API. AkuBridge communicates
+over authenticated loopback and has no native messaging permission.
+The dedicated UI reader extension owns article activation.
 
-The extension-side Native Messaging client lives in
-`native-runtime-client.js`. The separate Go host lives under `native-host/`
-and builds as `AkuBrowserRuntimeHost.exe` on Windows or a universal
-`AkuBrowserRuntimeHost` on macOS; it is not included in the Chrome extension
-package.
-
-The host accepts the bounded, capability-negotiated Native Messaging v2 actions
-and one exact v1 migration fallback. It derives all runtime paths from
-installer-owned local metadata. See
-`native-host/README.md` for its build and filesystem contract.
-
-The frozen Store lane persists a 24-hour Sidecar update cadence anchored to the
-local installation time, so its routine GitHub release checks remain naturally
-distributed across existing users. No new Store builds are published; current
-first-run onboarding and repair remain Sidecar-owned.
+In development, load this checkout once in the dedicated capture profile.
+Check the Bridge origin, heartbeat and runtime revision before requesting a
+cooperative reload. If the loaded module differs from source after an upgrade,
+check both the worker entry and Chrome manifest build number. A successful
+feed Update is separate from software installation.
 
 ## OpenAI Build Week role
 

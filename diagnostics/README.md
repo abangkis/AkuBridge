@@ -83,7 +83,7 @@ required. The last prepared v131 development candidate predates this shared-core
 increment. This source change has not been built or activated; release identity,
 module-graph refresh and live qualification remain separate.
 
-## Service worker and native messaging host
+## Service worker and capture host
 
 In the extension service-worker console, filter for `bridge_activity`. The
 `service_worker` operation reports a bounded phase, reason, original severity
@@ -124,18 +124,10 @@ tab's console using the same filter. The receiver checks the sending extension,
 top-level tab and allowed origin for the operation. It projects only
 `operation`, `phase`, `outcome` and `sequence`. The console trace is volatile.
 
-The Go native host uses AI4UDiagnostics `v0.1.0-alpha.4`, which requires Go
-1.25.0 or later. Read its stderr as newline-delimited JSON. Filter by
-`operation=native_host` and the existing `event` name. Request events include
-elapsed milliseconds measured from entry into `Host.Handle`. Actions,
-statuses and error codes use protocol vocabularies. Startup and framing
-failures can precede a request and have no request duration. The native
-messaging channel on stdout uses the existing length-prefixed response schema.
-
-The updater keeps its separate durable `update-audit.jsonl` contract with
-`time`, `fromVersion`, `targetVersion`, `phase` and `code`. Before the next
-append, a file larger than 1 MiB rotates to `.previous`, replacing the prior
-generation.
+For a missing heartbeat, compare capture startup, worker receipt and the
+Sidecar connection phase. A document can load even when the extension worker
+has not connected. Reader activation diagnostics belong to the separate UI
+broker and do not establish capture readiness.
 
 ## Native Node adapter
 
