@@ -68,6 +68,22 @@ test("Facebook resolver rejects oversized scripts and remains traversal bounded"
   assert.equal(result.diagnostics.traversedNodeCount <= 500, true);
 });
 
+test("Facebook raw and canonical media IDs agree without weakening ownership checks", () => {
+  const media = {
+    id: "facebook:post:111111",
+    first_frame_thumbnail: "https://video.example.fbcdn.net/111111.jpg",
+    browser_native_hd_url: "https://video.example.fbcdn.net/111111.mp4",
+  };
+  const resolve = value => withScripts([JSON.stringify(value)], () =>
+    resolveFacebookStructuredMediaInMainWorld({ candidateIds: ["facebook:post:111111"] }).candidates);
+  assert.deepEqual(resolve(media).map(c => c.candidateId), [media.id]);
+  assert.deepEqual(resolve({ ...media, id: "facebook:post:111111/extra" }), []);
+  assert.deepEqual(resolve({ ...media, permalink_url: "https://www.facebook.com/reel/222222/" }), []);
+  assert.deepEqual(resolve({ ...media, videoDeliveryResponseFragment: {
+    videoDeliveryResponseResult: { id: "222222" },
+  } }), []);
+});
+
 test("a direct story attachment verifies a distinct media ID within the requested scope", () => {
   const media = {
     id: "222222", permalink_url: "https://www.facebook.com/reel/222222/",

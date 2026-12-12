@@ -79,7 +79,7 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
       const attachments = dataProperty(value, "attachments");
       if (Array.isArray(attachments) && attachments.length === 1) {
         const attached = dataProperty(attachments[0], "media");
-        const post = postId(dataProperty(value, "post_id"));
+        const post = structuredId(dataProperty(value, "post_id"));
         if (post && isObject(attached)) attachmentOwners.set(attached, post);
       }
       for (const child of dataValues(value, 160)) {
@@ -110,8 +110,8 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
   function mediaFromObject(value) {
     const deliveryFragment = dataProperty(value, "videoDeliveryResponseFragment");
     const deliveryResult = dataProperty(deliveryFragment, "videoDeliveryResponseResult");
-    const deliveryId = postId(dataProperty(deliveryResult, "id"));
-    const mediaId = postId(dataProperty(value, "id"));
+    const deliveryId = structuredId(dataProperty(deliveryResult, "id"));
+    const mediaId = structuredId(dataProperty(value, "id"));
     if (deliveryId && mediaId && deliveryId !== mediaId) return null;
     const progressive = dataProperty(deliveryResult, "progressive_urls");
     const legacy = dataProperty(value, "videoDeliveryLegacyFields");
@@ -152,13 +152,18 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
   }
 
   function postId(value) {
-    return typeof value === "string" && /^(?:pfbid[A-Za-z0-9]+|\d{5,30})$/.test(value)
+    return typeof value === "string" && /^(?:pfbid[A-Za-z0-9]+|\d{5,30})$/i.test(value)
       ? "facebook:post:" + value : null;
   }
 
+  // Structured IDs may already be canonical. URL components still require bare IDs.
+  function structuredId(value) {
+    return typeof value === "string" ? postId(value.trim().replace(/^facebook:post:/i, "")) : null;
+  }
+
   function mediaOwners(value, attachmentOwner) {
-    const owners = new Set([attachmentOwner, postId(dataProperty(value, "post_id"))].filter(Boolean));
-    const mediaIds = new Set([postId(dataProperty(value, "id"))].filter(Boolean));
+    const owners = new Set([attachmentOwner, structuredId(dataProperty(value, "post_id"))].filter(Boolean));
+    const mediaIds = new Set([structuredId(dataProperty(value, "id"))].filter(Boolean));
     for (const field of ["permalink_url", "shareable_url"]) {
       const raw = dataProperty(value, field);
       if (typeof raw !== "string") continue;
@@ -182,11 +187,8 @@ export function resolveFacebookStructuredMediaInMainWorld(request = {}) {
 
   function normalizeCandidateId(value) {
     if (typeof value !== "string") return null;
-    const direct = value.trim().match(/^facebook:post:(pfbid[A-Za-z0-9]+|\d{5,30})$/i);
-    if (direct) return `facebook:post:${direct[1]}`;
-    if (/^(?:pfbid[A-Za-z0-9]+|\d{5,30})$/i.test(value.trim())) {
-      return `facebook:post:${value.trim()}`;
-    }
+    const direct = structuredId(value);
+    if (direct) return direct;
     try {
       const url = new URL(value, "https://www.facebook.com/");
       if (!["facebook.com", "www.facebook.com", "m.facebook.com"].includes(url.hostname.toLowerCase())) {
