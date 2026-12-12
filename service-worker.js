@@ -1,4 +1,5 @@
 import { createBridgeTiming } from "./diagnostics/bridge-timing.js";
+import { createBridgeCommandTransport } from "./bridge-command-transport.js";
 import { createReadinessScroll } from "./managed-readiness-scroll.js";
 import { reportWorkerIssue } from "./diagnostics/worker-operations.js";
 import { createHeartbeatDelivery } from "./heartbeat-delivery.js";
@@ -269,6 +270,7 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
   reload_self: async (a, c) => { await acceptReloadSelf({ actionId: a.actionId, endpoint: c.endpoint, token: c.token }, c.tabId); return { accepted: true }; },
 } });
 
+const commandTransport = createBridgeCommandTransport({ bridgeHeaders, measureBridge });
 const { postCaptureSurfaceEvents, captureSurfaceEvent, recordPreparationFailure } = createCaptureSurfaceReporter({
   measureBridge, bridgeHeaders, responseError,
   report: globalThis.AkuCaptureDecisionDiagnostics.create("surface_delivery"),
@@ -841,10 +843,12 @@ async function dispatchRun(message) {
     throw new AkuBridgeError("duplicate_command", "dispatch", `AkuBridge rejected duplicate command ${command.id}.`);
   }
 
+  let submitting = false;
   try {
     if (typeof command.payload.captureLeaseId === "string") {
       await rememberBackgroundLease(message.endpoint, message.token, command.payload.captureLeaseId, owner);
     }
+    if (owner !== splitCaptureClient.headers()["X-Aku-Capture-Instance"]) throw new Error("Capture owner changed.");
     if (command.type !== "collect_visible") {
       throw new Error(`Unsupported browser command: ${command.type}.`);
     }
@@ -852,12 +856,14 @@ async function dispatchRun(message) {
       throw new Error("The browser command targeted an unsupported adapter.");
     }
     const observation = await captureWithSourceTabRecovery(command);
+    submitting = true;
     await postBridgeResult(
       message.endpoint,
       message.token,
       command.id,
       "observation",
       { runId: message.runId, observation },
+      owner,
     );
     await postCaptureSurfaceEvents(
       message.endpoint,
@@ -867,8 +873,8 @@ async function dispatchRun(message) {
       command.payload.source,
       observation.coverage?.captureSurfaceLifecycle ?? [],
     ).catch(() => undefined);
-    commandGuard.finish(command.id);
   } catch (error) {
+    if (submitting && !error?.allowFailureReport) throw error;
     await postCaptureSurfaceEvents(
       message.endpoint,
       message.token,
@@ -883,9 +889,11 @@ async function dispatchRun(message) {
       command.id,
       "failure",
       { runId: message.runId, error: serializeBridgeError(error) },
+      owner,
     ).catch(() => undefined);
-    commandGuard.finish(command.id);
     throw error;
+  } finally {
+    commandGuard.finish(command.id);
   }
 }
 
@@ -1198,15 +1206,16 @@ async function dispatchMediaRecapture(message) {
   if (typeof message.recaptureId !== "string" || !message.recaptureId) {
     throw new Error("Media recapture requires a job ID.");
   }
-  const response = await measureBridge("media_claim", () => fetch(
-    `${message.endpoint}/api/bridge/media-recaptures/${encodeURIComponent(message.recaptureId)}/claim`,
-    { headers: bridgeHeaders(message.token), cache: "no-store" },
-  ));
-  if (!response.ok) throw new Error(await responseError(response, "Could not claim media recapture"));
-  const recapture = (await measureBridge("media_body", () => response.json())).recapture;
+  const owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"];
+  const { payload } = await commandTransport.send({
+    endpoint: message.endpoint, token: message.token, recaptureId: message.recaptureId, owner,
+  });
+  const recapture = payload?.recapture;
+  if (recapture?.id !== message.recaptureId) throw new Error("No matching media recapture available.");
   if (!commandGuard.begin(recapture.id)) {
     throw new AkuBridgeError("duplicate_command", "media_recapture", `AkuBridge rejected duplicate recapture ${recapture.id}.`);
   }
+  let submitting = false;
   try {
     const targetUrl = assertRecaptureTarget(recapture.source, recapture.targetUrl);
     const observation = await captureWithSourceTabRecovery({
@@ -1214,26 +1223,29 @@ async function dispatchMediaRecapture(message) {
       type: "recapture_media",
       payload: { ...recapture.payload, targetUrl },
     });
+    submitting = true;
     const completed = await postMediaRecaptureResult(
       message.endpoint,
       message.token,
       recapture.id,
       "observation",
       { observation },
+      owner,
     );
-    commandGuard.finish(recapture.id);
     return completed.recapture;
   } catch (error) {
+    if (submitting && !error?.allowFailureReport) throw error;
     await postMediaRecaptureResult(
       message.endpoint,
       message.token,
       recapture.id,
       "failure",
       { error: serializeBridgeError(error) },
+      owner,
     ).catch(() => undefined);
-    commandGuard.finish(recapture.id);
     throw error;
   } finally {
+    commandGuard.finish(recapture.id);
     await managedCaptureWindow.release(recapture.id).catch(() => undefined);
   }
 }
@@ -1531,13 +1543,7 @@ async function claimCommand(endpoint, token, runId, background = false) {
     new Error("No queued browser command was available for this run."), { dispatchDecision });
   const hold = dispatchPacing.current(scope, Date.now());
   if (hold) throw unavailable(hold);
-  const response = await measureBridge("claim", () => fetch(
-    `${endpoint}/api/bridge/commands/next?runId=${encodeURIComponent(runId)}`,
-    {
-      headers: bridgeHeaders(token),
-      cache: "no-store",
-    },
-  ));
+  const { response, payload } = await commandTransport.send(scope);
   if (response.status === 204) {
     const decision = readDispatchDecision(response);
     if (!background) reportDispatch("command", decision.state);
@@ -1549,33 +1555,18 @@ async function claimCommand(endpoint, token, runId, background = false) {
     }
     throw unavailable(decision);
   }
-  if (!response.ok) throw new Error(await responseError(response, "Could not claim bridge command"));
-  return (await measureBridge("claim_body", () => response.json())).command;
+  return payload.command;
 }
 
-async function postBridgeResult(endpoint, token, commandId, kind, payload) {
-  const response = await measureBridge(kind === "failure" ? "failure" : "observation", () => fetch(
-    `${endpoint}/api/bridge/commands/${encodeURIComponent(commandId)}/${kind}`,
-    {
-      method: "POST",
-      headers: { ...bridgeHeaders(token), "Content-Type": "application/json" },
-      body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload),
-    },
-  ));
-  if (!response.ok) throw new Error(await responseError(response, `Could not submit ${kind}`));
+async function postBridgeResult(endpoint, token, commandId, kind, payload, owner) {
+  await commandTransport.send({ endpoint, token, commandId, runId: payload.runId, kind, owner,
+    body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload) });
 }
 
-async function postMediaRecaptureResult(endpoint, token, id, kind, payload) {
-  const response = await measureBridge("media_result", () => fetch(
-    `${endpoint}/api/bridge/media-recaptures/${encodeURIComponent(id)}/${kind}`,
-    {
-      method: "POST",
-      headers: { ...bridgeHeaders(token), "Content-Type": "application/json" },
-      body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload),
-    },
-  ));
-  if (!response.ok) throw new Error(await responseError(response, `Could not submit media recapture ${kind}`));
-  return measureBridge("media_body", () => response.json());
+async function postMediaRecaptureResult(endpoint, token, recaptureId, kind, payload, owner) {
+  const result = await commandTransport.send({ endpoint, token, recaptureId, kind, owner,
+    body: globalThis.AkuXReplyDiagnostics.serializeBridgeRequest(payload) });
+  return result.payload;
 }
 
 function bridgeHeaders(token, captureHeaders = splitCaptureClient.headers()) {

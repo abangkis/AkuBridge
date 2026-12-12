@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { createBridgeCommandTransport } from "../bridge-command-transport.js";
 import { createSingleFlightSessionPump, createDispatchPacing, readDispatchDecision } from "../background-session-pump.js";
 
 const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
@@ -55,7 +56,7 @@ function pumpFixture(scenario) {
     chrome: { storage: { local: { get: async () => ({ config: { ...config } }) } } },
     releaseTerminalBackgroundLease: async value => blocked ? null : value,
     Date: { now: () => now }, backgroundDispatching: false, AbortSignal,
-    bridgeHeaders: () => ({}), measureBridge: (_, call) => call(), reloadCoordinator: { run: task => task() },
+    bridgeHeaders: () => ({ "X-Aku-Capture-Instance": owner }), measureBridge: (_, call) => call(), reloadCoordinator: { run: task => task() },
     reportDispatch: (...args) => events.push(args.join("/")), reportWorkerIssue: (...args) => failures.push(args),
     delay: async ms => {
       waits.push(ms);
@@ -84,7 +85,7 @@ function pumpFixture(scenario) {
         return noContent(scenario === "backoff" ? "temporary_backoff" : "capture_spacing",
           new Date(now + wait).toISOString());
       }
-      return { ok: true, json: async () => ({ command: { id: "c" } }) };
+      return { ok: true, json: async () => ({ command: { id: "c", runId } }) };
     },
     dispatchRun: async message => {
       const command = await realm.claimCommand(message.endpoint, message.token, message.runId, message.background);
@@ -92,6 +93,8 @@ function pumpFixture(scenario) {
       delete config.activeLeaseId;
     },
   });
+  realm.commandTransport = createBridgeCommandTransport({ request: realm.fetch,
+    bridgeHeaders: realm.bridgeHeaders, measureBridge: realm.measureBridge });
   vm.runInContext(block("async function pumpBackgroundSession(", "async function releaseCaptureSurfaceWithTelemetry(") +
     block("async function claimCommand(", "async function postBridgeResult(") +
     "\nthis.pump = queueBackgroundSessionPump;", realm);

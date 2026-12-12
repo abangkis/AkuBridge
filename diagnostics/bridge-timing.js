@@ -8,7 +8,7 @@ const phases = new Set([
   "source_prepare", "reader_request", "heartbeat", "heartbeat_body", "session", "session_body",
   "pending", "pending_body", "claim", "claim_body", "observation", "failure", "surface_events",
   "run", "run_body",
-  "media_claim", "media_result", "media_body", "error_body", "reload_accept",
+  "media_claim", "media_result", "media_status", "media_body", "error_body", "reload_accept",
 ]);
 const outcomes = new Set(["pending", "response", "read", "timeout", "aborted", "error"]);
 const count = n => Number.isSafeInteger(n) && n >= 0;

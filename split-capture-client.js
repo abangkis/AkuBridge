@@ -3,6 +3,7 @@
 import { BRIDGE_CONTRACT_VERSION, BRIDGE_ID } from "./bridge-capabilities.js";
 import { createSplitCaptureReporter } from "./diagnostics/split-capture.js";
 import { createReaderReuseTrace } from "./diagnostics/reader-reuse.js";
+import { withinSignal } from "./bridge-command-transport.js";
 const SESSION_KEY = "akuWindowsSplitCaptureSession";
 export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = globalThis.fetch, handlers, reload, measureBridge = (_, call) => call(), run = operation => operation(), captureHostOnlyRetirement = false, startupReceipts = false, delay = (ms) => new Promise((r) => setTimeout(r, ms)), setInterval: every = globalThis.setInterval, clearInterval: cancelEvery = globalThis.clearInterval, diagnostic }) {
   let config = null;
@@ -215,23 +216,26 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
           const pollController = new AbortController();
           activePoll = pollController;
           const timeout = setTimeout(() => pollController.abort(new DOMException("Capture poll timed out", "TimeoutError")), 25_000);
-          let response;
+          let payload;
           try {
-            response = await measureBridge("split_poll", () => request(`${c.endpoint}/api/bridge/split-capture/next`, {
-              headers: bridgeHeaders(c), cache: "no-store", signal: pollController.signal,
-            }));
+            const { signal } = pollController;
+            const response = await measureBridge("split_poll", () => withinSignal(signal,
+              () => request(`${c.endpoint}/api/bridge/split-capture/next`, {
+                headers: bridgeHeaders(c), cache: "no-store", signal,
+              })));
+            if (config !== c) continue;
+            report({ phase: "response", status: response.status, elapsedMs: Math.round(performance.now() - startedAt) });
+            if ([401, 403, 409, 410].includes(response.status)) {
+              report({ phase: "poll_stopped", reason: "terminal_status", status: response.status });
+              await stop(c); break;
+            }
+            if (response.status === 204) continue;
+            if (!response.ok) throw new Error("Capture action poll failed.");
+            payload = await measureBridge("split_body", () => withinSignal(signal, () => response.json()));
           } finally {
             clearTimeout(timeout);
+            if (activePoll === pollController) activePoll = null;
           }
-          if (config !== c) continue;
-          report({ phase: "response", status: response.status, elapsedMs: Math.round(performance.now() - startedAt) });
-          if ([401, 403, 409, 410].includes(response.status)) {
-            report({ phase: "poll_stopped", reason: "terminal_status", status: response.status });
-            await stop(c); break;
-          }
-          if (response.status === 204) continue;
-          if (!response.ok) throw new Error("Capture action poll failed.");
-          const payload = await measureBridge("split_body", () => response.json());
           if (config !== c) continue;
           if (payload.instanceEpoch !== c.instanceEpoch || typeof payload.action?.id !== "string") {
             report({ phase: "poll_stopped", reason: "epoch_or_payload_mismatch" });
