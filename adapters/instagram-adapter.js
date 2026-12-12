@@ -53,7 +53,7 @@
       verification: Object.freeze({
         enabled: true,
         mode: "settled_current",
-        version: "instagram-headless-current-v1",
+        version: "instagram-worker-current-v1",
       }),
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,

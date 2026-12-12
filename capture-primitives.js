@@ -564,7 +564,7 @@
       }
       const currentPermalink = canonicalizeXPermalink(readRoute(route));
       // Feed expansion is allowed for Windowed capture. On a detail route,
-      // both callers must keep the exact owner; Headless requires that route.
+      // both callers must keep the exact owner; a worker requires that route.
       return (!requireExactXPermalink || Boolean(pinnedPermalink && currentPermalink)) &&
         (!currentPermalink || !pinnedPermalink || currentPermalink === pinnedPermalink);
     };

@@ -109,7 +109,7 @@
       version: "linkedin-freshness-v2",
       verification: Object.freeze({
         enabled: true,
-        version: "linkedin-headless-freshness-v1",
+        version: "linkedin-worker-freshness-v1",
       }),
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,

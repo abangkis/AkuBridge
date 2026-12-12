@@ -111,7 +111,7 @@
       pendingContentPattern: /^(?:new posts|show(?: \d+)? posts?)$/i,
       verification: Object.freeze({
         enabled: true,
-        version: "x-headless-freshness-v1",
+        version: "x-worker-freshness-v1",
       }),
     }),
     mediaAcquisition: Object.freeze({
