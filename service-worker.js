@@ -1759,7 +1759,13 @@ async function findOrOpenSourceTab(
   const tabs = (await chrome.tabs.query({ url: patterns }))
     .filter((candidate) => candidate.windowId !== readerWindowId);
   const selected = chooseSourceTab(tabs, { source, mode });
-  let tab = selected;
+  // A rendered feed may have redirected since the user opened it. Probe only
+  // ordinary tabs, without changing canonical URLs or managed window ownership.
+  const redirect = !selected && mode === "catch_up" && !targetUrl && visibilityPlan.policy === "adaptive_fidelity" &&
+    sourceDefinition(source)?.captureReuse?.readyAdaptiveRedirect === true
+    ? await findReadyReusableSourceTab(source, tabs.filter(tab => !captureWindowIds.includes(tab.windowId)))
+    : null;
+  let tab = selected ?? redirect?.tab;
   let opened = false;
   const lifecycleEvents = [];
   if (!openIfMissing) {
@@ -1802,7 +1808,9 @@ async function findOrOpenSourceTab(
     tab.id,
     captureLeaseId,
   );
-  if (!opened && bridgeOwned) {
+  if (redirect) {
+    lifecycleEvents.push(captureSurfaceEvent("reused", source, { outcome: "ready_adaptive_redirect" }));
+  } else if (!opened && bridgeOwned) {
     lifecycleEvents.push(captureSurfaceEvent("reused", source, {
       isolation: "shared_adaptive",
     }));
@@ -1811,6 +1819,12 @@ async function findOrOpenSourceTab(
     ownership: bridgeOwned ? "managed" : "shared",
     captureVisibilityPolicy: visibilityPlan.policy,
     captureVisibilityMode: "same_window",
+    ...(redirect && {
+      workingTabPreserved: true,
+      prevalidatedReadiness: redirect.readiness,
+      passiveReadyReuse: true,
+      requireStableFeed: true,
+    }),
     openedTabDisposition: bridgeOwned ? "close_after_session" : "preserve",
     hydrationTimeoutMs: requestedHydrationTimeoutMs,
     requireVisualHydration,
@@ -1818,18 +1832,24 @@ async function findOrOpenSourceTab(
   });
 }
 
-async function findReadyReusableSourceTab(source) {
-  if (sourceDefinition(source)?.captureReuse?.readyInactiveCanonicalTab !== true) {
+async function findReadyReusableSourceTab(source, adaptiveTabs = null) {
+  if (!adaptiveTabs && sourceDefinition(source)?.captureReuse?.readyInactiveCanonicalTab !== true) {
     return null;
   }
-  const tabs = await chrome.tabs.query({ url: matchPatternsFor(source) });
+  const tabs = adaptiveTabs ?? await chrome.tabs.query({ url: matchPatternsFor(source) });
+  const readyRedirect = tab => Number.isInteger(tab?.id) && Number.isInteger(tab.windowId) &&
+    !tab.discarded && !tab.pendingUrl && tab.status === "complete" &&
+    globalThis.AkuSourceFeedRoutes.matchesManagedFeed(source, tab.url) &&
+    !isCanonicalFeedUrl(tab.url, source);
   const candidates = tabs
-    .filter((tab) => tab.active !== true && isCanonicalFeedUrl(tab.url, source))
+    .filter(adaptiveTabs ? readyRedirect : tab => tab.active !== true && isCanonicalFeedUrl(tab.url, source))
     .sort((left, right) => Number(right.lastAccessed ?? 0) - Number(left.lastAccessed ?? 0))
     .slice(0, 3);
   const expected = bridgeCapabilities();
   for (const tab of candidates) {
-    const readiness = await probeSourceReadiness(tab.id, source, true).catch(() => null);
+    const readiness = adaptiveTabs
+      ? await probeRegisteredSourceReadiness(tab.id, source, true)
+      : await probeSourceReadiness(tab.id, source, true).catch(() => null);
     if (
       readiness?.runtimeRevision === expected.runtimeRevision &&
       readiness?.adapterVersion === expected.adapterVersions[source] &&
@@ -1838,6 +1858,11 @@ async function findReadyReusableSourceTab(source) {
       readiness.visualHydrationReady === true &&
       Number(readiness.visibleSelectorCandidateCount ?? 0) > 0
     ) {
+      if (adaptiveTabs) {
+        const current = await chrome.tabs.get(tab.id).catch(() => null);
+        if (!readyRedirect(current) || current.id !== tab.id || current.windowId !== tab.windowId ||
+            current.url !== tab.url) continue;
+      }
       const { pageSample, ...ready } = readiness;
       if (pageSample) ready.pageContext = { start: pageSample, end: pageSample };
       return { tab, readiness: ready };
@@ -1965,7 +1990,7 @@ function assertRecaptureTarget(source, rawUrl) {
 }
 
 async function prepareSourceTab(tab, source, opened, options = {}) {
-  const lease = createTabLease(tab, source, opened);
+  const lease = createTabLease(tab, source, opened, options.requireStableFeed);
   const startedAt = Date.now();
   const backgroundAtDispatch = tab.active !== true;
   let activatedForReadiness = false;
@@ -2583,11 +2608,12 @@ async function waitForTabCompleteOrSourceReady(
   throw tabLoadTimeoutError(latest, startedAt, { source, phase });
 }
 
-async function probeRegisteredSourceReadiness(tabId, source) {
+async function probeRegisteredSourceReadiness(tabId, source, captureLayout = false) {
   try {
     const response = await chrome.tabs.sendMessage(tabId, {
       type: "AKU_BROWSER_PROBE_SOURCE_READY",
       source,
+      ...(captureLayout && { captureLayout }),
     });
     return response?.ok ? response.readiness ?? null : null;
   } catch {

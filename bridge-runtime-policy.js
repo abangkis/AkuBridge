@@ -10,7 +10,7 @@ export class AkuBridgeError extends Error {
   }
 }
 
-export function createTabLease(tab, source, opened = false) {
+export function createTabLease(tab, source, opened = false, requireStableFeed = false) {
   if (!Number.isInteger(tab?.id) || !Number.isInteger(tab?.windowId)) {
     throw new AkuBridgeError("invalid_tab", "tab_binding", "AkuBridge could not bind an incomplete source tab reference.");
   }
@@ -20,6 +20,7 @@ export function createTabLease(tab, source, opened = false) {
     source,
     opened,
     boundUrl: tab.url ?? "",
+    ...(requireStableFeed && { requireStableFeed: true }),
     boundAt: new Date().toISOString(),
   });
 }
@@ -28,6 +29,9 @@ export function validateTabLease(lease, tab) {
   if (!tab) return { valid: false, code: "tab_stale", reason: "tab_missing" };
   if (tab.id !== lease.tabId || tab.windowId !== lease.windowId) {
     return { valid: false, code: "tab_replaced", reason: "tab_identity_changed" };
+  }
+  if (lease.requireStableFeed && (tab.discarded || tab.pendingUrl || tab.status !== "complete" || tab.url !== lease.boundUrl)) {
+    return { valid: false, code: "wrong_page", reason: "feed_navigation_changed" };
   }
   if (!sourceMatchesUrl(lease.source, tab.url)) {
     return { valid: false, code: "wrong_page", reason: "source_url_changed" };

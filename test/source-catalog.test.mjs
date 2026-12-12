@@ -41,8 +41,9 @@ test("source recovery remains capability-scoped", () => {
   assert.deepEqual(sourceDefinition("instagram").captureFallback, {
     emptyShell: "instagram_structured_feed_v1",
   });
+  assert.deepEqual(sourceDefinition("linkedin").captureReuse, { readyAdaptiveRedirect: true });
+  for (const source of ["x", "facebook"]) assert.equal(sourceDefinition(source).captureReuse, undefined);
   for (const source of ["x", "linkedin", "facebook"]) {
-    assert.equal(sourceDefinition(source).captureReuse, undefined);
     assert.equal(sourceDefinition(source).captureFallback, undefined);
   }
   assert.equal(sourceDefinition("facebook").captureRecovery.managedReadiness, undefined);
