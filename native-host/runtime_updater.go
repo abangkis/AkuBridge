@@ -99,7 +99,16 @@ type PreparedUpdateState struct {
 	PreparedAt            string `json:"preparedAt"`
 }
 
+type activationFiles struct {
+	move    func(string, string) error
+	persist func(string, ActiveRuntime) error
+}
+
 func (updater SignedRuntimeUpdater) Update(ctx context.Context, active ActiveRuntime, expected ExtensionIdentity) RuntimeUpdateAttempt {
+	return updater.update(ctx, active, expected, activationFiles{os.Rename, persistActiveRuntime})
+}
+
+func (updater SignedRuntimeUpdater) update(ctx context.Context, active ActiveRuntime, expected ExtensionIdentity, files activationFiles) RuntimeUpdateAttempt {
 	targetVersion := active.Version
 	urgency := ""
 	deadline := ""
@@ -131,6 +140,9 @@ func (updater SignedRuntimeUpdater) Update(ctx context.Context, active ActiveRun
 		)
 	}
 	defer releaseLock()
+	if !runtimeMetadataMatches(updater.RuntimeRoot, active) {
+		return fail("waiting_for_idle", "runtime_busy", "The active runtime changed before the update lock was acquired.", true, "wait")
+	}
 	now := time.Now()
 	if updater.Now != nil {
 		now = updater.Now()
@@ -209,6 +221,11 @@ func (updater SignedRuntimeUpdater) Update(ctx context.Context, active ActiveRun
 	}); err != nil {
 		return fail("health_check", "candidate_health_failed", "The candidate runtime did not pass its isolated health probe.", false, "contact_support")
 	}
+	rollbackPath := filepath.Join(updater.RuntimeRoot, "rollback.json")
+	priorRollback, readErr := readBoundedFile(rollbackPath, 16*1024)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return fail("staging", "internal_error", "The previous rollback metadata could not be saved.", true, "retry")
+	}
 	activeProbe, probeErr := updater.Health.Probe(ctx)
 	if probeErr != nil {
 		return fail("waiting_for_idle", "runtime_busy", "The loopback endpoint did not prove ownership by the active runtime.", true, "wait")
@@ -244,20 +261,32 @@ func (updater SignedRuntimeUpdater) Update(ctx context.Context, active ActiveRun
 		}
 	}
 
+	// Until current.json commits, the old installation remains authoritative.
+	// Recover under the update lock, including failures before a candidate exists.
+	rollbackWritten := false
+	swapFailed := func(code, message string, retryable bool, remediation string) RuntimeUpdateAttempt {
+		if err := updater.restoreBeforeActivation(ctx, active, activeProbe.Reachable, rollbackWritten, priorRollback); err != nil {
+			return fail("rolling_back", "rollback_failed", message+" "+err.Error(), false, "reinstall_runtime")
+		}
+		if !activeProbe.Reachable {
+			return fail("swapping", code, message, retryable, remediation)
+		}
+		return fail("rolling_back", code, message+" The previous runtime is healthy.", retryable, remediation)
+	}
 	versionRoot := filepath.Join(updater.RuntimeRoot, "versions", manifest.Version)
 	if _, err := os.Stat(versionRoot); err == nil {
 		if manifest.Version == active.Version ||
 			(active.RollbackVersion != nil && manifest.Version == *active.RollbackVersion) {
-			return fail("swapping", "candidate_health_failed", "The target runtime directory is already authoritative.", false, "contact_support")
+			return swapFailed("candidate_health_failed", "The target runtime directory is already authoritative.", false, "contact_support")
 		}
 		if err := os.RemoveAll(versionRoot); err != nil {
-			return fail("swapping", "internal_error", "AkuBrowser could not remove an interrupted unactivated candidate.", true, "retry")
+			return swapFailed("internal_error", "AkuBrowser could not remove an interrupted unactivated candidate.", true, "retry")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fail("swapping", "internal_error", "AkuBrowser could not inspect the target runtime directory.", false, "contact_support")
+		return swapFailed("internal_error", "AkuBrowser could not inspect the target runtime directory.", false, "contact_support")
 	}
-	if err := os.Rename(candidateRoot, versionRoot); err != nil {
-		return fail("swapping", "internal_error", "AkuBrowser could not activate the staged runtime directory.", true, "retry")
+	if err := files.move(candidateRoot, versionRoot); err != nil {
+		return swapFailed("internal_error", "AkuBrowser could not activate the staged runtime directory.", true, "retry")
 	}
 	newActive := ActiveRuntime{
 		SchemaVersion: activeRuntimeSchemaVersion, Channel: manifest.Channel,
@@ -267,11 +296,12 @@ func (updater SignedRuntimeUpdater) Update(ctx context.Context, active ActiveRun
 	}
 	rollbackActive := active
 	rollbackActive.RollbackVersion = nil
-	if err := persistActiveRuntime(filepath.Join(updater.RuntimeRoot, "rollback.json"), rollbackActive); err != nil {
-		return fail("swapping", "internal_error", "AkuBrowser could not persist the rollback metadata.", true, "retry")
+	if err := files.persist(rollbackPath, rollbackActive); err != nil {
+		return swapFailed("internal_error", "AkuBrowser could not persist the rollback metadata.", true, "retry")
 	}
-	if err := persistActiveRuntime(filepath.Join(updater.RuntimeRoot, "current.json"), newActive); err != nil {
-		return fail("swapping", "internal_error", "AkuBrowser could not atomically activate the runtime metadata.", true, "retry")
+	rollbackWritten = true
+	if err := files.persist(filepath.Join(updater.RuntimeRoot, "current.json"), newActive); err != nil {
+		return swapFailed("internal_error", "AkuBrowser could not atomically activate the runtime metadata.", true, "retry")
 	}
 	if err := updater.launchAndCheck(ctx, newActive); err == nil {
 		if err := updater.ConfirmActivation(newActive); err != nil {
@@ -287,6 +317,60 @@ func (updater SignedRuntimeUpdater) Update(ctx context.Context, active ActiveRun
 		return fail("rolling_back", "rollback_failed", "The candidate failed and the previous runtime could not be restarted.", false, "reinstall_runtime")
 	}
 	return fail("rolling_back", "candidate_health_failed", "The candidate failed its activation health gate; the previous runtime was restored.", true, "retry")
+}
+
+func (updater SignedRuntimeUpdater) restoreBeforeActivation(ctx context.Context, active ActiveRuntime, wasRunning, rollbackWritten bool, prior []byte) error {
+	if !runtimeMetadataMatches(updater.RuntimeRoot, active) {
+		return errors.New("Active runtime metadata changed. Automatic recovery stopped.")
+	}
+	if rollbackWritten {
+		if err := updater.restoreRollbackMetadata(ctx, active, prior); err != nil {
+			return err
+		}
+	}
+	if !wasRunning {
+		return nil
+	}
+	probe, err := updater.Health.Probe(ctx)
+	if err != nil || ctx.Err() != nil || (probe.Reachable && validateHealth(probe.Health, active) != nil) {
+		return errors.New("Loopback ownership could not be verified. No extra process was started.")
+	}
+	if !probe.Reachable {
+		if err := updater.launchAndCheck(ctx, active); err != nil {
+			return errors.New("The previous runtime did not confirm a healthy restart.")
+		}
+	}
+	return nil
+}
+
+func (updater SignedRuntimeUpdater) restoreRollbackMetadata(ctx context.Context, active ActiveRuntime, prior []byte) error {
+	path := filepath.Join(updater.RuntimeRoot, "rollback.json")
+	written := active
+	written.RollbackVersion = nil
+	// A Windows reader can briefly deny atomic replacement. Retry only the
+	// metadata repair, and only while both records are still ours.
+	for _, wait := range []time.Duration{0, 25 * time.Millisecond, 75 * time.Millisecond, 150 * time.Millisecond} {
+		if wait > 0 {
+			select {
+			case <-ctx.Done():
+				return errors.New("Rollback metadata recovery was interrupted.")
+			case <-time.After(wait):
+			}
+		}
+		if !runtimeMetadataMatches(updater.RuntimeRoot, active) || !metadataMatches(path, written) {
+			return errors.New("Runtime metadata changed. Automatic recovery stopped.")
+		}
+		var err error
+		if prior == nil {
+			err = os.Remove(path)
+		} else {
+			err = writePrivateFileAtomic(path, prior)
+		}
+		if err == nil {
+			return nil
+		}
+	}
+	return errors.New("The previous rollback metadata could not be restored.")
 }
 
 func acquireUpdateLock(runtimeRoot string) (func(), error) {
@@ -516,8 +600,28 @@ func (updater SignedRuntimeUpdater) RollbackPending(ctx context.Context, failed 
 		rollback.Channel != failed.Channel || rollback.BridgeContractVersion != bridgeContract {
 		return errors.New("rollback metadata is invalid")
 	}
-	_ = updater.Control.ShutdownIfIdle(ctx, updater.ControlToken)
-	_ = updater.Control.WaitStopped(ctx)
+	if !runtimeMetadataMatches(updater.RuntimeRoot, failed) {
+		return errors.New("pending activation metadata changed")
+	}
+	probe, err := updater.Health.Probe(ctx)
+	if err != nil || ctx.Err() != nil {
+		return errors.New("candidate ownership is unverified")
+	}
+	if probe.Reachable {
+		if validateHealth(probe.Health, failed) != nil {
+			return errors.New("loopback endpoint does not match the candidate")
+		}
+		if err := updater.Control.ShutdownIfIdle(ctx, updater.ControlToken); err != nil {
+			return err
+		}
+	}
+	if err := updater.Control.WaitStopped(ctx); err != nil {
+		return err
+	}
+	probe, err = updater.Health.Probe(ctx)
+	if err != nil || probe.Reachable || ctx.Err() != nil || !runtimeMetadataMatches(updater.RuntimeRoot, failed) {
+		return errors.New("candidate shutdown or metadata could not be verified")
+	}
 	if err := persistActiveRuntime(filepath.Join(updater.RuntimeRoot, "current.json"), rollback); err != nil {
 		return err
 	}
@@ -729,14 +833,21 @@ func (control HTTPRuntimeUpdateControl) ShutdownIfIdle(ctx context.Context, toke
 }
 
 func (control HTTPRuntimeUpdateControl) WaitStopped(ctx context.Context) error {
+	client := control.Client
+	if client == nil {
+		client = runtimeHealthClient()
+	}
 	deadline := time.Now().Add(5 * time.Second)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	for time.Now().Before(deadline) {
 		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, loopbackEndpoint+"/api/health", nil)
-		response, err := control.client().Do(request)
-		if err != nil {
+		response, err := client.Do(request)
+		if err == nil {
+			response.Body.Close()
+		} else if connectionRefused(err) && ctx.Err() == nil {
 			return nil
 		}
-		response.Body.Close()
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {
 		case <-ctx.Done():

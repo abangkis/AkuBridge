@@ -12,7 +12,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -212,6 +215,28 @@ func (controller RuntimeController) reconcileActive(
 	identity ExtensionIdentity,
 	updateWarning *RuntimeUpdateAttempt,
 ) Outcome {
+	// Reconcile can be requested by another native host while the updater has
+	// stopped the old runtime but has not committed the replacement yet.
+	unlock, err := acquireUpdateLock(controller.RuntimeRoot)
+	if err != nil {
+		if !errors.Is(err, errRuntimeUpdateLocked) {
+			return updateFailureOutcome(active, active.Version, RuntimeUpdateAttempt{
+				Phase: "waiting_for_idle", Code: "internal_error",
+				Message: "The Sidecar activation lock is unavailable.", Retryable: true, Remediation: "retry",
+			})
+		}
+		return updateFailureOutcome(active, active.Version, RuntimeUpdateAttempt{
+			Phase: "waiting_for_idle", Code: "runtime_busy",
+			Message: "Sidecar activation is locked. Wait before retrying startup.", Retryable: true, Remediation: "wait",
+		})
+	}
+	defer unlock()
+	if !runtimeMetadataMatches(controller.RuntimeRoot, active) {
+		return updateFailureOutcome(active, active.Version, RuntimeUpdateAttempt{
+			Phase: "waiting_for_idle", Code: "runtime_busy",
+			Message: "Sidecar metadata changed before startup.", Retryable: true, Remediation: "retry",
+		})
+	}
 	activationPending := controller.Updater != nil && controller.Updater.ActivationPending(active)
 	probe, err := controller.Prober.Probe(ctx)
 	if err != nil {
@@ -435,6 +460,15 @@ func writePrivateFileAtomic(destination string, data []byte) error {
 
 func (controller RuntimeController) loadActiveRuntime() (ActiveRuntime, error) {
 	return loadActiveRuntimeFile(filepath.Join(controller.RuntimeRoot, "current.json"))
+}
+
+func runtimeMetadataMatches(root string, expected ActiveRuntime) bool {
+	return metadataMatches(filepath.Join(root, "current.json"), expected)
+}
+
+func metadataMatches(path string, expected ActiveRuntime) bool {
+	current, err := loadActiveRuntimeFile(path)
+	return err == nil && reflect.DeepEqual(current, expected)
 }
 
 func loadActiveRuntimeFile(path string) (ActiveRuntime, error) {
@@ -662,10 +696,25 @@ type HTTPHealthProber struct {
 	Client *http.Client
 }
 
+func runtimeHealthClient() *http.Client {
+	timeout := 900 * time.Millisecond
+	if runtime.GOOS == "windows" {
+		// Local TCP refusal may take two seconds on Windows.
+		timeout = 3 * time.Second
+	}
+	return &http.Client{Timeout: timeout}
+}
+
+// A cancelled or unresponsive request does not prove the listener is gone.
+func connectionRefused(err error) bool {
+	const wsaConnectionRefused = syscall.Errno(10061)
+	return errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, wsaConnectionRefused))
+}
+
 func (prober HTTPHealthProber) Probe(ctx context.Context) (ProbeResult, error) {
 	client := prober.Client
 	if client == nil {
-		client = &http.Client{Timeout: 900 * time.Millisecond}
+		client = runtimeHealthClient()
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, loopbackEndpoint+"/api/health", nil)
 	if err != nil {
@@ -674,7 +723,10 @@ func (prober HTTPHealthProber) Probe(ctx context.Context) (ProbeResult, error) {
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return ProbeResult{Reachable: false}, nil
+		if connectionRefused(err) && ctx.Err() == nil {
+			return ProbeResult{Reachable: false}, nil
+		}
+		return ProbeResult{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

@@ -249,7 +249,8 @@ func TestEnsureDelegatesExactIncompatibleTupleToSignedUpdater(t *testing.T) {
 		RollbackVersion: stringPointer("0.7.4"),
 	}
 	updater := &recordingRuntimeUpdater{
-		attempt: RuntimeUpdateAttempt{Active: updated, Phase: "idle"},
+		onUpdate: func() { writeJSONFile(t, filepath.Join(root, "current.json"), updated) },
+		attempt:  RuntimeUpdateAttempt{Active: updated, Phase: "idle"},
 	}
 	prober := &sequenceProber{results: []probeStep{{result: ProbeResult{
 		Reachable: true,
@@ -507,6 +508,7 @@ type recordingLauncher struct {
 }
 
 type recordingRuntimeUpdater struct {
+	onUpdate      func()
 	attempt       RuntimeUpdateAttempt
 	updateCalls   int
 	pending       bool
@@ -516,6 +518,9 @@ type recordingRuntimeUpdater struct {
 
 func (updater *recordingRuntimeUpdater) Update(context.Context, ActiveRuntime, ExtensionIdentity) RuntimeUpdateAttempt {
 	updater.updateCalls++
+	if updater.onUpdate != nil {
+		updater.onUpdate()
+	}
 	return updater.attempt
 }
 func (updater *recordingRuntimeUpdater) Prepared(_ context.Context, active ActiveRuntime, _ ExtensionIdentity) RuntimeUpdateAttempt {
