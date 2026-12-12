@@ -22,6 +22,8 @@ import { chooseSourceTab, expectedFeedUrl, isCanonicalFeedUrl } from "../source-
 import { planCaptureVisibility } from "../capture-visibility-policy.js";
 import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createCaptureSurfaceReporter } from "../capture-surface-reporting.js";
+import { hiddenFeedNeedsRender } from "../managed-load-recovery-policy.js";
+import { createRetainedOperationFixture } from "./helpers/capture-surface-reporting-fixture.mjs";
 import { captureSurfacePolicyIdentity } from "../capture-surface-policy.js";
 let backgroundFocusViolations = 0;
 test.afterEach(() => {
@@ -2009,7 +2011,7 @@ test("managed readiness requires a live lease and a single unfocused, owned feed
   }
 });
 
-function adaptiveRound(chrome, source, round, leaseId = "batch") {
+function adaptiveRound(chrome, source, round, leaseId = "batch", overrides = {}) {
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const context = vm.createContext({
     chrome, sourceDefinition, sourceHydrationTimeout, matchPatternsFor, chooseSourceTab,
@@ -2024,6 +2026,7 @@ function adaptiveRound(chrome, source, round, leaseId = "batch") {
       chrome.windowsById.get(windowId).tabs.find(tab => tab.id === id).status = "complete";
     },
     waitForSourceReady: async () => ({ state: "feed_ready", visualHydrationReady: true }),
+    ...overrides,
   });
   vm.runInContext(worker.slice(worker.indexOf("async function findOrOpenSourceTab("),
     worker.indexOf("async function deliverStructuredMediaEvidence(")) +
@@ -2126,8 +2129,31 @@ test("Adaptive follow-up rejects a document replaced during readiness", async ()
   await adaptiveRound(chrome, "x", 1);
   let document = 0;
   chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: String(++document) }] };
-  await assert.rejects(adaptiveRound(chrome, "x", 2), { code: "wrong_page", stage: "readiness" });
+  await assert.rejects(adaptiveRound(chrome, "x", 2), error => {
+    assert.equal(error.code, "wrong_page");
+    assert.equal(error.stage, "readiness");
+    assert.deepEqual(Array.from(error.captureSurfaceLifecycle, e => e.outcome),
+      ["managed_feed_retained", "preparation_failed"]);
+    return true;
+  });
   assert.equal(document, 2);
+});
+
+test("Adaptive navigation failure retains creation and existing evidence once and keeps the original error", async () => {
+  const chrome = fakeChrome();
+  const original = Object.assign(new Error("private marker"), { code: "tab_load_timeout" });
+  const nested = { event: "reconciled", source: "instagram", outcome: "nested" };
+  original.captureSurfaceLifecycle = [nested];
+  await assert.rejects(adaptiveRound(chrome, "instagram", 1, "batch", {
+    waitForTabComplete: async () => { throw original; },
+  }), error => error === original);
+  const events = original.captureSurfaceLifecycle;
+  assert.equal(events.filter(e => e.event === "created").length, 1);
+  assert.equal(events.filter(e => e === nested).length, 1);
+  assert.equal(events.at(-1).detail.phase, "navigation");
+  assert.equal(events.at(-1).detail.recovery, "not_attempted");
+  assert.doesNotMatch(JSON.stringify(events), /private marker/);
+  assert.deepEqual(chrome.removedTabIds, []);
 });
 
 async function isolatedLinkedIn() {
@@ -2139,6 +2165,92 @@ async function isolatedLinkedIn() {
   tab.status = "complete";
   return { chrome, runtime, surface, tab };
 }
+
+test("Adaptive failure reports the move and final hidden state before failure without repeating release", async t => {
+  const chrome = fakeChrome();
+  chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: "pinned" }] };
+  const order = [], wire = [];
+  let checks = 0;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    order.push("post");
+    wire.push(...JSON.parse(options.body).events);
+    return { ok: true };
+  });
+  const reporter = createCaptureSurfaceReporter({ bridgeHeaders: () => ({}) });
+  const operation = createRetainedOperationFixture({
+    ...reporter, assertEndpoint() {}, rememberBackgroundLease() {},
+    claimCommand: async () => ({ id: "command", type: "collect_visible",
+      payload: { browserAdapter: "aku-bridge", source: "linkedin", captureLeaseId: "batch" } }),
+    commandGuard: { begin: () => true, finish: () => order.push("finish") },
+    captureWithSourceTabRecovery: () => adaptiveRound(chrome, "linkedin", 1, "batch", {
+      ...reporter, hiddenFeedNeedsRender, sourceLabel: () => "LinkedIn",
+      bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
+      shouldUseInstagramStructuredFeedFallback: () => false,
+      waitForTabComplete: async id => {
+        const tab = await chrome.tabs.get(id);
+        Object.assign(chrome.windowsById.get(tab.windowId).tabs[0],
+          { url: "https://www.linkedin.com/feed/foryou/?private=fixture", status: "complete" });
+      },
+      waitForSourceReady: async () => {
+        checks++;
+        return { state: "feed_not_visible", documentReadyState: "complete", feedRootPresent: true,
+          selectorCandidateCount: 3, visibleSelectorCandidateCount: 0, windowVisibleSelectorCandidateCount: 0,
+          pageContext: { end: { route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } } },
+          layout: { samples: Array.from({ length: 3 }, () => ({
+            layoutAncestors: { suppressed: { depth: 18, reason: "display_none" } },
+          })) } };
+      },
+    }),
+    serializeBridgeError,
+    postBridgeResult: async (_endpoint, _token, _id, kind, payload) => {
+      order.push(kind);
+      assert.equal(payload.error.code, "source_readiness_failed");
+      assert.equal(payload.error.details.readiness.state, "feed_not_visible");
+    },
+  });
+  await assert.rejects(operation.dispatchRun({ endpoint: "http://fixture.invalid", token: "test", runId: "r" }),
+    { code: "source_readiness_failed", stage: "readiness" });
+  assert.equal(checks, 2);
+  assert.equal(chrome.createdWindowOptionsList.length, 2);
+  assert.deepEqual(order, ["post", "failure", "finish"]);
+  assert.equal(wire.filter(e => e.event === "created").length, 1);
+  const moves = wire.filter(e => e.outcome === "hidden_feed_window_moved");
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].detail.paintWaitRequestedMs, 300);
+  assert.equal(moves[0].detail.windowStateAfterWait, "normal");
+  assert.equal(moves[0].detail.minimizeRequested, true);
+  assert.equal(wire.at(-1).outcome, "preparation_failed");
+  assert.equal(wire.at(-1).detail.phase, "retry_readiness");
+  assert.equal(wire.at(-1).detail.recovery, "moved");
+  assert.equal(wire.at(-1).detail.surface.windowState, "minimized");
+  assert.ok(wire.every(e => e.sessionId === "batch" && e.runId === "r" && e.source === "linkedin"));
+  assert.doesNotMatch(JSON.stringify(wire), /private=fixture|documentId|https?:\/\//);
+  assert.deepEqual(chrome.removedWindowIds, []);
+  assert.equal(chrome.focusedWindowId, 1);
+  const receipt = await createManagedCaptureWindowRuntime(chrome).releaseSource("linkedin", "batch");
+  assert.equal(receipt.cleanup.pending, 0);
+  assert.equal(chrome.removedWindowIds.length, 1);
+});
+
+test("a move returned minimized records no paint wait or extra minimize request", async () => {
+  const { chrome, surface } = await isolatedLinkedIn();
+  const create = chrome.windows.create;
+  chrome.windows.create = async options => {
+    const win = await create(options);
+    chrome.windowsById.get(win.id).state = "minimized";
+    return { ...win, state: "minimized" };
+  };
+  const count = chrome.windowUpdates.length;
+  const moved = await surface.recoverHiddenFeed();
+  assert.ok(moved);
+  const event = surface.lifecycleEvents.find(e => e.outcome === "hidden_feed_window_moved");
+  assert.equal(event.detail.returnedWindowState, "minimized");
+  assert.equal(event.detail.paintWaitRequestedMs, 0);
+  assert.equal(event.detail.windowStateAfterWait, "minimized");
+  assert.equal(event.detail.minimizeRequested, false);
+  assert.equal(chrome.windowUpdates.length, count);
+  assert.equal(chrome.focusedWindowId, 1);
+});
 
 test("a hidden feed moves once without focus and its new lease survives follow-up and release", async () => {
   const { chrome, runtime, surface, tab } = await isolatedLinkedIn();

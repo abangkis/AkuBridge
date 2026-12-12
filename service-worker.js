@@ -267,7 +267,7 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
   reload_self: async (a, c) => { await acceptReloadSelf({ actionId: a.actionId, endpoint: c.endpoint, token: c.token }, c.tabId); return { accepted: true }; },
 } });
 
-const { postCaptureSurfaceEvents, captureSurfaceEvent } = createCaptureSurfaceReporter({
+const { postCaptureSurfaceEvents, captureSurfaceEvent, recordPreparationFailure } = createCaptureSurfaceReporter({
   measureBridge, bridgeHeaders, responseError,
   report: globalThis.AkuCaptureDecisionDiagnostics.create("surface_delivery"),
   stillCurrent: async (endpoint, token, lease) => {
@@ -1785,7 +1785,9 @@ async function findOrOpenSourceTab(
         : [...managedLifecycleEvents];
       // Admission evidence belongs to the original failure. Cleanup appends
       // its own receipt and must not erase why preparation was rejected.
-      lifecycleEvents.push(...(error?.captureSurfaceLifecycle ?? []));
+      for (const event of error?.captureSurfaceLifecycle ?? []) {
+        if (!lifecycleEvents.includes(event)) lifecycleEvents.push(event);
+      }
       if (Number.isInteger(targetCaptureTabId)) {
         await chrome.tabs.remove(targetCaptureTabId).catch(() => undefined);
         targetCaptureTabId = null;
@@ -1866,18 +1868,11 @@ async function findOrOpenSourceTab(
       leaseId: captureLeaseId,
       windowIsolation: isolatedFeed ? "per_source" : "shared",
     });
-    lifecycleEvents.push(...(managed.lifecycleEvents ?? []));
     tab = managed.tab;
     opened = managed.opened;
-    if (managed.opened || managed.reset) {
-      await waitForTabComplete(tab.id, 20_000, {
-        source,
-        phase: managed.reset ? "adaptive_feed_reset" : "adaptive_capture_window_created",
-      });
-      tab = await chrome.tabs.get(tab.id);
-    }
     const prepared = await prepareSourceTab(tab, source, opened, {
       ownership: "managed",
+      navigationPhase: managed.reset ? "adaptive_feed_reset" : opened ? "adaptive_capture_window_created" : null,
       readinessScroll,
       captureVisibilityPolicy: visibilityPlan.policy,
       captureVisibilityMode: "managed_window_adaptive",
@@ -2096,8 +2091,27 @@ async function pinFeedDocument(tab, source, opened) {
 }
 
 async function prepareSourceTab(tab, source, opened, options = {}) {
+  const trace = { phase: "navigation", recovery: "not_attempted" };
+  try {
+    if (options.navigationPhase) {
+      await waitForTabComplete(tab.id, 20_000, { source, phase: options.navigationPhase });
+      tab = await chrome.tabs.get(tab.id);
+    }
+    trace.phase = "lease";
+    return await prepareLoadedSourceTab(tab, source, opened, options, trace);
+  } catch (error) {
+    if (Array.isArray(options.lifecycleEvents)) {
+      await recordPreparationFailure(chrome, tab.id, source, error, options.lifecycleEvents, trace)
+        .catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
+async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   let lease = createTabLease(tab, source, opened, options.requireStableFeed);
   if (options.pinFeedDocument) lease = await pinFeedDocument(tab, source, opened);
+  trace.phase = "readiness";
   const startedAt = Date.now();
   const backgroundAtDispatch = tab.active !== true;
   let activatedForReadiness = false;
@@ -2163,14 +2177,20 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
   if (retryAfterActivationMs && readiness.state !== "feed_ready" &&
       readiness.state !== "challenge_required") {
     if (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness)) {
+      trace.phase = "window_move";
+      trace.recovery = "attempted";
       const moved = await options.recoverHiddenFeed();
+      trace.recovery = moved ? "moved" : "declined";
       if (moved) {
         tab = moved;
+        trace.phase = "document_pin";
         lease = await pinFeedDocument(tab, source, opened);
       }
       retryAfterActivationMs = Math.max(1, hydrationTimeoutMs - (Date.now() - startedAt));
     }
+    trace.phase = "activation";
     await activate();
+    trace.phase = "retry_readiness";
     const firstSample = readiness.pageContext?.start;
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs);
     if (firstSample) readiness.pageContext = { start: firstSample, end: readiness.pageContext?.end ?? null };

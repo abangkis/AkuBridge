@@ -246,6 +246,9 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
             outcome: "hidden_feed_window_moved", isolation, requestedWindowState: "minimized",
             requestedWindowFocused: false, returnedWindowState: diagnosticWindowState(moved.state),
             returnedWindowFocused: moved.focused,
+            paintWaitRequestedMs: moved.paintWaitRequestedMs,
+            windowStateAfterWait: diagnosticWindowState(moved.stateAfterWait),
+            minimizeRequested: moved.minimizeRequested,
           }));
           await requirePreservedFocus(chromeApi, focusSnapshot, binding.windowId, {
             source, phase: "hidden_feed_window_moved", reason: "managed_window_took_focus",
@@ -1285,13 +1288,16 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding) {
   await commit(created.id, state, ledger);
   // Chrome may initially return a normal window. Allow a bounded paint, then
   // verify ownership again before minimizing only the isolated feed.
-  if (created.state === "normal" && !created.focused) await new Promise(resolve => setTimeout(resolve, 300));
+  const paintWaitRequestedMs = created.state === "normal" && !created.focused ? 300 : 0;
+  if (paintWaitRequestedMs) await new Promise(resolve => setTimeout(resolve, paintWaitRequestedMs));
   const current = await isolatedFeedTab(chromeApi, source, binding);
   if (!current || current.tab.url !== before.tab.url) {
     throw visibilityError("The feed changed during background recovery.", { source, reason: "managed_binding_changed" });
   }
-  if (current.state !== "minimized") await chromeApi.windows.update(created.id, { state: "minimized" });
-  return { tab: current.tab, state: created.state, focused: created.focused };
+  const minimizeRequested = current.state !== "minimized";
+  if (minimizeRequested) await chromeApi.windows.update(created.id, { state: "minimized" });
+  return { tab: current.tab, state: created.state, focused: created.focused,
+    paintWaitRequestedMs, stateAfterWait: current.state, minimizeRequested };
 }
 
 async function createBinding(chromeApi, state, source, isolation, focusSnapshot) {

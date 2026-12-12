@@ -1,6 +1,6 @@
 import { sourceIds } from "./source-catalog.js";
 import { captureSurfacePolicyIdentity } from "./capture-surface-policy.js";
-import { focusPolicyEvidence } from "./capture-surface-telemetry.js";
+import { focusPolicyEvidence, inspectCaptureSurface } from "./capture-surface-telemetry.js";
 
 // Reporting has no resource authority. Read headers at request time so the
 // current split-capture instance remains the request owner.
@@ -118,5 +118,32 @@ export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, mea
     return `capture_surface_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
   }
 
-  return { postCaptureSurfaceEvents, captureSurfaceEvent };
+  // Preparation can fail before the caller receives a prepared tab. Read the
+  // live event array here, after any window move or focus check has appended
+  // its evidence. The original error stays authoritative.
+  async function recordPreparationFailure(chromeApi, tabId, source, error, events, trace) {
+    const prior = Array.isArray(error?.captureSurfaceLifecycle) ? error.captureSurfaceLifecycle : [];
+    const retained = [...new Set([...events, ...prior])];
+    error.captureSurfaceLifecycle = retained;
+    const { phase, recovery } = trace;
+    report("preparation", phase);
+    // A stalled browser must not hold the failure submission indefinitely.
+    let timer;
+    let surface;
+    try {
+      surface = await Promise.race([
+        inspectCaptureSurface(chromeApi, tabId),
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve({ available: false, reason: "inspection_timeout" }), 250);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    retained.push(captureSurfaceEvent("reconciled", source, {
+      outcome: "preparation_failed", phase, recovery, surface,
+    }));
+  }
+
+  return { postCaptureSurfaceEvents, captureSurfaceEvent, recordPreparationFailure };
 }

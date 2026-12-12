@@ -28,6 +28,21 @@ function fixture(t, response = { ok: true }) {
   return { ...reporter, calls, changeKey: value => { key = value; } };
 }
 
+test("a stalled inspection cannot block delivery of the retained preparation events", async () => {
+  const reporter = createReporterFixture({});
+  const chrome = { tabs: { get: () => new Promise(() => {}) } };
+  const created = { event: "created", source: "x" };
+  const error = Object.assign(new Error("private marker"), { captureSurfaceLifecycle: [created] });
+  await reporter.recordPreparationFailure(chrome, 123, "x", error, [created],
+    { phase: "retry_readiness", recovery: "declined" });
+  assert.equal(error.captureSurfaceLifecycle.length, 2);
+  assert.equal(error.captureSurfaceLifecycle[0], created);
+  const last = error.captureSurfaceLifecycle[1];
+  assert.equal(last.detail.surface.reason, "inspection_timeout");
+  assert.equal(last.detail.recovery, "declined");
+  assert.doesNotMatch(JSON.stringify(last), /private marker/);
+});
+
 test("capture reporting ignores only its established invalid batch inputs", async t => {
   const f = fixture(t);
   for (const args of [

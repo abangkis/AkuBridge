@@ -19,6 +19,7 @@
       terminal_cleanup: ["verified", "unverified"],
     },
     surface_delivery: {
+      preparation: ["navigation", "lease", "readiness", "window_move", "document_pin", "activation", "retry_readiness"],
       receipt: ["recorded", "failed", "retry", "owner_changed", "recovered", "exhausted"],
     },
     capture_host: {
