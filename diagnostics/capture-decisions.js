@@ -19,6 +19,12 @@
       terminal_cleanup: ["verified", "unverified"],
     },
     surface_delivery: {
+      feed_recovery: [
+        "moved", "already_attempted", "owner_mismatch", "ledger_mismatch", "journal_unavailable",
+        "window_unavailable", "window_shared", "window_focused", "tab_mismatch", "tab_inactive",
+        "tab_discarded", "navigation_pending", "tab_unavailable", "route_changed", "canonical_feed",
+        "window_state", "document_unverified", "binding_changed",
+      ],
       preparation: ["navigation", "lease", "readiness", "window_move", "document_pin", "activation", "retry_readiness"],
       receipt: ["recorded", "failed", "retry", "owner_changed", "recovered", "exhausted"],
     },

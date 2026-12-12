@@ -102,7 +102,7 @@ Filter the extension service-worker console for `bridge_activity` and inspect
 | --- | --- | --- |
 | `x_post_roots` | `post_root` explains why the Home row or its article was selected. `quote_root` identifies the first matching quote shape or `none`. | One document. Each distinct shape or fallback is sampled once. |
 | `background_lease` | `inspect` records the session check. `decision` records the selected action. `source_cleanup` and `terminal_cleanup` report local validation. | One active lease in a worker instance. |
-| `surface_delivery` | `preparation` records the phase that failed. `receipt` records cleanup delivery, including one bounded retry of the same event IDs while ownership holds. | One worker instance. Only transitions are logged. |
+| `surface_delivery` | `feed_recovery` records a move or the first failed condition. `preparation` records the phase that failed. `receipt` records cleanup delivery, including one bounded retry of the same event IDs while ownership holds. | One worker instance. Only transitions are logged. |
 | `background_dispatch` | `wake` identifies the trigger. `admission` records the queue decision. `command` records execution or Sidecar's dispatch state. A legacy 204 means `unavailable`. `retry` records scheduling within the pump budget or deferral until a later wake. | One worker instance. Only transitions are logged. |
 | `capture_host` | `worker_receipt=received` means the worker received CONNECT. `connect=accepted` means the host received a positive response. Failures distinguish timeout, message failure and missing acknowledgement. `retry` records scheduling, exhaustion or recovery. | One capture-host document, including retries. |
 
@@ -111,7 +111,10 @@ The host, lease and dispatch reporters suppress repeated outcomes within each ph
 When tab preparation fails, inspect the run's capture surface events in order.
 `preparation_failed` preserves the last phase, the recovery outcome and a bounded
 surface sample. The original readiness error retains the page and layout evidence.
-`hidden_feed_window_moved` records the returned window state, the requested paint
+`hidden_feed_window_declined` records a bounded reason and the observed window state.
+An unknown state means the guard stopped before a window could be verified.
+The diagnostic contains no URL, tab ID, document ID or page content.
+`hidden_feed_window_moved` records the previous and returned window states, the requested paint
 wait, the state at the subsequent check and whether Bridge requested minimization.
 A wait does not prove the page painted. Check visible candidates separately.
 

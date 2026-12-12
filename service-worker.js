@@ -2156,12 +2156,20 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     if (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness)) {
       trace.phase = "window_move";
       trace.recovery = "attempted";
-      const moved = await options.recoverHiddenFeed();
+      let pinnedBefore;
+      const moved = await options.recoverHiddenFeed(async current => {
+        pinnedBefore = await pinFeedDocument(current, source, opened);
+        return pinnedBefore.feedDocumentId;
+      });
       trace.recovery = moved ? "moved" : "declined";
       if (moved) {
         tab = moved;
         trace.phase = "document_pin";
         lease = await pinFeedDocument(tab, source, opened);
+        if (pinnedBefore && (lease.feedDocumentId !== pinnedBefore.feedDocumentId ||
+            lease.boundUrl !== pinnedBefore.boundUrl)) {
+          throw new AkuBridgeError("wrong_page", "readiness", "The managed feed document changed during recovery.");
+        }
       }
       retryAfterActivationMs = Math.max(1, hydrationTimeoutMs - (Date.now() - startedAt));
     }

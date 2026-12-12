@@ -2337,6 +2337,107 @@ test("Adaptive navigation failure retains creation and existing evidence once an
   assert.deepEqual(chrome.removedTabIds, []);
 });
 
+// Chrome can initially return a normal, unfocused window even when asked
+// to create it minimized. A different initial focus owner changes containment.
+function normalFeedWindow(chrome, chromeFocused = true) {
+  chrome.chromeFocused = chromeFocused;
+  const create = chrome.windows.create;
+  chrome.windows.create = async options => {
+    const win = await create(options);
+    if (options.tabId) return win;
+    assert.equal(options.state, "minimized");
+    chrome.windowsById.get(win.id).state = "normal";
+    return { ...win, state: "normal", focused: false };
+  };
+}
+
+for (const [context, original] of [["chrome", "normal"], ["external", "minimized"]]) {
+  test("Adaptive recovers a hidden isolated feed with focus in " + context, async () => {
+    const chrome = fakeChrome();
+    normalFeedWindow(chrome, context === "chrome");
+    let probes = 0;
+    chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: "stable" }] };
+    const prepared = await adaptiveRound(chrome, "linkedin", 1, "batch", {
+      hiddenFeedNeedsRender,
+      bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
+      waitForTabComplete: async id => {
+        const { windowId } = await chrome.tabs.get(id);
+        Object.assign(chrome.windowsById.get(windowId).tabs[0],
+          { url: "https://www.linkedin.com/feed/foryou/", status: "complete" });
+      },
+      waitForSourceReady: async () => ++probes === 1 ? {
+        state: "feed_not_visible", documentReadyState: "complete", feedRootPresent: true,
+        selectorCandidateCount: 4, visibleSelectorCandidateCount: 0, windowVisibleSelectorCandidateCount: 0,
+        pageContext: { end: { route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } } },
+        layout: { samples: [{ layoutAncestors: { suppressed: { reason: "display_none" } } }] },
+      } : { state: "feed_ready", visualHydrationReady: true },
+    });
+    assert.equal(probes, 2);
+    assert.equal(prepared.lease.feedDocumentId, "stable");
+    const move = prepared.lifecycleEvents.find(e => e.outcome === "hidden_feed_window_moved");
+    assert.equal(move.detail.previousWindowState, original);
+    assert.equal(chrome.createdWindowOptionsList.length, 2);
+    assert.equal(chrome.focusedWindowId, 1);
+    assert.equal(chrome.chromeFocused, context === "chrome");
+    assert.equal(chrome.windowUpdates.some(update => update.focused), false);
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    assert.equal((await runtime.retainedFeed("linkedin", "batch")).id, prepared.tab.id);
+    assert.equal((await runtime.releaseSource("linkedin", "batch")).released, true);
+  });
+}
+
+test("normal recovery rechecks the tab after the document probe and records bounded decisions", async () => {
+  for (const [reason, change] of [
+    ["window_focused", (c, tab) => { c.focusedWindowId = tab.windowId; }],
+    ["window_shared", (c, tab) => c.addTab(tab.windowId, "https://example.org/private", 303)],
+    ["navigation_pending", (_, tab) => { tab.pendingUrl = "https://example.org/private"; }],
+    ["route_changed", (_, tab) => { tab.url = "https://www.linkedin.com/in/private"; }],
+    ["binding_changed", (c, tab) => { c.windowsById.get(tab.windowId).state = "maximized"; }],
+    ["document_unverified", () => {}],
+  ]) {
+    const chrome = fakeChrome();
+    normalFeedWindow(chrome);
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    const surface = await runtime.prepare("linkedin", {windowIsolation: "per_source", leaseId: "cold"});
+    const tab = chrome.windowsById.get(surface.tab.windowId).tabs[0];
+    Object.assign(tab, {url:"https://www.linkedin.com/feed/foryou/", status:"complete"});
+    const result = await surface.recoverHiddenFeed(async () => {
+      change(chrome, tab);
+      return reason === "document_unverified" ? null : "private-document";
+    });
+    assert.equal(result, null);
+    const event = surface.lifecycleEvents.at(-1);
+    assert.equal(event.outcome, "hidden_feed_window_declined");
+    assert.equal(event.detail.reason, reason);
+    assert.doesNotMatch(JSON.stringify(event), /private|tabId|documentId|https?:/);
+    assert.equal(chrome.createdWindowOptionsList.length, 1);
+    assert.equal(await surface.recoverHiddenFeed(), null);
+    assert.equal(surface.lifecycleEvents.at(-1).detail.reason, "already_attempted");
+  }
+});
+
+test("a new top document after a normal feed move aborts before retrying readiness", async () => {
+  const chrome = fakeChrome();
+  normalFeedWindow(chrome);
+  let documents = 0, checks = 0;
+  chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: String(++documents) }] };
+  await assert.rejects(adaptiveRound(chrome, "linkedin", 1, "batch", {
+    hiddenFeedNeedsRender: () => true,
+    bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
+    waitForTabComplete: async id => {
+      const { windowId } = await chrome.tabs.get(id);
+      Object.assign(chrome.windowsById.get(windowId).tabs[0],
+        { url: "https://www.linkedin.com/feed/foryou/", status: "complete" });
+    },
+    waitForSourceReady: async () => { checks++; return { state: "feed_not_visible" }; },
+  }), { code: "wrong_page", stage: "readiness" });
+  assert.equal(documents, 2);
+  assert.equal(checks, 1);
+  assert.equal(chrome.focusedWindowId, 1);
+  const result = await createManagedCaptureWindowRuntime(chrome).releaseSource("linkedin", "batch");
+  assert.equal(result.released, true);
+});
+
 async function isolatedLinkedIn() {
   const chrome = fakeChrome();
   const runtime = createManagedCaptureWindowRuntime(chrome);

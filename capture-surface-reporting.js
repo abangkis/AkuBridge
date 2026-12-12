@@ -48,6 +48,12 @@ export function createCaptureSurfaceReporter({ bridgeHeaders, responseError, mea
       }];
     });
     if (payload.length === 0) return;
+    for (const row of payload) {
+      try {
+        if (row.outcome === "hidden_feed_window_moved") report("feed_recovery", "moved");
+        if (row.outcome === "hidden_feed_window_declined") report("feed_recovery", row.detail.reason);
+      } catch { /* Optional diagnostics never gate delivery. */ }
+    }
     // Only replay a cleanup batch. Sidecar deduplicates each event by ID,
     // including a partially accepted batch whose response was lost.
     const cleanup = payload.some(row => row.event === "released" ||

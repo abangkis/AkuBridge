@@ -28,10 +28,15 @@ test("diagnostics keep delivery and lease sequences separate and exclude raw res
   receipt("receipt", "token and URL");
   lease("terminal_cleanup", "verified");
   receipt("receipt", "recovered");
+  receipt("feed_recovery", "window_focused");
+  receipt("feed_recovery", "private-url");
+  receipt("feed_recovery", "moved");
   assert.deepEqual(events, [
     { operation: "surface_delivery", phase: "receipt", sequence: 1, outcome: "retry" },
     { operation: "background_lease", phase: "terminal_cleanup", sequence: 1, outcome: "verified" },
     { operation: "surface_delivery", phase: "receipt", sequence: 2, outcome: "recovered" },
+    { operation: "surface_delivery", phase: "feed_recovery", sequence: 3, outcome: "window_focused" },
+    { operation: "surface_delivery", phase: "feed_recovery", sequence: 4, outcome: "moved" },
   ]);
 });
 

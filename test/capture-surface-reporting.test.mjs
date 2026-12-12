@@ -28,6 +28,27 @@ function fixture(t, response = { ok: true }) {
   return { ...reporter, calls, changeKey: value => { key = value; } };
 }
 
+test("surface delivery reports feed decisions without passing page data to the recorder", async t => {
+  const reports = [];
+  let sent;
+  t.mock.method(globalThis, "fetch", async (_, init) => { sent = JSON.parse(init.body); return {ok:true}; });
+  const reporter = createReporterFixture({
+    bridgeHeaders: () => ({}),
+    report: (phase, outcome) => {
+      reports.push([phase, outcome]);
+      if (outcome === "tab_inactive") throw new Error("diagnostic unavailable");
+    },
+  });
+  await reporter.postCaptureSurfaceEvents(endpoint, "token", "session", "run", "x", [
+    reporter.captureSurfaceEvent("reconciled", "x", {outcome:"hidden_feed_window_declined", reason:"tab_inactive"}),
+    reporter.captureSurfaceEvent("reused", "x", {outcome:"hidden_feed_window_moved", previousWindowState:"normal"}),
+  ]);
+  assert.deepEqual(reports.filter(([phase]) => phase === "feed_recovery"),
+    [["feed_recovery", "tab_inactive"], ["feed_recovery", "moved"]]);
+  assert.equal(sent.events[0].detail.reason, "tab_inactive");
+  assert.equal(sent.events[1].detail.previousWindowState, "normal");
+});
+
 test("a stalled inspection cannot block delivery of the retained preparation events", async () => {
   const reporter = createReporterFixture({});
   const chrome = { tabs: { get: () => new Promise(() => {}) } };
