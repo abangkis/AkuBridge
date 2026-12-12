@@ -72,7 +72,7 @@
     };
     const primary = normalizeMedia(source, initialMedia);
     let partial = primary;
-    const guarded = typeof strategy.isComplete === "function";
+    const guarded = typeof strategy.isComplete === "function" || typeof strategy.createOwnerGuard === "function";
     const complete = values => values.length > 0 && (strategy.isComplete?.(values, { contentKind, expectedKinds }) ?? true);
     const matchesOwner = strategy.createOwnerGuard?.(container, candidateId) ?? (() => true);
     const ownerValid = () => matchesOwner() && (!mediaEvidence || mediaEvidence.matchesOwner());
@@ -225,13 +225,14 @@
       }
       if (hydrated.length) partial = hydrated;
       trace.push("primary_hydration_empty");
-      if (strategy.isComplete) {
+      if (guarded) {
         const retried = normalizeMedia(source, await structuredLookup() ?? []);
         if (recordInterruption(guardFailure())) break;
         const enriched = mediaPostProcessor.process(source, partial, retried);
         partial = enriched.media;
         if (complete(partial)) return finish(partial, {
-          ...base, outcome: "recovered", attempts: attempts + 1, recoveredCount: enriched.enrichedCount,
+          ...base, outcome: "recovered", attempts: attempts + 1,
+          recoveredCount: source === "instagram" ? partial.length : enriched.enrichedCount,
           method: "structured_enrichment", acquisitionStage: "structured_enrichment",
           trace: [...trace, "structured_enrichment_complete"],
         });

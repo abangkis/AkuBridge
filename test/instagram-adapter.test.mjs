@@ -70,6 +70,9 @@ test("Instagram adapter captures a live-shaped Home Feed article without admitti
   assert.equal(adapter.findAuthor(candidate, helpers), "aku.example");
   assert.equal(adapter.findAvatar(candidate, helpers), "https://instagram.fcgk4-2.fna.fbcdn.net/avatar.jpg");
   assert.equal(adapter.extractText(candidate, helpers), "A bounded Instagram caption with useful source evidence.");
+  assert.equal(adapter.extractText(instagramCandidate({ captionText: "I want more" }), helpers), "I want more");
+  assert.equal(adapter.platformIdFromCandidates(["/p/Aaa/?ref=1", "/p/Aaa/?ref=2"]), "instagram:p:Aaa");
+  assert.equal(adapter.platformIdFromCandidates(["/p/Aaa/", "/p/Bbb/"]), null);
   assert.equal(
     adapter.extractText(instagramCandidate({
       captionText: "",
@@ -238,7 +241,7 @@ test("Instagram adapter can anchor a candidate to a native permalink without an 
 function instagramCandidate({
   permalink = "https://www.instagram.com/p/ABC_123/",
   author = "aku.example",
-  captionText = "A bounded Instagram caption with useful source evidence. ... more",
+  captionText = "A bounded Instagram caption with useful source evidence.",
   interfaceLabels = [],
 } = {}) {
   const avatar = {

@@ -170,6 +170,10 @@
       if (unusedPrimary.has(value)) combined.push(value);
     }
     const media = capturePolicy.normalizeMediaCandidates(source, combined);
+    // Count newly recovered carousel entries as well as upgrades to existing media.
+    if (source === "instagram" && primary.length) {
+      enrichedCount = Math.min(media.length, enrichedCount + Math.max(0, media.length - primary.length));
+    }
     return Object.freeze({ media, enrichedCount, structuredCount: structured.length });
   }
 
@@ -219,7 +223,7 @@
     return audit;
   }
 
-  function processSnapshots(source, snapshots, lookupStructured) {
+  function processSnapshots(source, snapshots, lookupStructured, onUpdated) {
     let enrichedBlockCount = 0;
     let structuredBlockCount = 0;
     for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
@@ -243,11 +247,13 @@
         const previousAudit = block.mediaRecovery && typeof block.mediaRecovery === "object"
           ? block.mediaRecovery
           : {};
+        const totalRecovered = (Number(previousAudit.recoveredCount) || 0) + recoveredCount;
         block.mediaRecovery = withPlaybackStatus(source, block.media, {
           ...previousAudit,
           postProcessorVersion: runtimeRevision,
           outcome: recoveredCount > 0 ? "recovered" : previousAudit.outcome,
-          recoveredCount: (Number(previousAudit.recoveredCount) || 0) + recoveredCount,
+          recoveredCount: source === "instagram" ? Math.min(block.media.length, totalRecovered) : totalRecovered,
+          ...(source === "instagram" && recoveredCount > 0 ? { limitation: "" } : {}),
           method: recoveredCount > 0 ? "structured_deferred" : previousAudit.method,
           acquisitionStage: recoveredCount > 0
             ? "structured_deferred"
@@ -257,6 +263,7 @@
             "structured_deferred_complete",
           ])],
         });
+        onUpdated?.(snapshot, block);
       }
     }
     return Object.freeze({

@@ -31,6 +31,7 @@
       label: "Instagram media evidence",
     }),
     platformIdFromCandidates: instagramPlatformIdFromCandidates,
+    resolvePostIdentity: instagramPostIdentity,
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({
       contentFamily: "feed_post",
@@ -61,6 +62,7 @@
     }),
     mediaAcquisition: Object.freeze({
       version: "instagram-media-acquisition-v2",
+      createOwnerGuard: (container, id) => () => Boolean(id) && instagramCandidateIdFromContainer(container) === id,
       maxAttempts: 1,
       settleMs: 800,
       quietRecovery: "bounded_dom",
@@ -95,10 +97,19 @@
       const permalinkAnchored = uniqueElements(instagramPermalinkAnchoredCandidates())
         .filter((candidate) => !structural.includes(candidate));
       const readinessCandidates = uniqueElements([...structural, ...permalinkAnchored]);
-      const candidates = readinessCandidates.filter((candidate) => Boolean(instagramPermalink(candidate)));
+      const rejectedReasons = {};
+      const candidates = readinessCandidates.filter((candidate) => {
+        const { status } = instagramPostIdentity(candidate);
+        if (status === "identified") return true;
+        const reason = status === "conflicting" ? "ambiguous_identity" :
+          status === "missing" ? "missing_identity" : "identity_unverified";
+        rejectedReasons[reason] = (rejectedReasons[reason] ?? 0) + 1;
+        return false;
+      });
       return {
         candidates,
         readinessCandidates,
+        candidateDiagnostics: { rejectedReasons },
         semanticCandidateCount: candidates.length,
         actionAnchoredCandidateCount: 0,
         strategy: candidates.length > 0 && structural.some((candidate) => candidates.includes(candidate))
@@ -254,12 +265,15 @@
   }
 
   function instagramPlatformIdFromCandidates(values) {
+    let id = null;
     for (const value of Array.isArray(values) ? values : []) {
-      const match = String(value ?? "").match(/\/(p|reel|tv)\/([A-Za-z0-9_-]+)/i);
+      const match = String(value ?? "").split(/[?#]/, 1)[0].match(/\/(p|reel|tv)\/([A-Za-z0-9_-]+)\/?$/i);
       if (!match) continue;
-      return `instagram:${match[1].toLowerCase()}:${match[2]}`;
+      const next = `instagram:${match[1].toLowerCase()}:${match[2]}`;
+      if (id && id !== next) return null;
+      id = next;
     }
-    return null;
+    return id;
   }
 
   function instagramFreshnessURL(value) {
@@ -286,7 +300,7 @@
   }
 
   function instagramCandidateIdFromContainer(container) {
-    return instagramPlatformIdFromCandidates([instagramPermalink(container)]);
+    return instagramPostIdentity(container).id ?? null;
   }
 
   function normalizeInstagramMediaCandidateId(value) {
@@ -352,19 +366,31 @@
   }
 
   function instagramPermalink(container) {
+    return instagramPostIdentity(container).url ?? null;
+  }
+
+  function instagramPostIdentity(container) {
+    if (!container || container.isConnected === false) return { status: "unverified" };
+    let url = null;
     for (const anchor of container.querySelectorAll?.("a[href]") ?? []) {
       const permalink = instagramPermalinkFromAnchor(anchor);
-      if (permalink) return permalink;
+      if (!permalink) continue;
+      if (url && url !== permalink) return { status: "conflicting" };
+      url = permalink;
     }
-    return null;
+    return url ? { status: "identified", id: instagramPlatformIdFromCandidates([url]), url, source: "native_post_anchor" }
+      : { status: "missing" };
   }
 
   function instagramPermalinkFromAnchor(anchor) {
     try {
-      const url = new URL(anchor?.href || anchor?.getAttribute?.("href"), window.location.href);
-      if (["instagram.com", "www.instagram.com"].includes(url.hostname) &&
+      const href = anchor?.href || anchor?.getAttribute?.("href");
+      if (!href) return null;
+      const url = new URL(href, window.location.href);
+      if (url.protocol === "https:" && !url.username && !url.password && !url.port &&
+          ["instagram.com", "www.instagram.com"].includes(url.hostname) &&
           nativePostPattern.test(url.pathname)) {
-        return url.href;
+        return "https://www.instagram.com" + url.pathname.replace(/\/?$/, "/");
       }
     } catch {
       // Ignore malformed DOM hrefs; the native source URL must fail closed.
@@ -383,13 +409,15 @@
   }
 
   function instagramCandidateContainer(anchor, main) {
+    // Do not select a smaller wrapper that hides another identity in the same article.
+    const article = anchor.closest?.('article, [role="article"]');
+    if (article && main.contains?.(article)) return article;
     let current = anchor?.parentElement ?? null;
     let distance = 0;
     let best = null;
     while (current && current !== main) {
-      const permalinkCount = [...(current.querySelectorAll?.("a[href]") ?? [])]
-        .filter((candidate) => Boolean(instagramPermalinkFromAnchor(candidate))).length;
-      if (permalinkCount === 1) {
+      const { status } = instagramPostIdentity(current);
+      if (status === "identified") {
         const score = instagramCandidateScore(current);
         if (score > 0 && (!best || score > best.score || score === best.score && distance < best.distance)) {
           best = { element: current, score, distance };
@@ -397,7 +425,8 @@
         const tagName = String(current.tagName ?? "").toLowerCase();
         const role = String(current.getAttribute?.("role") ?? "").toLowerCase();
         if (tagName === "article" || role === "article") return current;
-      } else if (permalinkCount > 1) {
+      } else if (status === "conflicting") {
+        if (current.matches?.('article, [role="article"]')) return null;
         break;
       }
       current = current.parentElement;
@@ -504,7 +533,6 @@
     const controls = [...(element.querySelectorAll?.('[role="button"], button') ?? [])]
       .map(control => compactText(control.innerText || control.textContent))
       .filter(value => label?.(value, "more") || label?.(value, "less"));
-    if (!controls.length) return text.replace(/(?:\s+|^)(?:\.\.\.\s*)?more$/i, "").trim();
     for (const value of controls) if (text.toLowerCase().endsWith(value.toLowerCase())) {
       text = text.slice(0, -value.length).trim();
     }
@@ -520,10 +548,7 @@
   }
 
   function instagramExpansionOwner(container) {
-    if (container?.isConnected === false) return null;
-    const identities = [...new Set([...(container.querySelectorAll?.('a[href]') ?? [])]
-      .map(instagramPermalinkFromAnchor).filter(Boolean).map(value => instagramPlatformIdFromCandidates([value])))];
-    return identities.length === 1 ? identities[0] : null;
+    return instagramCandidateIdFromContainer(container);
   }
 
   function instagramExpansionRoot(container, direction = "more") {

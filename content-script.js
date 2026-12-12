@@ -16,6 +16,7 @@
   const mediaPostProcessor = globalThis.AkuMediaPostProcessor;
   let captureProgress;
   const xReplyDOM = new WeakMap();
+  const instagramQualityFacts = new WeakMap();
   const activeProgress = new Map();
   try { captureProgress = newCaptureProgress(); } catch { /* Diagnostics are optional. */ }
   if (!capturePolicy) throw new Error("AkuBridge bounded-capture policy was not loaded.");
@@ -662,11 +663,7 @@
       structuredMediaAcceptedCandidateCount += structuredMediaRuntime.ingestStructured?.(
         deferredMediaPayload,
       ) ?? 0;
-      deferredMediaEnrichment = mediaPostProcessor.processSnapshots(
-        source,
-        snapshots,
-        (candidateId) => structuredMediaRuntime.lookup?.(candidateId) ?? [],
-      );
+      deferredMediaEnrichment = enrichSnapshots(source, snapshots, structuredMediaRuntime);
     }
 
     const xReplyDiagnostics = source === "x" ? globalThis.AkuXReplyDiagnostics : null;
@@ -1044,12 +1041,16 @@
         break;
       }
       reportProgress("extracting_block", { source, containerIndex });
-      const status = adapter.resolvePostIdentity?.(container)?.status;
+      const initialIdentity = adapter.resolvePostIdentity?.(container);
+      const status = initialIdentity?.status;
       if (status === "conflicting" || status === "unverified") {
         const reason = status === "conflicting" ? "ambiguous_identity" : "identity_unverified";
         identityRejections[reason] = (identityRejections[reason] ?? 0) + 1;
         continue;
       }
+      if (source === "instagram" && status !== "identified") continue;
+      const matchesCapture = source === "instagram"
+        ? adapter.mediaAcquisition.createOwnerGuard(container, initialIdentity.id) : null;
       const expansion = await expandSourceContent(container, source, operationDeadlineAtMs);
       let block;
       let captureQuality;
@@ -1073,22 +1074,16 @@
           capturedAt,
         );
         const firstRejection = targetSelection ? xRecaptureBlockRejection(block, targetId) : null;
-        if (!block || firstRejection) {
+        if (!block || firstRejection || (matchesCapture && block.platformId !== initialIdentity.id)) {
           if (targetSelection) targetSelection.diagnostics.outcome = firstRejection;
           continue;
         }
         candidateKey = provisionalCandidateKey(source, block, containerIndex, capturedAt);
         let mediaEvidence = observeMedia();
         let qualityAttempt = 0;
-        captureQuality = evaluateBlockQuality(
-          container,
-          source,
-          block,
-          candidateKey,
-          qualityAttempt,
-          retryBudget - qualityAttempt,
-          mediaEvidence,
-        );
+        const assess = remaining => evaluateBlockQuality(container, source, block, candidateKey,
+          qualityAttempt, remaining, mediaEvidence, source === "instagram" ? instagramQualityFacts : null);
+        captureQuality = assess(retryBudget - qualityAttempt);
         while (
           captureQuality.verdict === "retryable" &&
           qualityAttempt < retryBudget &&
@@ -1130,6 +1125,10 @@
           } else {
             await delay(payload.qualityRetrySettleMs);
           }
+          if (matchesCapture && !matchesCapture()) {
+            block = null;
+            break;
+          }
           block = extractBlock(
             container,
             source,
@@ -1147,7 +1146,7 @@
             candidateKey = provisionalCandidateKey(source, block, containerIndex, capturedAt);
           }
           if (mediaRecovery?.media?.length > 0) {
-            block.media = typeof adapter.mediaAcquisition.isComplete === "function"
+            block.media = matchesCapture || typeof adapter.mediaAcquisition.isComplete === "function"
               ? mediaPostProcessor.process(source, block.media, mediaRecovery.media).media
               : capturePolicy.normalizeMediaCandidates(
               source,
@@ -1158,15 +1157,7 @@
             }
           }
           mediaEvidence = observeMedia();
-          captureQuality = evaluateBlockQuality(
-            container,
-            source,
-            block,
-            candidateKey,
-            qualityAttempt,
-            retryBudget - qualityAttempt,
-            mediaEvidence,
-          );
+          captureQuality = assess(retryBudget - qualityAttempt);
         }
         const rejection = targetSelection ? xRecaptureBlockRejection(block, targetId) : null;
         if (!block || rejection) {
@@ -1174,15 +1165,7 @@
           continue;
         }
         if (captureQuality.verdict === "retryable") {
-          captureQuality = evaluateBlockQuality(
-            container,
-            source,
-            block,
-            candidateKey,
-            captureQuality.attempt,
-            0,
-            mediaEvidence,
-          );
+          captureQuality = assess(0);
         }
         if (!mediaRecovery) {
           mediaRecovery = await mediaAcquisitionEngine.acquire({
@@ -1202,11 +1185,10 @@
             extractPrimary: () => block.media,
             delay,
           });
-          if (mediaEvidence && mediaRecovery.media.length > 0) {
+          if ((mediaEvidence || matchesCapture) && mediaRecovery.media.length > 0) {
             block.media = mediaRecovery.media;
             if (block.media.some((entry) => entry.kind === "video")) block.contentKind = "video";
-            captureQuality = evaluateBlockQuality(container, source, block, candidateKey,
-              qualityAttempt, 0, mediaEvidence);
+            captureQuality = assess(0);
           }
         }
         block.mediaRecovery = mediaPostProcessor.withPlaybackStatus(source, block.media, mediaRecovery.audit);
@@ -1215,6 +1197,7 @@
         await restoreSourceContent(expansion);
         if (block?.presentation) block.presentation.contentExpansion = legacyExpansionState(expansion?.state);
       }
+      if (matchesCapture && (!matchesCapture() || block.platformId !== initialIdentity.id)) continue;
       qualityReports.push(captureQuality);
       if (captureQuality.verdict === "invalid") {
         if (targetSelection) targetSelection.diagnostics.outcome = "target_quality_rejected";
@@ -1386,11 +1369,14 @@
     attempt,
     retriesRemaining,
     mediaEvidence = null,
+    factsByBlock = null,
   ) {
     const adapter = sourceAdapters.get(source);
     const selectors = adapter.qualitySelectors ?? {};
     const quotedRoot = adapter.findQuotedRoot?.(container) ?? null;
-    const facts = ["x", "linkedin"].includes(source) ? qualityPolicy.observeCandidateFacts({ container, adapter, candidate: block, mediaEvidence }) : {
+    const facts = factsByBlock?.get(block) ?? (["x", "linkedin"].includes(source) ? qualityPolicy.observeCandidateFacts({
+      container, adapter, candidate: block, mediaEvidence,
+    }) : {
       contentRootDetected: selectorDetectedOutside(container, selectors.content, quotedRoot),
       authorRootDetected: selectorDetectedOutside(container, selectors.author, quotedRoot),
       primaryAvatarRootDetected: selectorDetectedOutside(container, selectors.avatar, quotedRoot),
@@ -1410,7 +1396,8 @@
         block.presentation?.timestampSource === "not_exposed_promoted" ||
         block.presentation?.timestampAvailability === "not_exposed_promoted",
       stableTextIdentity: compactText(block.text).length >= 40,
-    };
+    });
+    factsByBlock?.set(block, facts);
     const quality = qualityPolicy.evaluateCandidate({
       candidate: block,
       facts,
@@ -1424,6 +1411,19 @@
       ...quality,
       textCompleteness: block.presentation?.textCompleteness ?? "unknown",
       identityComparison: block.presentation?.identityComparison ?? null,
+    });
+  }
+
+  function enrichSnapshots(source, snapshots, runtime) {
+    const lookup = candidateId => runtime.lookup?.(candidateId) ?? [];
+    return mediaPostProcessor.processSnapshots(source, snapshots, lookup, (snapshot, block) => {
+      // The feed can recycle a DOM card before the deferred media arrives.
+      if (source !== "instagram" || !instagramQualityFacts.has(block)) return;
+      const previous = block.captureQuality;
+      const report = evaluateBlockQuality(null, source, block, block.platformId, previous.attempt, 0, null, instagramQualityFacts);
+      const index = snapshot.qualityReports.indexOf(previous);
+      if (index >= 0) snapshot.qualityReports[index] = report;
+      block.captureQuality = report;
     });
   }
 
@@ -1674,7 +1674,7 @@
   }
 
   function readExpansionText(root, source, adapter) {
-    return source === "x" || source === "linkedin"
+    return source === "x" || source === "linkedin" || source === "instagram"
       ? adapter.extractText(root, { compactText, structuredText })
       : cleanExpandedText(structuredText(root));
   }

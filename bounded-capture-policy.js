@@ -92,7 +92,7 @@
     let count = 0;
     for (const block of blocks) {
       const text = typeof block?.text === "string" ? block.text.replace(/\s+/g, " ").trim() : "";
-      const key = block?.permalink || text.toLowerCase();
+      const key = block?.platformId?.startsWith("instagram:") ? block.platformId : block?.permalink || text.toLowerCase();
       if (!key || seen.has(key)) continue;
       seen.add(key);
       count += 1;
