@@ -78,7 +78,7 @@
     };
   }
 
-  // The headless host owns waiting and identity verification. Keep control
+  // The capture host owns waiting and identity verification. Keep control
   // discovery shared, but fence the synchronous click to its exact feed route
   // and deadline so an expired evaluation cannot mutate a later page.
   function activatePending(source, { expectedPageUrl, deadlineAt } = {}) {
@@ -89,12 +89,12 @@
       if (typeof expectedPageUrl !== "string" || location.href !== expectedPageUrl || !adapter.matchesPage()) {
         fail("freshness_route_changed");
       }
-      const contract = adapter.freshness.headless;
+      const contract = adapter.feedIdentity;
       if (typeof contract?.matchesFeedURL !== "function" || !contract.matchesFeedURL(location.href)) {
         fail("freshness_route_changed");
       }
     };
-    if (adapter.freshness.revealSupported !== true || adapter.freshness.headless?.enabled !== true) {
+    if (adapter.freshness.revealSupported !== true || adapter.freshness.verification?.enabled !== true) {
       fail("freshness_reveal_unsupported");
     }
     check();

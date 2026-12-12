@@ -101,13 +101,15 @@
         + 'iframe[title*="document" i]',
       timestamp: "time",
     }),
+    feedIdentity: Object.freeze({
+      matchesFeedURL: value => globalThis.AkuSourceFeedRoutes?.matchesManagedFeed("linkedin", value) === true,
+      primaryIdentity: linkedinFreshnessPrimaryIdentity,
+    }),
     freshness: Object.freeze({
       version: "linkedin-freshness-v2",
-      headless: Object.freeze({
+      verification: Object.freeze({
         enabled: true,
         version: "linkedin-headless-freshness-v1",
-        matchesFeedURL: value => globalThis.AkuSourceFeedRoutes?.matchesHeadlessFeed("linkedin", value) === true,
-        primaryIdentity: linkedinFreshnessPrimaryIdentity,
       }),
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,

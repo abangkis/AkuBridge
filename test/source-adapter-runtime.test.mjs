@@ -356,21 +356,29 @@ test("the complete adapter bundle can replace its current registry generation", 
   );
 });
 
-test("headless freshness registration requires explicit support and pure route/identity methods", () => {
+test("feed identity remains available without freshness verification", () => {
   const context = createBrowserContext();
   runScript(context, "source-adapter-runtime.js");
   runScript(context, path.join("adapters", "x-adapter.js"));
   const adapter = context.AkuSourceAdapters.get("x");
-  for (const headless of [null, {}, {enabled:true}, {...adapter.freshness.headless,matchesFeedURL:null},
-    {...adapter.freshness.headless,primaryIdentity:null}]) {
+  const register = change => {
     runScript(context, "source-adapter-runtime.js");
-    assert.throws(()=>context.AkuSourceAdapters.register({...adapter,
-      freshness:{...adapter.freshness,headless}}), /headless freshness/);
+    context.AkuSourceAdapters.register({ ...adapter, ...change });
+  };
+  for (const verification of [null, {}, { enabled: true }]) {
+    assert.throws(() => register({ freshness: { ...adapter.freshness, verification } }), /freshness verification/);
   }
-  runScript(context, "source-adapter-runtime.js");
-  assert.doesNotThrow(()=>context.AkuSourceAdapters.register({...adapter,
-    freshness:{...adapter.freshness,headless:{enabled:false}}}));
-  assert.equal(context.AkuSourceAdapters.get("x").freshness.headless.enabled,false);
+  for (const feedIdentity of [null, undefined, { ...adapter.feedIdentity, matchesFeedURL: null },
+    { ...adapter.feedIdentity, primaryIdentity: null }]) {
+    assert.throws(() => register({ feedIdentity }), /feed (route|identity)/);
+  }
+  for (const verification of [undefined, { enabled: false }]) {
+    register({ freshness: { ...adapter.freshness, verification } });
+    const current = context.AkuSourceAdapters.get("x");
+    assert.equal(current.feedIdentity.primaryIdentity({ id: "12345", permalink: "https://x.com/a/status/12345" }).id, "12345");
+    assert.equal(current.feedIdentity.matchesFeedURL("https://x.com/home"), true);
+    assert.equal("headless" in current.freshness, false);
+  }
 });
 
 function createBrowserContext() {

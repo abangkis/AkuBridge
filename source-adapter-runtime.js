@@ -64,20 +64,25 @@
         `AkuBridge ${adapter.source} adapter requires a bounded reveal observation window.`,
       );
     }
-    const headlessFreshness = adapter.freshness.headless;
-    if (headlessFreshness !== undefined &&
-        (!headlessFreshness || typeof headlessFreshness.enabled !== "boolean")) {
-      throw new Error(`AkuBridge ${adapter.source} adapter has an invalid headless freshness contract.`);
+    // Identity is also used for DOM ownership and media checks without a freshness action.
+    const identity = adapter.feedIdentity;
+    if (identity !== undefined && (typeof identity?.matchesFeedURL !== "function" ||
+        typeof identity?.primaryIdentity !== "function")) {
+      throw new Error(`AkuBridge ${adapter.source} adapter requires feed route and identity methods.`);
     }
-    if (headlessFreshness?.enabled === true &&
-        ((adapter.freshness.revealSupported !== true && headlessFreshness.mode !== "settled_current") ||
-          (headlessFreshness.mode !== undefined && !["settled_current", "reveal"].includes(headlessFreshness.mode)) ||
-          (headlessFreshness.mode === "settled_current" &&
+    const verification = adapter.freshness.verification;
+    if (verification !== undefined &&
+        (!verification || typeof verification.enabled !== "boolean")) {
+      throw new Error(`AkuBridge ${adapter.source} adapter has an invalid freshness verification policy.`);
+    }
+    if (verification?.enabled === true &&
+        ((adapter.freshness.revealSupported !== true && verification.mode !== "settled_current") ||
+          (verification.mode !== undefined && !["settled_current", "reveal"].includes(verification.mode)) ||
+          (verification.mode === "settled_current" &&
             (!Number.isInteger(adapter.freshness.wakeObservationMs) || adapter.freshness.wakeObservationMs < 500 || adapter.freshness.wakeObservationMs > 4_000)) ||
-          typeof headlessFreshness.version !== "string" || !headlessFreshness.version ||
-          typeof headlessFreshness.matchesFeedURL !== "function" ||
-          typeof headlessFreshness.primaryIdentity !== "function")) {
-      throw new Error(`AkuBridge ${adapter.source} adapter requires headless freshness route and identity methods.`);
+          typeof verification.version !== "string" || !verification.version ||
+          !identity)) {
+      throw new Error(`AkuBridge ${adapter.source} adapter requires a valid freshness verification policy and feed identity.`);
     }
     if (!adapter.mediaAcquisition || typeof adapter.mediaAcquisition !== "object") {
       throw new Error(`AkuBridge ${adapter.source} adapter requires a media-acquisition strategy.`);

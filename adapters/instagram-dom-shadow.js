@@ -42,7 +42,7 @@
     const key = adapter.platformIdFromCandidates([url.href]);
     if (!key) return null;
     url.hostname = "www.instagram.com"; url.search = ""; url.hash = "";
-    const identity = adapter.freshness.headless.primaryIdentity({ id: key, permalink: url.href });
+    const identity = adapter.feedIdentity.primaryIdentity({ id: key, permalink: url.href });
     return identity ? { key: identity.id, locator: identity.permalink, owner: "primary", provenance: "native-post-anchor" } : null;
   }
 

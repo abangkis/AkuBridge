@@ -46,10 +46,11 @@ function fixture({
       register: adapter => { xAdapter = adapter; },
       get: () => ({
         matchesPage: () => location.origin === new URL(feedURL).origin,
+        feedIdentity: { matchesFeedURL: value => value === feedURL },
         freshness: {
           ...xAdapter.freshness,
           revealSupported: supported,
-          headless: { enabled, matchesFeedURL: value => value === feedURL },
+          verification: { enabled },
         },
         discoverCandidates: () => {
           onDiscover(location);

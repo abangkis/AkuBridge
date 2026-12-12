@@ -1,4 +1,4 @@
-// Shared by the extension catalog, the Headless worker VM and its page scripts.
+// Shared by the extension catalog, the capture worker VM and its page scripts.
 (() => {
   const routes = Object.freeze({
     x: Object.freeze({
@@ -26,7 +26,7 @@
     }),
   });
 
-  function matchesHeadlessFeed(source, rawUrl) {
+  function matchesManagedFeed(source, rawUrl) {
     if (!Object.hasOwn(routes, source) || typeof rawUrl !== "string" || rawUrl.length > 2048) return false;
     const route = routes[source];
     const entry = new URL(route.feedUrl);
@@ -39,5 +39,5 @@
     } catch { return false; }
   }
 
-  globalThis.AkuSourceFeedRoutes = Object.freeze({ routes, matchesHeadlessFeed });
+  globalThis.AkuSourceFeedRoutes = Object.freeze({ routes, matchesManagedFeed });
 })();

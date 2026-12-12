@@ -94,6 +94,10 @@
         + [xArticleMediaSelector, wrappedPhotoSelector, wrappedVideoPosterSelector, "video"].join(", "),
       timestamp: "time",
     }),
+    feedIdentity: Object.freeze({
+      matchesFeedURL: matchesFreshnessFeedURL,
+      primaryIdentity: freshnessPrimaryIdentity,
+    }),
     freshness: Object.freeze({
       version: "x-freshness-v1",
       wakeWhenBackground: true,
@@ -105,11 +109,9 @@
       rejectInsideFeedCandidate: true,
       // X also labels its composer "New Post". Match feed controls only.
       pendingContentPattern: /^(?:new posts|show(?: \d+)? posts?)$/i,
-      headless: Object.freeze({
+      verification: Object.freeze({
         enabled: true,
         version: "x-headless-freshness-v1",
-        matchesFeedURL: matchesFreshnessFeedURL,
-        primaryIdentity: freshnessPrimaryIdentity,
       }),
     }),
     mediaAcquisition: Object.freeze({

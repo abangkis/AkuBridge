@@ -44,14 +44,16 @@
       media: 'video, img:not([alt*="profile picture" i])',
       timestamp: "time",
     }),
+    feedIdentity: Object.freeze({
+      matchesFeedURL: instagramFreshnessFeedURL,
+      primaryIdentity: instagramFreshnessPrimaryIdentity,
+    }),
     freshness: Object.freeze({
       version: "instagram-freshness-v1",
-      headless: Object.freeze({
+      verification: Object.freeze({
         enabled: true,
         mode: "settled_current",
         version: "instagram-headless-current-v1",
-        matchesFeedURL: instagramFreshnessFeedURL,
-        primaryIdentity: instagramFreshnessPrimaryIdentity,
       }),
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,
