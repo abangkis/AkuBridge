@@ -57,8 +57,9 @@ Use `resolveDOMIdentity(claims)` for an identity decision when the caller
 already owns content and visibility checks. It accepts the same bounded
 claims and applies the same primary identity rules as `assessDOM`.
 
-Windowed and Headless X and Instagram load the generated `browser-runtime.js` from this
-directory. Run `npm run build -- --stage-browser` after changing the core to
+For X and Instagram, the Browser extension and Sidecar worker asset loader
+share the generated `browser-runtime.js` from this directory.
+Run `npm run build -- --stage-browser` after changing the core to
 refresh that packaged artifact. The test suite verifies its SHA-256 against the
 standalone build. The X evidence binding lives in `adapters/x-dom-shadow.js`
 at the AkuBridge root. It gathers identity claims and emits the bounded

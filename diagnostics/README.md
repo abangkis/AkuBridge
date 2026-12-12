@@ -38,8 +38,9 @@ controllers.
   first, then newest completions. Missing or stale evidence cannot authorize
   cleanup, replay or admission.
 - `x-reply.js` owns X response-observer counters and the per-candidate reply
-  report. Bridge and Headless use the same report projection and shared
-  recorder. The observer envelope retains its existing fields. The Bridge
+  report. Bridge and Sidecar workers with passive X evidence enabled use
+  the same report projection and shared recorder. The observer envelope
+  retains its existing fields. The Bridge
   summary separately counts accepted reply candidates, including reply-only
   candidates and repeat deliveries.
 - `linkedin-recovery.js` owns the bounded pre-recovery menu and dialog sample.

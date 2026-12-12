@@ -1537,6 +1537,44 @@ test("background lease decisions distinguish pending source cleanup from termina
   assert.equal(nextLeaseAction(null, true, false), "release");
 });
 
+test("terminal cleanup follows run ownership across Browser, Quiet, Daily and historical sessions", async () => {
+  for (const [collectors, expected] of [
+    [["bridge"], ["x", null]],
+    [["browser_quiet_hidden"], []],
+    [["native_pilot", "native_pilot"], []],
+    [["headless", "headless"], []],
+    [["native_pilot", "headless", "bridge", "browser_quiet_hidden"], ["linkedin", null]],
+    [[undefined], ["x", null]],
+    [["unknown"], ["x", null]],
+  ]) {
+    const chrome = fakeChrome();
+    const config = { endpoint: "http://127.0.0.1:11122", token: "fixture", activeLeaseId: "batch" };
+    await chrome.storage.local.set({ config });
+    const runs = collectors.map((captureCollector, i) => ({
+      id: "run-" + i, sessionId: "batch", status: "completed", captureCollector,
+      source: ["x", "instagram", "linkedin", "facebook"][i],
+    }));
+    const original = structuredClone(runs);
+    const released = [];
+    async function receipt(source, leaseId) {
+      released.push(source);
+      return { cleanup: { schema: "aku.surface-cleanup.v1", leaseId, source, expected: 0,
+        closed: 0, transferred: 0, retained: 0, pending: 0, complete: true } };
+    }
+    const release = createBackgroundLeaseReleaser({
+      chrome, configKey: "config", bridgeHeaders: () => ({}),
+      managedCaptureWindow: { releaseSource: receipt, release: leaseId => receipt(null, leaseId) },
+      postCaptureSurfaceEvents: async () => {}, captureSurfaceEvent: () => ({}),
+      request: async () => ({ ok: true, json: async () => ({ session: { id: "batch", status: "completed", runs } }) }),
+    });
+    const next = await release(config);
+    assert.deepEqual(released, expected, String(collectors));
+    assert.deepEqual(next, { endpoint: config.endpoint, token: config.token });
+    assert.deepEqual((await chrome.storage.local.get("config")).config, next);
+    assert.deepEqual(runs, original);
+  }
+});
+
 function bindBackgroundLeaseRelease(realm) {
   realm.dispatchStore = createBackgroundDispatchStore(realm.chrome,
     realm.BACKGROUND_DISPATCH_CONFIG_KEY, realm.BACKGROUND_DISPATCH_ALARM);

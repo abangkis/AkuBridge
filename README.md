@@ -67,6 +67,61 @@ X, LinkedIn, Facebook, and Instagram DOM knowledge is separated behind one revis
 registry. The adapters are source-specific parsers, but they do not construct
 or validate the complete bridge observation by themselves.
 
+### Capture ownership and compatibility
+
+Sidecar projects `run.captureCollector` for lifecycle decisions. The Bridge
+reads that field in [capture-surface-lifecycle-policy.js](capture-surface-lifecycle-policy.js)
+and [background-lease-release.js](background-lease-release.js). A session can
+contain more than one collector. Known non-Bridge runs skip source cleanup.
+Terminal sessions containing exclusively non-Bridge runs retire the lease
+without requesting a browser window release.
+
+| Run label | Owner and supported behavior |
+| --- | --- |
+| `bridge` | Browser capture uses the extension across all four sources. The Bridge visibility policy can use a managed Quiet window or an Adaptive tab. |
+| `browser_quiet_hidden` | Sidecar owns the hidden Quiet worker. Its current grants allow X and Facebook, with hover evidence only on Facebook. It cannot request freshness mutations. |
+| `native_pilot` | Sidecar projects this owner for native X and Instagram runs, including Daily plans. X can probe freshness. Instagram can also refresh and expand content within its granted scope. |
+| `headless` | Retained for older session records, including the legacy Daily fallback. Never select a new collector from this label. |
+
+Missing or unknown ownership keeps the conservative Browser cleanup path.
+Tab ownership checks still apply. The hidden Quiet worker and the Bridge
+`quiet` visibility policy have separate owners. For worker permissions see
+AkuSidecar `internal/collection/workerassets/shared/capture-capabilities.mjs`.
+For historical projection see `internal/store/session_read_model.go` and the
+session and recapture reopen tests in `internal/store/session_compatibility_test.go`.
+
+The `HeadlessChrome` checks in `content-script.js` describe the user agent
+and client hints observed during navigation. Neither field selects a collector.
+Sidecar's `shared/capture-diagnostics.mjs` reads both the older `aku.headless-*`
+schemas and the current `aku.capture-*` schemas. It prefers `workerNavigation`
+and falls back to `headlessNavigation` when reading historical evidence.
+
+### Adapter contracts
+
+The registry publishes `freshness.version` as `freshnessVersion`. Sidecar's
+`shared/source-freshness-contract.mjs` reads `freshness.verification` from
+the same adapter assets. The owner must separately permit each action.
+
+| Adapter | Browser strategy | Worker verification | Pending-content reveal |
+| --- | --- | --- | --- |
+| X | `x-freshness-v1` | `x-worker-freshness-v1` | Yes |
+| LinkedIn | `linkedin-freshness-v2` | `linkedin-worker-freshness-v1` | Yes |
+| Instagram | `instagram-freshness-v1` | `instagram-worker-current-v1` | No. Uses `settled_current` |
+| Facebook | `facebook-freshness-v1` | Disabled | No |
+
+LinkedIn, Instagram and Facebook structured video evidence converts positive
+finite dimensions to the nearest integer and caps each at 8192. Other values
+become zero. The three adapters currently implement this rule locally.
+X response evidence truncates fractions before applying the same cap.
+`bounded-capture-policy.js` applies a separate geometry admission check, so
+a normalized dimension alone cannot establish that media is usable.
+
+Regression coverage lives in [the registry tests](test/source-adapter-runtime.test.mjs),
+[X response fixtures](test/x-response-evidence-adapter.test.mjs) and
+[lease integration tests](test/capture-window-runtime.test.mjs). The paired
+changes are AkuBridge `3c22709` and `de201c9` with AkuSidecar `a92fb77` and
+`13200fd`. These tests use offline fixtures and do not establish live feed readiness.
+
 ### X feed markup recovery, 8 November 2026
 
 DevTools on the Windowed capture profile showed rendered X posts under `main article`
@@ -81,15 +136,14 @@ Offline validation covered both formats, nested quotes, media-only posts, and
 placeholders. One live Windowed batch used `x-dom-v24`, reached `feed_ready`,
 evaluated four X candidates, and stored one timeline item with smart dedup
 enabled. Native X and Native Instagram were disabled. This receipt covers one
-Windowed batch. Headless still needs to consume the wrapper identity evidence
-through its own admission path and validate it separately. Sidecar accepted the
+Windowed batch. Worker admission was outside that test. Sidecar accepted the
 development heartbeat and reported a version warning because its release
 reference still listed `x-dom-v23`.
 
 ```mermaid
 flowchart LR
     V["Generic visibility orchestrator<br/>Quiet or Adaptive"] --> DOM["Rendered source DOM"]
-    DOM --> XA["X adapter<br/>x-dom-v24<br/>x-freshness-v1<br/>x-media-acquisition-v2"]
+    DOM --> XA["X adapter<br/>x-dom-v25<br/>x-freshness-v1<br/>x-media-acquisition-v2"]
     DOM --> LA["LinkedIn adapter<br/>linkedin-dom-v24<br/>linkedin-freshness-v2<br/>linkedin-media-acquisition-v3"]
     DOM --> FA["Facebook adapter<br/>facebook-dom-v19<br/>facebook-media-acquisition-v2"]
     DOM --> IA["Instagram adapter<br/>instagram-dom-v8<br/>instagram-media-acquisition-v2"]

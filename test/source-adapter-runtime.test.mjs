@@ -356,6 +356,56 @@ test("the complete adapter bundle can replace its current registry generation", 
   );
 });
 
+test("Browser freshness capabilities stay independent of worker verification identifiers", () => {
+  const context = createBrowserContext();
+  runScript(context, "source-adapter-runtime.js");
+  for (const [source, version, worker, reveal] of [
+    ["x", "x-freshness-v1", "x-worker-freshness-v1", true],
+    ["linkedin", "linkedin-freshness-v2", "linkedin-worker-freshness-v1", true],
+    ["instagram", "instagram-freshness-v1", "instagram-worker-current-v1", false],
+    ["facebook", "facebook-freshness-v1", undefined, false],
+  ]) {
+    runScript(context, path.join("adapters", source + "-adapter.js"));
+    const registry = context.AkuSourceAdapters;
+    const browser = registry.capabilities().find(row => row.source === source);
+    const { verification } = registry.get(source).freshness;
+    assert.equal(browser.freshnessVersion, version);
+    assert.equal(browser.actions.includes("reveal_pending_content"), reveal, source);
+    assert.equal(verification.enabled, Boolean(worker), source);
+    assert.equal(verification.version, worker, source);
+    if (source === "instagram") assert.equal(verification.mode, "settled_current");
+  }
+});
+
+for (const [source, owner, posterUrl, playbackUrl] of [
+  ["linkedin", "linkedin:activity:123456", "https://media.licdn.com/dms/image/poster.jpg",
+    "https://dms.licdn.com/playlist/vid/post/mp4-720p/clip.mp4"],
+  ["instagram", "instagram:post:ABC_123", "https://instagram.example.fbcdn.net/v/poster.jpg",
+    "https://instagram.example.fbcdn.net/o1/video.mp4"],
+  ["facebook", "facebook:post:123456", "https://video.example.fbcdn.net/poster.jpg",
+    "https://video.example.fbcdn.net/post.mp4"],
+]) {
+  test(source + " structured video dimensions preserve the owner and playback pair", () => {
+    const context = createBrowserContext();
+    for (const file of ["source-adapter-runtime.js", "bounded-capture-policy.js", "media-post-processor.js",
+      path.join("adapters", source + "-adapter.js")]) runScript(context, file);
+    const cache = context.AkuSourceAdapters.get(source).structuredMediaEvidence.runtime();
+    const samples = [[720, 720], ["720.5", 721], [1.49, 1], [0, 0], [-1, 0], ["", 0], [null, 0],
+      [undefined, 0], [NaN, 0], [Infinity, 0], [8191.5, 8192], [8192, 8192], [8193, 8192]];
+    for (const [input, expected] of samples) {
+      const video = { kind: "video", posterUrl, playbackUrl, width: input, height: 360 };
+      assert.equal(cache.ingestStructured([{ candidateId: owner, media: [
+        video, { ...video, width: 640, height: input, playbackUrl: playbackUrl + "?second=1" },
+      ] }]), 1);
+      const [first, second] = cache.lookup(owner);
+      assert.deepEqual([first.width, first.height, second.width, second.height], [expected, 360, 640, expected]);
+      assert.deepEqual([first.posterUrl, first.playbackUrl, second.playbackUrl],
+        [posterUrl, playbackUrl, playbackUrl + "?second=1"]);
+      assert.equal(cache.lookup(owner + "9").length, 0);
+    }
+  });
+}
+
 test("feed identity remains available without freshness verification", () => {
   const context = createBrowserContext();
   runScript(context, "source-adapter-runtime.js");

@@ -47,6 +47,22 @@ test("fetch observation emits only sanitized owning and quoted Tweet evidence wi
   }
 });
 
+test("X response dimensions truncate fractions and cap each owner's media independently", async () => {
+  const outer = photo("outer"), quoted = photo("quoted");
+  outer.original_info = { width: "720.9", height: 8193 };
+  quoted.original_info = { width: 640, height: 360.8 };
+  const payload = timelinePayload({ outerId: "12345", outerMedia: outer, quotedId: "67890", quotedMedia: quoted });
+  const harness = installHarness(async () => jsonResponse(payload, HOME_URL));
+  try {
+    await globalThis.fetch(HOME_URL);
+    await settle();
+    assert.deepEqual(harness.messages[0].candidates.map(({ candidateId, media }) =>
+      [candidateId, media[0].width, media[0].height]), [["x:status:12345", 720, 8192], ["x:status:67890", 640, 360]]);
+  } finally {
+    harness.restore();
+  }
+});
+
 test("response evidence emits each Tweet owner's avatar separately from post media", async () => {
   const payload = timelinePayload({
     outerId: "12456",
