@@ -406,7 +406,7 @@ test("initial background X capture retains hydration while continuation uses fee
   assert.match(worker, /readinessPolicy\.activateWhenBackground === true && backgroundAtDispatch/);
   assert.match(
     worker,
-    /if \(readinessPolicy\.activateWhenBackground === true && backgroundAtDispatch\) \{[\s\S]*?await activate\(\);[\s\S]*?waitForSourceReady\([\s\S]*?\{ requireVisualHydration \}/,
+    /if \(readinessPolicy\.activateWhenBackground === true && backgroundAtDispatch\) \{[\s\S]*?await activate\(\);[\s\S]*?waitForSourceReady\([\s\S]*?\{ requireVisualHydration, revealCandidate \}/,
   );
   assert.match(worker, /const requireVisualHydration = options\.requireVisualHydration \?\? sourceRequiresVisualHydration\(source\)/);
   assert.match(worker, /const requireVisualHydration = captureRequiresVisualHydration\(\{/);

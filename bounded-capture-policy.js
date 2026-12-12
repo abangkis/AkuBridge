@@ -16,6 +16,26 @@
     maxQualityRetrySettleMs: 1_000,
   });
 
+  // Only an already-filtered, offscreen candidate can justify moving the
+  // viewport. Successful scrolling is never evidence of capture readiness.
+  function canRevealCandidate(sample) {
+    return sample?.state === "feed_hydrating" && sample.documentReadyState === "complete" &&
+      sample.feedRootPresent === true && sample.loadingIndicator === false && !sample.availability &&
+      sample.selectorCandidateCount > 0 && sample.visibleSelectorCandidateCount === 0 &&
+      sample.windowVisibleSelectorCandidateCount === 0 && sample.visibleStructuralCandidateCount > 0 &&
+      sample.candidateRejections?.visibleRejected === sample.visibleStructuralCandidateCount;
+  }
+
+  function readinessScrollDistance(rect, viewport) {
+    const height = viewport.bottom - viewport.top;
+    if (!(height > 0 && rect.width > 0 && rect.height > 0 && rect.top >= viewport.bottom &&
+          rect.right > viewport.left && rect.left < viewport.right)) return 0;
+    const distance = Math.min(2 * height, rect.top - viewport.top - 24);
+    // Do not move at all if the bounded step cannot expose the candidate.
+    return Number.isFinite(distance) && distance > 0 &&
+      rect.top - distance <= viewport.bottom - Math.min(rect.height, height / 4) ? distance : 0;
+  }
+
   function normalizeCapturePlan(payload = {}) {
     const acquisitionRound = clampInteger(payload.acquisitionRound, 1, 2, 1);
     const sameTabMutationAllowed =
@@ -24,7 +44,8 @@
       payload.sameTabMutationAllowed === true;
     return Object.freeze({
       source: payload.source,
-      scrolls: clampInteger(payload.scrolls, 0, limits.maxScrolls, 0),
+      scrolls: Math.max(0, clampInteger(payload.scrolls, 0, limits.maxScrolls, 0) -
+        (payload.sourceReadiness?.candidateScroll?.reserved === true ? 1 : 0)),
       scrollFraction: clampNumber(
         payload.scrollFraction,
         limits.minScrollFraction,
@@ -517,6 +538,8 @@
 
   globalThis.AkuBoundedCapturePolicy = Object.freeze({
     limits,
+    canRevealCandidate,
+    readinessScrollDistance,
     normalizeCapturePlan,
     countNewCandidates,
     hasChangedVisibleFeed,

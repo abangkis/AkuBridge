@@ -1869,6 +1869,29 @@ test("recovery preserves foreign sessions, unrelated runs, user navigation and u
   }
 });
 
+test("managed readiness requires a live lease and a single unfocused, owned feed tab", async () => {
+  for (const windowIsolation of ["shared", "per_source"]) {
+    const chrome = fakeChrome();
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    const { tab } = await runtime.prepare("x", { leaseId: "cold", windowIsolation });
+    const win = chrome.windowsById.get(tab.windowId);
+    const current = win.tabs.find(t => t.id === tab.id);
+    current.status = "complete";
+    const check = () => runtime.withManagedFeed("x", "cold", tab.id, t => t.id);
+    assert.equal(await check(), tab.id);
+    assert.equal(await runtime.withManagedFeed("x", "wrong", tab.id, assert.fail), null);
+    assert.equal(await runtime.withManagedFeed("x", "cold", 11, assert.fail), null);
+    chrome.focusedWindowId = win.id;
+    assert.equal(await check(), null);
+    chrome.focusedWindowId = 1;
+    chrome.addTab(win.id, "https://example.com/", 999);
+    assert.equal(await check(), null);
+    await chrome.tabs.remove(999);
+    current.pendingUrl = "https://x.com/other";
+    await assert.rejects(check(), { code: "cleanup_pending" });
+  }
+});
+
 async function isolatedLinkedIn() {
   const chrome = fakeChrome();
   const runtime = createManagedCaptureWindowRuntime(chrome);

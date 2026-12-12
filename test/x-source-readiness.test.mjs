@@ -118,7 +118,7 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
     },
     Element: Article,
     getComputedStyle: () => ({ opacity: "1", visibility: "visible", display: "block" }),
-    chrome: { runtime: { onMessage: { addListener: (listener) => { receive = listener; } } } },
+    chrome: { runtime: { id: "fixture", onMessage: { addListener: (listener) => { receive = listener; } } } },
     AkuCaptureQualityPolicy: {},
     AkuSourceFreshnessRuntime: {},
     AkuMediaAcquisitionEngine: {},
@@ -140,6 +140,14 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
     return result.readiness;
   };
   probe.extract = (article) => context.extractFixtureBlock(article, "x", 4_000, context.window);
+  probe.view = window;
+  probe.document = document;
+  probe.reveal = (fields = {}, sender = { id: "fixture" }) => {
+    let result;
+    receive({ type: "AKU_BROWSER_REVEAL_READY_CANDIDATE", source: "x", feedUrl: "https://x.com/home",
+      deadline: Date.now() + 5000, ...fields }, sender, value => { result = value; });
+    return result;
+  };
   probe.discover = () => context.AkuSourceAdapters.get("x").discoverCandidates({ uniqueElements: nodes => [...new Set(nodes)] });
   return probe;
 }
@@ -251,7 +259,7 @@ test("failed X article projects bounded descendant link categories without treat
   assert.equal(probe(true).layout.samples[0].articleLinks.complete, false);
 });
 
-test("Home article admits only a single primary status corroborated by its header profile", () => {
+function homeArticle() {
   const owner = "https://x.com/fixture";
   const article = new Article({ wrapperHref: "/unused", author: "Fixture", profileHref: owner, text: "Owned text" });
   article.parentElement = { closest: () => null };
@@ -261,9 +269,14 @@ test("Home article admits only a single primary status corroborated by its heade
   article.authorAnchor.closest = selector => selector === "article" ? article : null;
   const link = (path, inBody = false) => ({ getAttribute: () => path, matches: () => true, parentElement: header,
     closest: selector => selector === "article" ? article : inBody && selector.includes("tweetText") ? article.body : null });
-  let links = [link("/fixture/status/123456"), link("/quoted/status/456789", true)];
+  const links = [link("/fixture/status/123456"), link("/quoted/status/456789", true)];
   const original = article.querySelectorAll.bind(article);
   article.querySelectorAll = selector => selector.includes('[data-href*="/status/"]') ? links : original(selector);
+  return { article, owner, link, links };
+}
+
+test("Home article admits only a single primary status corroborated by its header profile", () => {
+  const { article, owner, link, links } = homeArticle();
   const probe = createProbe([article], { sharedDOM: true });
   assert.equal(probe().state, "feed_ready");
   const block = probe.extract(article);
@@ -272,10 +285,76 @@ test("Home article admits only a single primary status corroborated by its heade
   assert.equal(block.author, "Fixture");
   links.push(link("/fixture/status/654321"));
   assert.equal(probe().state, "feed_hydrating");
-  links = [link("/other/status/123456")];
+  links.splice(0, links.length, link("/other/status/123456"));
   assert.equal(probe().state, "feed_hydrating");
-  links = [link("/fixture/status/123456/photo/1"), link("/fixture/status/123456", true)];
+  links.splice(0, links.length, link("/fixture/status/123456/photo/1"), link("/fixture/status/123456", true));
   assert.equal(probe().state, "feed_hydrating");
+});
+
+function offscreenFeed() {
+  const tops = [178, 793, 1534, 1911, 2090, 2229, 2340, 2460];
+  const cards = [[11, 22], [], [33, 44], [55], [66], [77], [], []].map(ids => {
+    const card = homeArticle();
+    card.links.splice(0, card.links.length, ...ids.map(id => card.link("/fixture/status/" + id)));
+    const { article } = card;
+    article.isConnected = true;
+    article.matches = article.body.matches = article.parentElement.matches = () => false;
+    return card;
+  });
+  const probe = createProbe(cards.map(c => c.article), { sharedDOM: true });
+  const moves = [];
+  Object.assign(probe.view, { innerHeight: 917, scrollX: 0, scrollY: 0,
+    scrollTo(x, y) { moves.push(y); this.scrollY = y; } });
+  probe.document.hasFocus = () => false;
+  cards.forEach(({ article }, i) => {
+    article.getBoundingClientRect = () => {
+      const top = tops[i] - probe.view.scrollY;
+      return { top, bottom: top + 96, left: 210, right: 776, height: 96, width: 566 };
+    };
+  });
+  return { probe, moves, cards, tops };
+}
+
+test("managed readiness reveals the nearest eligible article without admitting ambiguous visible cards", () => {
+  const { probe, moves } = offscreenFeed();
+  const first = probe(true);
+  assert.equal(first.state, "feed_hydrating");
+  assert.equal(first.structuralCandidateCount, 8);
+  assert.equal(first.selectorCandidateCount, 3);
+  assert.equal(first.sharedDOMShadow.rejections.missing_identity, 2);
+  assert.equal(first.visibleSelectorCandidateCount, 0);
+  assert.deepEqual(moves, []);
+  assert.equal(probe.reveal().moved, true);
+  assert.deepEqual(moves, [1834]);
+  const after = probe();
+  assert.equal(after.state, "feed_ready");
+  assert.equal(after.visibleSelectorCandidateCount, 3);
+  assert.equal(probe.reveal().moved, false);
+  assert.equal(moves.length, 1);
+});
+
+test("a reveal rechecks live identity, geometry, focus, route and sender before scrolling", () => {
+  for (const change of [
+    f => { f.probe.document.hasFocus = () => true; },
+    f => { f.probe.view.top = {}; },
+    f => { f.probe.view.location.pathname = "/search"; },
+    f => { f.probe.document.readyState = "loading"; },
+    f => { f.tops.fill(5000, 3); },
+    f => { for (const { article } of f.cards.slice(3)) article.isConnected = false; },
+    f => { for (const { article } of f.cards.slice(3)) article.checkVisibility = () => false; },
+    f => { for (const { links, link } of f.cards.slice(3, 6)) links.push(link("/fixture/status/888")); },
+  ]) {
+    const f = offscreenFeed();
+    assert.equal(f.probe().state, "feed_hydrating");
+    change(f);
+    assert.equal(f.probe.reveal().moved, false);
+    assert.deepEqual(f.moves, []);
+  }
+  const { probe, moves } = offscreenFeed();
+  assert.equal(probe.reveal({ deadline: 1 }).moved, false);
+  assert.equal(probe.reveal({}, { id: "fixture", tab: { id: 1 } }).moved, false);
+  assert.equal(probe.reveal({}, { id: "other" }).moved, false);
+  assert.deepEqual(moves, []);
 });
 
 test("visible X placeholders remain structural candidates and do not mark the feed ready", () => {

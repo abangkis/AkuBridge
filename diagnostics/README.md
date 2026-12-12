@@ -63,6 +63,17 @@ controllers.
   are counted in the sample. Only counts and categories leave the document.
   Older traces omit these additive fields. An absent layout means no sample was
   available. A busy marker is an observation, not proof of a placeholder.
+- `readinessCandidateScroll` in capture coverage (or `readiness.candidateScroll`
+  in failure details) records one optional reveal attempt. It uses
+  `AkuDiagnosticRecorder` and reports candidate and rejection counts before
+  scrolling. `requested` means the page requested movement. Only the next
+  readiness probe can establish success. A lost response (`unconfirmed`)
+  conservatively spends one scroll, as does `requested`. A rejected ownership
+  check (`not_authorized`) or no eligible target (`no_target`) spends none.
+  Sources opt in through `readiness.revealCandidate`. The first catch-up round
+  may move a single unfocused managed feed by at most two viewport heights
+  within its existing deadline. Subsequent rounds and shared tabs never use
+  this recovery.
 
 The same classic-script files load in isolated content worlds and are imported
 for their initialization by the MV3 worker. Source registration and dynamic

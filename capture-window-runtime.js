@@ -42,6 +42,19 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       return releaseLease(leaseId);
     }),
     journalStatus: () => serialize(() => cleanup.maintenanceStatus()),
+    withManagedFeed: (source, leaseId, tabId, operation) => serialize(async () => {
+      if (!leaseId || !Number.isInteger(tabId)) return null;
+      await cleanup.assertReady(source, leaseId);
+      const state = await loadState(chromeApi);
+      if (!state.ownedByBridge || state.leaseId !== leaseId) return null;
+      const surface = managedSurfaces(state).find(s => s.bindings[source] === tabId);
+      if (!surface) return null;
+      const ledger = await loadLedger(chromeApi);
+      const saved = ledger.surfaces.find(s => s.windowId === surface.windowId);
+      if (saved?.leaseId !== leaseId || saved.bindings[source] !== tabId) return null;
+      const current = await isolatedFeedTab(chromeApi, source, { windowId: surface.windowId, tabId });
+      return current ? operation(current.tab) : null;
+    }),
     journalPreview: () => serialize(() => cleanup.maintenancePreview()),
     archiveJournal: token => serialize(() => cleanup.archiveClosed(token)),
     prepare: (...args) => serialize(async () => {

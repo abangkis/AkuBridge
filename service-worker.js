@@ -1,4 +1,5 @@
 import { createBridgeTiming } from "./diagnostics/bridge-timing.js";
+import { createReadinessScroll } from "./managed-readiness-scroll.js";
 import { reportWorkerIssue } from "./diagnostics/worker-operations.js";
 import { createHeartbeatDelivery } from "./heartbeat-delivery.js";
 import { createCaptureSurfaceReporter } from "./capture-surface-reporting.js";
@@ -1213,6 +1214,8 @@ async function dispatchMediaRecapture(message) {
 }
 
 async function captureWithSourceTabRecovery(command) {
+  const readinessScroll = command.type === "collect_visible"
+    ? createReadinessScroll(command.payload, sourceDefinition(command.payload.source)?.readiness) : null;
   const diagnoseNavigation = command.payload.source === "x" && !command.payload.targetUrl &&
     (command.payload.acquisitionRound ?? 1) === 1;
   const diagnoseRecaptureRoute = command.type === "recapture_media" &&
@@ -1238,7 +1241,9 @@ async function captureWithSourceTabRecovery(command) {
         command.payload.foregroundAuthorized === true,
         command.payload.sourceHydrationTimeoutMs,
         command.payload.acquisitionRound,
+        readinessScroll,
       );
+      if (readinessScroll?.evidence) prepared.readiness.candidateScroll = readinessScroll.evidence;
       const observation = await capturePreparedSource(command, prepared, attempt);
       if (diagnoseNavigation) {
         observation.coverage.windowedNavigation = windowedNavigationForTab(
@@ -1551,6 +1556,7 @@ async function findOrOpenSourceTab(
   foregroundAuthorized = false,
   requestedHydrationTimeoutMs = null,
   acquisitionRound = 1,
+  readinessScroll = null,
 ) {
   const visibilityPlan = planCaptureVisibility({
     policy: requestedVisibilityPolicy,
@@ -1621,6 +1627,7 @@ async function findOrOpenSourceTab(
               managed.opened,
               {
                 ownership: "managed",
+                readinessScroll,
                 captureVisibilityPolicy: visibilityPlan.policy,
                 captureVisibilityMode: "managed_window",
                 workingTabPreserved: true,
@@ -1812,6 +1819,7 @@ async function findOrOpenSourceTab(
     }
     const prepared = await prepareSourceTab(tab, source, opened, {
       ownership: "managed",
+      readinessScroll,
       captureVisibilityPolicy: visibilityPlan.policy,
       captureVisibilityMode: "managed_window_adaptive",
       recoverHiddenFeed: isolatedFeed && opened && acquisitionRound === 1 ? managed.recoverHiddenFeed : null,
@@ -2049,6 +2057,18 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
     return false;
   };
   let readiness = options.prevalidatedReadiness ?? null;
+  const revealCandidate = options.ownership === "managed" && options.readinessScroll
+    ? (sample, elapsed, deadline) => options.readinessScroll.attempt(sample, elapsed, deadline,
+      (leaseId, reserve) => managedCaptureWindow.withManagedFeed(source, leaseId, tab.id, async current => {
+        if (current.windowId !== tab.windowId || !isCanonicalFeedUrl(current.url, source)) return null;
+        const pinned = await pinFeedDocument(current, source, opened);
+        if (Date.now() + 250 >= deadline) return null;
+        lease = pinned;
+        reserve();
+        return chrome.tabs.sendMessage(tab.id, {
+          type: "AKU_BROWSER_REVEAL_READY_CANDIDATE", source, feedUrl: pinned.boundUrl, deadline,
+        }, { documentId: pinned.feedDocumentId });
+      })) : null;
   const readinessPolicy = sourceDefinition(source)?.readiness ?? {};
   const hydrationTimeoutMs = sourceHydrationTimeout(source, options.hydrationTimeoutMs);
   const initialTimeoutMs = Math.min(
@@ -2071,14 +2091,14 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
       tab.id,
       source,
       initialTimeoutMs,
-      { requireVisualHydration },
+      { requireVisualHydration, revealCandidate },
     );
   } else {
     readiness = await waitForSourceReady(
       tab.id,
       source,
       initialTimeoutMs,
-      { requireVisualHydration, detectHiddenFeed: Boolean(options.recoverHiddenFeed) },
+      { requireVisualHydration, revealCandidate, detectHiddenFeed: Boolean(options.recoverHiddenFeed) },
     );
   }
   if (retryAfterActivationMs && readiness.state !== "feed_ready" &&
@@ -2097,6 +2117,7 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
     if (firstSample) readiness.pageContext = { start: firstSample, end: readiness.pageContext?.end ?? null };
   }
   const { pageContext } = readiness;
+  if (options.readinessScroll?.evidence) readiness.candidateScroll = options.readinessScroll.evidence;
   delete readiness.pageContext;
   readiness.waitMs = Date.now() - startedAt;
   const captureReady = isSourceCaptureReady(readiness);
@@ -2269,7 +2290,7 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false, detectHiddenFeed = false } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false, revealCandidate = null } = {},
 ) {
   const startedAt = Date.now();
   let inPageRecoveryAttempted = false;
@@ -2298,6 +2319,8 @@ async function waitForSourceReady(
     if (!inPageRecoveryAttempted && latest.recoveryHint?.inPageAction) {
       inPageRecoveryAttempted = true;
       await recoverSourceReadiness(tabId, source, latest).catch(() => null);
+    } else if (!inPageRecoveryAttempted && revealCandidate) {
+      await revealCandidate(latest, Date.now() - startedAt, startedAt + timeoutMs);
     }
     await delay(250);
   }

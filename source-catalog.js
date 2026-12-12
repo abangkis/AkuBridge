@@ -18,7 +18,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     structuredMediaCollector: "x_response",
     structuredMediaPayloadField: "xStructuredMediaEvidence",
     hydration: Object.freeze({ defaultTimeoutMs: 12_000, minTimeoutMs: 7_000, maxTimeoutMs: 17_000 }),
-    readiness: Object.freeze({ initialTimeoutMs: 12_000, activateWhenBackground: true }),
+    readiness: Object.freeze({ initialTimeoutMs: 12_000, activateWhenBackground: true, revealCandidate: true }),
     captureRecovery: Object.freeze({
       managedLoad: "recreate_managed_once",
       managedReadiness: "adapter_directed",

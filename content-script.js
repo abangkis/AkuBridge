@@ -81,6 +81,20 @@
       sendResponse({ ok: true, readiness });
       return false;
     }
+    if (message?.type === "AKU_BROWSER_REVEAL_READY_CANDIDATE") {
+      let moved = false;
+      if (_sender?.id && _sender.id === chrome.runtime.id && !_sender.tab && Date.now() < message.deadline &&
+          window === window.top && !document.hasFocus() && location.href === message.feedUrl &&
+          globalThis.AkuSourceFeedRoutes.matchesManagedFeed(message.source, location.href)) {
+        // Recompute the filtered set synchronously in the pinned document.
+        // A previous probe cannot supply a selector, element or scroll distance.
+        probeSourceReadiness(message.source, false, false, (adapter, context, candidates) => {
+          if (Date.now() < message.deadline) moved = scrollNextEligibleCandidateIntoView(adapter, context, candidates);
+        });
+      }
+      sendResponse({ ok: true, moved });
+      return false;
+    }
     if (message?.type === "AKU_BROWSER_RECOVER_SOURCE_READINESS") {
       const challenge = detectXAccessChallenge(message.source);
       if (challenge) {
@@ -289,7 +303,7 @@
     }
   }
 
-  function probeSourceReadiness(source, captureLayout = false, passive = false) {
+  function probeSourceReadiness(source, captureLayout = false, passive = false, reveal = null) {
     if (!sourceMatchesPage(source)) {
       return {
         ...readiness("wrong_page", source, 0, 0, false, false),
@@ -400,6 +414,9 @@
         missingMediaOrQuote: visibleRejections.filter((rejection) => rejection.missingMediaOrQuote).length,
         missingPermalink: visibleRejections.filter((rejection) => rejection.missingPermalink).length,
       };
+      if (reveal && !passive && capturePolicy.canRevealCandidate(result)) {
+        reveal(adapter, scrollContext, candidates);
+      }
     }
     return {
       ...result,
@@ -869,6 +886,9 @@
         ],
         sourceReadinessState: payload.sourceReadiness?.state ?? null,
         sourceReadinessWaitMs: payload.sourceReadiness?.waitMs ?? 0,
+        ...(payload.sourceReadiness?.candidateScroll && {
+          readinessCandidateScroll: payload.sourceReadiness.candidateScroll,
+        }),
         sourceSelectorCandidateCount:
           payload.sourceReadiness?.selectorCandidateCount ?? 0,
         sourceVisibleSelectorCandidateCount:
@@ -1994,12 +2014,26 @@
     scrollContext.scrollTop += top;
   }
 
-  function scrollNextEligibleCandidateIntoView(adapter, scrollContext) {
+  function scrollNextEligibleCandidateIntoView(adapter, scrollContext, verified = null) {
+    const viewport = scrollContext === window
+      ? { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
+      : scrollContext.getBoundingClientRect();
+    if (verified) {
+      let distance = Infinity;
+      for (const candidate of verified) {
+        if (!candidate.isConnected || (scrollContext !== window && !scrollContext.contains(candidate))) continue;
+        if (candidate.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
+        const style = getComputedStyle(candidate);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+        const step = capturePolicy.readinessScrollDistance(candidate.getBoundingClientRect(), viewport);
+        if (step > 0) distance = Math.min(distance, step);
+      }
+      if (!Number.isFinite(distance)) return false;
+      scrollByContext(scrollContext, distance);
+      return true;
+    }
     const discovery = adapter.discoverCandidates({ uniqueElements });
     const candidates = uniqueElements(discovery.candidates ?? []);
-    const viewport = scrollContext === window
-      ? { top: 0, bottom: window.innerHeight }
-      : scrollContext.getBoundingClientRect();
     const target = candidates.find((candidate) => {
       const rect = candidate.getBoundingClientRect();
       return rect.top >= viewport.bottom - 2 && rect.height > 0 && rect.width > 0;
