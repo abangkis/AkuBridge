@@ -10,8 +10,6 @@ export const BRIDGE_ID = "aku-bridge-chrome-mv3-v0";
 export const BRIDGE_CONTRACT_VERSION = "aku-browser.bridge.v2";
 export const BRIDGE_PROTOCOL_MAJOR = 2;
 export const BRIDGE_PROTOCOL_MINOR = 0;
-// Pinned separately for the cross-repository release identity check.
-export const SIDECAR_BOOTSTRAP_VERSION = "0.9.0";
 
 export function createBridgeCapabilities(manifest) {
   const extensionVersion = manifest.version_name || manifest.version;
