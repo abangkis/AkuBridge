@@ -167,3 +167,55 @@ worker restart, unverified cleanup, missing diagnostics, correlation, bounds,
 late progress and preservation of the capture response deadline. The Instagram
 DOM fixture runner separately verifies real content entry points and sanitized
 push progress without authenticated browsing or live capture.
+
+## Passive capture in development
+
+With a development bridge and an idle split runtime, send an authenticated
+`POST /api/split-capture/actions` with `type` set to `open_source`, a catalog
+`source`, and a fresh `requestId` of `passive_capture_` followed by 32 lowercase
+hex digits. Allow at least 45 seconds. Use existing source permissions only.
+The reserved marker is honored only in development. Ordinary Open Source
+requests retain their previous behavior.
+
+Restore the new minimized window manually for a foreground comparison. Leave
+it untouched until the response arrives, then close only the test window.
+`result.diagnostic` contains relative times, top-level route categories,
+focus, page signals, and counts from up to eight viewport candidates per
+sample. A preload iframe is separate from a top-level route change. The probe
+does not click, scroll, recover links, collect media, or submit Timeline items.
+A direct link count of zero does not indicate failure of interactive recovery.
+The observation budget is 35 seconds, sampled roughly every 500 ms.
+
+### Foreground experiments
+
+In development, replace the passive prefix with `freshness_capture_` or
+`permalinks_capture_` for one experiment per fresh window. These windows open
+in the foreground. Each experiment waits up to 25 seconds for an active, visible and
+focused feed with `feed_ready`. Freshness runs the new-tab wake policy
+and may reveal pending content. Permalink recovery may open the adapter's
+menus and embed dialogs on up to eight visible cards with missing links.
+Neither stage runs the other. Sampling pauses during the stage, while tab
+route events and synthetic click categories remain observable. Check
+`execution` for the outcome and elapsed timestamps, including interruptions.
+No execution means the foreground readiness gate was never satisfied.
+
+Use `combined_capture_` for the explicit sequence of freshness, permalink
+recovery, and text expansion with restoration in one window. Each step
+rechecks focus. Expansion is restricted to the same visible DOM cards
+observed during recovery. Inspect `execution.stages` for per-step timing,
+clicks and outcomes. A completed step can have zero eligible cards or no
+collapsed text. The experiment never scrolls or writes Timeline items.
+
+Use `expansion_capture_` to isolate text expansion without freshness or
+permalink recovery. This diagnostic observes control availability for four
+seconds and waits up to seven seconds if no control appears. The
+`controlWait` times are relative to the beginning of that observation.
+The shared `text-expansion.js` recorder samples before
+and after the normal adapter check, after 750 ms on failure when the budget
+allows, and after restoration on success. Per-card times are relative to
+the start of that card. DOM, inner and adapter counts are code points.
+Geometry estimates non-whitespace code points outside CSS clipping and
+inside the viewport using character range centers. It excludes controls,
+caps work at 128 text nodes and 4096 code points, and cannot detect
+occluding overlays. Check completeness and truncation before comparing
+samples. No text, selectors, URLs or rectangles are included in the report.

@@ -11,6 +11,7 @@
       hostnames: Object.freeze(["www.linkedin.com"]),
       canonicalFeedPath: /^\/feed\/?$/,
       managedFeedRedirectPath: /^\/feed\/foryou\/?$/,
+      preloadPath: /^\/preload\/?$/,
     }),
     facebook: Object.freeze({
       feedUrl: "https://www.facebook.com/",

@@ -9,6 +9,8 @@ import "./diagnostics/bridge-contract.js";
 import "./diagnostics/chrome-transport.js";
 import "./diagnostics/x-reply.js";
 import { openSourceWindow } from "./source-window-runtime.js";
+import { isPassiveCaptureRequest, observeCapture } from "./diagnostics/passive-capture.js";
+import { requestedStage, runForegroundStage } from "./diagnostics/foreground-stage.js";
 import {
   chooseSourceTab,
   expectedFeedUrl,
@@ -213,7 +215,24 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, captureHostOnlyRet
   ping: async () => ({ capabilities: await bridgeCapabilitiesWithSourceAccess(), extensionOrigin: chrome.runtime.getURL("").replace(/\/$/, "") }),
   capture_journal: captureJournalOperation,
   probe_source_sessions: async () => reloadCoordinator.run(async () => ({ sessions: await probeSourceSessions() })),
-  open_source: async (a, c) => reloadCoordinator.run(() => openSourceFeed(a.source, true, c.sourceIntent)),
+  open_source: async (action, context) => reloadCoordinator.run(async () => {
+    const stage = requestedStage(action, BRIDGE_DEPLOYMENT);
+    if (!stage && !isPassiveCaptureRequest(action, BRIDGE_DEPLOYMENT)) {
+      return openSourceFeed(action.source, true, context.sourceIntent);
+    }
+    const source = action.source;
+    const definition = sourceDefinition(source);
+    if (!context.sourceIntent || !definition || !await sourceAccessGranted(chrome, source)) {
+      throw new Error("Diagnostic capture requires a tracked source window and existing source access.");
+    }
+    const tab = await openSourceWindow(chrome, definition.feedUrl, {
+      ...context.sourceIntent, startMinimized: !stage,
+    });
+    const diagnostic = await observeCapture(chrome, tab, source, stage
+      ? (elapsed, exited) => runForegroundStage(chrome, tab, source, stage, elapsed, exited)
+      : null);
+    return { source, state: "source_opened", diagnostic };
+  }),
   open_native_post: async (a, c) => reloadCoordinator.run(() => openNativePostInReaderWindow(a.source, a.url, c.readerIntent)),
   revoke_source_access: async () => ({ grantedSources: (await revokeAllSourceAccess(chrome))?.grantedSources ?? [] }),
   configure_background: async (_a, c) => {
@@ -1267,6 +1286,9 @@ async function captureWithSourceTabRecovery(command) {
         emptyObservationRecovery: sourcePolicy?.captureRecovery?.emptyObservation ?? null,
       });
       if (!retry) {
+        if (prepared?.pageContext) {
+          error.details = { ...error.details, pageContext: prepared.pageContext };
+        }
         if (diagnoseNavigation) {
           error.details = {
             ...error.details,
@@ -1404,6 +1426,9 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
         ),
       })).response
     : await collectFromTabWithDeadline(prepared.tab.id, payload);
+  if (response?.pageSample) {
+    prepared.pageContext = { start: prepared.pageContext?.start ?? null, end: response.pageSample };
+  }
   if (!response?.ok) {
     if (response?.code === "challenge_required") {
       const challengeCategory = accessChallengeCategory(response.challengeCategory);
@@ -1804,7 +1829,7 @@ async function findReadyReusableSourceTab(source) {
     .slice(0, 3);
   const expected = bridgeCapabilities();
   for (const tab of candidates) {
-    const readiness = await probeSourceReadiness(tab.id, source).catch(() => null);
+    const readiness = await probeSourceReadiness(tab.id, source, true).catch(() => null);
     if (
       readiness?.runtimeRevision === expected.runtimeRevision &&
       readiness?.adapterVersion === expected.adapterVersions[source] &&
@@ -1813,7 +1838,9 @@ async function findReadyReusableSourceTab(source) {
       readiness.visualHydrationReady === true &&
       Number(readiness.visibleSelectorCandidateCount ?? 0) > 0
     ) {
-      return { tab, readiness };
+      const { pageSample, ...ready } = readiness;
+      if (pageSample) ready.pageContext = { start: pageSample, end: pageSample };
+      return { tab, readiness: ready };
     }
   }
   return null;
@@ -1992,8 +2019,12 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
   if (retryAfterActivationMs && readiness.state !== "feed_ready" &&
       readiness.state !== "challenge_required") {
     await activate();
+    const firstSample = readiness.pageContext?.start;
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs);
+    if (firstSample) readiness.pageContext = { start: firstSample, end: readiness.pageContext?.end ?? null };
   }
+  const { pageContext } = readiness;
+  delete readiness.pageContext;
   readiness.waitMs = Date.now() - startedAt;
   const captureReady = isSourceCaptureReady(readiness);
   const structuredFeedResult = !captureReady
@@ -2007,6 +2038,7 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
     const details = source === "x"
       ? { source, windowedNavigation: windowedNavigationForTab(windowedNavigation, opened) }
       : { source };
+    if (pageContext) details.pageContext = pageContext;
     if (readiness.state === "source_unavailable") {
       throw new AkuBridgeError(
         "source_unavailable",
@@ -2067,6 +2099,7 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
     lease,
     opened,
     backgroundAtDispatch,
+    pageContext,
     freshnessBackgroundAtDispatch: options.passiveReadyReuse === true
       ? false
       : backgroundAtDispatch,
@@ -2165,6 +2198,7 @@ async function waitForSourceReady(
 ) {
   const startedAt = Date.now();
   let inPageRecoveryAttempted = false;
+  let startSample = null;
   let latest = {
     state: "page_shell",
     selectorCandidateCount: 0,
@@ -2178,6 +2212,7 @@ async function waitForSourceReady(
   };
   while (Date.now() - startedAt < timeoutMs) {
     latest = await probeSourceReadiness(tabId, source, true);
+    startSample ??= latest.pageSample;
     if (latest.state === "feed_ready" && (
       !requireVisualHydration || latest.visualHydrationReady === true
     )) break;
@@ -2189,7 +2224,9 @@ async function waitForSourceReady(
     }
     await delay(250);
   }
-  return { ...latest, waitMs: Date.now() - startedAt };
+  const { pageSample, ...readiness } = latest;
+  if (startSample) readiness.pageContext = { start: startSample, end: pageSample ?? null };
+  return { ...readiness, waitMs: Date.now() - startedAt };
 }
 
 async function recoverSourceReadiness(tabId, source, readiness) {

@@ -39,8 +39,40 @@
       sendResponse({ ok: true, diagnostics: globalThis.__akuBrowserCaptureProgress });
       return false;
     }
+    if (message?.type === "AKU_BROWSER_DIAGNOSTIC_STEP") {
+      runDiagnosticStep(message).then(value => sendResponse({ ok: true, value }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+    if (message?.type === "AKU_BROWSER_PASSIVE_SAMPLE") {
+      const source = message.source;
+      const diagnostics = globalThis.AkuPageDiagnostics;
+      if (window.top !== window || window.location.protocol !== "https:" ||
+          !["feed", "feed_variant"].includes(diagnostics.route(source, window.location))) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const readiness = probeSourceReadiness(source, false, true);
+      const page = globalThis.AkuPageDiagnostics.sample(window, source, isVisibleInViewport,
+        readiness.windowVisibleSelectorCandidateCount);
+      sendResponse({ ok: true, adapterVersion: readiness.adapterVersion, sample: {
+        state: readiness.state, visible: document.visibilityState === "visible",
+        documentFocused: document.hasFocus(), candidates: readiness.selectorCandidateCount,
+        cards: readiness.passiveCards ?? null, page,
+        preloadFrame: Array.from(document.querySelectorAll("iframe[src]")).slice(0, 24).some(frame => {
+          try { return diagnostics.route(source, new URL(frame.src)) === "preload"; }
+          catch { return false; }
+        }),
+      } });
+      return false;
+    }
     if (message?.type === "AKU_BROWSER_PROBE_SOURCE_READY") {
       const readiness = probeSourceReadiness(message.source, message.captureLayout === true);
+      if (message.captureLayout) {
+        const page = globalThis.AkuPageDiagnostics?.sample(window, message.source, isVisibleInViewport,
+          readiness.windowVisibleSelectorCandidateCount);
+        if (page) readiness.pageSample = page;
+      }
       if (message.source === "x") {
         const navigation = readWindowedXNavigation();
         if (navigation) readiness.windowedNavigation = navigation;
@@ -97,9 +129,15 @@
     if (message?.type !== "AKU_BROWSER_COLLECT_VISIBLE") return undefined;
     const report = createCaptureReport(message.payload);
     collectBoundedObservation(message.payload, report.progress)
-      .then((observation) => sendResponse({ ok: true, observation }))
-      .catch((error) => sendResponse(challengeResponse(error)
-        ?? { ok: false, message: String(error?.message ?? error) }))
+      .then(observation => ({ ok: true, observation }))
+      .catch(error => challengeResponse(error) ?? { ok: false, message: String(error?.message ?? error) })
+      .then(response => {
+        if (message.payload.sourceReadiness) {
+          const page = globalThis.AkuPageDiagnostics?.sample(window, message.payload.source, isVisibleInViewport);
+          if (page) response.pageSample = page;
+        }
+        sendResponse(response);
+      })
       .finally(() => report.dispose());
     return true;
   };
@@ -140,7 +178,117 @@
     }
   }
 
-  function probeSourceReadiness(source, captureLayout = false) {
+  // Only the original visible cards can participate in the combined experiment.
+  const diagnosticBatches = new WeakMap();
+  async function runDiagnosticStep({ source, step, adapterVersion, batch }) {
+    const adapter = sourceAdapters.get(source);
+    const active = () => window.top === window && document.visibilityState === "visible" &&
+      document.hasFocus() && window.location.protocol === "https:" &&
+      ["feed", "feed_variant"].includes(globalThis.AkuPageDiagnostics.route(source, window.location)) &&
+      sourceMatchesPage(source);
+    if (adapter.version !== adapterVersion || !active()) throw new Error("Inactive diagnostic document");
+    assertNoXAccessChallenge(source);
+    if (step === "probe") return freshnessRuntime.probe(source);
+    let expansionAction = null;
+    const report = event => {
+      if (event.isTrusted) return;
+      const control = event.target.closest?.('button, [role="button"], [role="menuitem"], a[href]');
+      const label = control?.getAttribute("aria-label") || control?.textContent || "";
+      const expansionClick = expansionAction && adapter.contentExpansion?.buttonSelector &&
+        event.target.closest?.(adapter.contentExpansion.buttonSelector);
+      const kind = expansionClick ? expansionAction : (/\bembed this post\b/i.test(label) ? "embed"
+        : /\b(close|dismiss)\b/i.test(label) ? "close"
+        : control?.getAttribute("aria-haspopup") === "menu" || /\b(more|control menu)\b/i.test(label)
+          ? "menu" : control ? "button" : "other");
+      chrome.runtime.sendMessage({ type: "AKU_BROWSER_STAGE_CLICK", kind, focused: document.hasFocus() })
+        .catch(() => undefined);
+    };
+    window.addEventListener("click", report, true);
+    try {
+      if (step === "reveal") return await freshnessRuntime.reveal(source);
+      const isolated = step === "expansion";
+      if (!(isolated ? adapter.contentExpansion : ["permalinks", "expand"].includes(step) && adapter.recoverPermalinks) ||
+          probeSourceReadiness(source).state !== "feed_ready") throw new Error("Recovery unavailable");
+      let controlWait;
+      if (isolated) {
+        const started = performance.now();
+        // Match the previous wake observation window without running freshness.
+        controlWait = { firstControlMs: null, elapsedMs: 0, initial: null, final: null };
+        await waitForValue(() => {
+          if (!active()) throw new Error("Diagnostic lost focus");
+          const current = discoverSourceCandidates(source).candidates;
+          const scroll = getScrollContext(source, current);
+          const count = current.filter(card => isVisibleInViewport(card, scroll) && isVisibleInViewport(card, window))
+            .slice(0, Math.min(8, adapter.maxBlocksPerSnapshot ?? 8))
+            .filter(card => capturePrimitives.findExpansionButton(card, adapter, "more")).length;
+          controlWait.elapsedMs = Math.round(performance.now() - started);
+          controlWait.initial ??= count;
+          controlWait.final = count;
+          if (count) controlWait.firstControlMs ??= controlWait.elapsedMs;
+          return count > 0 && controlWait.elapsedMs >= 4000;
+        }, 28, 250);
+        if (!active() || probeSourceReadiness(source).state !== "feed_ready") throw new Error("Feed changed");
+      }
+      const { candidates } = discoverSourceCandidates(source);
+      const root = getScrollContext(source, candidates);
+      const cards = candidates.filter(card => isVisibleInViewport(card, root) && isVisibleInViewport(card, window))
+        .slice(0, Math.min(8, adapter.maxBlocksPerSnapshot ?? 8));
+      if (step === "expand" || isolated) {
+        if (!isolated && !batch) throw new Error("Missing diagnostic batch");
+        const results = [];
+        const deadline = Date.now() + 5000;
+        for (const card of cards) {
+          if (!isolated) {
+            if (diagnosticBatches.get(card) !== batch) continue;
+            diagnosticBatches.delete(card);
+          }
+          if (!active()) throw new Error("Diagnostic lost focus");
+          if (!card.isConnected || !isVisibleInViewport(card, window)) continue;
+          const trace = isolated ? globalThis.AkuExpansionDiagnostics.create(card, adapter,
+            root => readExpansionText(root, source, adapter)) : null;
+          trace?.sample("before");
+          expansionAction = "expand";
+          const expansion = await expandSourceContent(card, source, deadline, active);
+          const state = expansion.state;
+          if (!active()) throw new Error("Diagnostic lost focus");
+          trace?.sample("after");
+          expansionAction = null;
+          if (trace && state === "expand_failed" && Date.now() + 750 < deadline) {
+            await delay(750);
+            if (!active()) throw new Error("Diagnostic lost focus");
+            trace.sample("settled");
+          }
+          expansionAction = "restore";
+          const restore = await restoreSourceContent(expansion);
+          expansionAction = null;
+          if (expansion.expanded) trace?.sample("restored");
+          results.push({ state, expanded: expansion.expanded, restore,
+            ...(trace ? { diagnostic: trace.snapshot() } : {}) });
+          if (!active() || Date.now() >= deadline) break;
+        }
+        return { cards: results, controlWait };
+      }
+      if (batch) for (const card of cards) diagnosticBatches.set(card, batch);
+      const missing = cards.filter(card => !findPermalinkDetails(card, source, card.querySelector("time")));
+      const links = await adapter.recoverPermalinks(missing, Date.now() + 5000, {
+        findPermalinkDetails, isVisibleInViewport, diagnosticScrollRoot: root, diagnosticSnapshotIndex: 0,
+        diagnosticCandidateIndex: card => candidates.indexOf(card),
+        diagnosticMenuTracker: source === "linkedin" ? globalThis.AkuLinkedInRecoveryDiagnostics?.createMenuTracker?.() : null,
+        waitForValue: (read, attempts, interval) => waitForValue(() => {
+          if (!active()) throw new Error("Diagnostic lost focus");
+          return read();
+        }, attempts, interval),
+      });
+      return { candidates: cards.length, direct: cards.length - missing.length,
+        attempted: missing.filter(card => links.has(card)).length,
+        recovered: missing.filter(card => links.get(card)?.url).length,
+        blocked: missing.filter(card => links.get(card)?.blockerDiagnostic).length };
+    } finally {
+      window.removeEventListener("click", report, true);
+    }
+  }
+
+  function probeSourceReadiness(source, captureLayout = false, passive = false) {
     if (!sourceMatchesPage(source)) {
       return {
         ...readiness("wrong_page", source, 0, 0, false, false),
@@ -224,6 +372,20 @@
       visibleReadinessCandidates.length,
       assessment,
     );
+    if (passive && result.state === "feed_ready") {
+      const cards = windowVisibleCandidates.slice(0, 8);
+      const counts = { checked: cards.length, author: 0, text: 0, permalink: 0, authorAndText: 0 };
+      for (const card of cards) {
+        const author = compactText(adapter.findAuthor(card, { compactText }));
+        const text = structuredText(adapter.extractText?.(card, { compactText, structuredText }) ?? card);
+        const direct = findPermalinkDetails(card, source, card.querySelector("time"));
+        if (author) counts.author++;
+        if (text) counts.text++;
+        if (direct?.url) counts.permalink++;
+        if (author && text) counts.authorAndText++;
+      }
+      result.passiveCards = counts;
+    }
     if (captureLayout && !loginRequired && !availability &&
         ["feed_hydrating", "feed_not_visible", "feed_empty", "selector_mismatch", "page_shell", "loading"].includes(result.state)) {
       const layout = globalThis.AkuReadinessLayout?.sample({ view: window, scrollContext,
@@ -1496,7 +1658,13 @@
     };
   }
 
-  async function expandSourceContent(container, source, deadlineAt) {
+  function readExpansionText(root, source, adapter) {
+    return source === "x"
+      ? adapter.extractText(root, { compactText, structuredText })
+      : cleanExpandedText(structuredText(root));
+  }
+
+  async function expandSourceContent(container, source, deadlineAt, stillActive = null) {
     const adapter = sourceAdapters.get(source);
     if (!adapter.contentExpansion) return { state: "not_applicable", expanded: false };
     const identity = adapter.resolveIdentity?.(container);
@@ -1504,11 +1672,9 @@
     return capturePrimitives.expandContent({
       container,
       adapter,
-      readText: (root) => source === "x"
-        ? adapter.extractText(root, { compactText, structuredText })
-        : cleanExpandedText(structuredText(root)),
+      readText: root => readExpansionText(root, source, adapter),
       route: () => window.location.href,
-      canExpand: () => Date.now() < deadlineAt,
+      canExpand: () => Date.now() < deadlineAt && (!stillActive || stillActive()),
       deadlineAt,
       wait: delay,
     });

@@ -9,7 +9,8 @@ export const CAPTURE_DECISION_SCRIPTS = Object.freeze([
 ]);
 export const DIAGNOSTIC_SCRIPTS = Object.freeze([
   ...CAPTURE_DECISION_SCRIPTS, "diagnostics/bridge-contract.js", "diagnostics/chrome-transport.js",
-  "diagnostics/readiness-layout.js",
+  "diagnostics/readiness-layout.js", "source-feed-routes.js", "diagnostics/page-context.js",
+  "diagnostics/text-expansion.js",
 ]);
 export const X_REPLY_DIAGNOSTIC_SCRIPT = "diagnostics/x-reply.js";
 export const LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT = "diagnostics/linkedin-recovery.js";

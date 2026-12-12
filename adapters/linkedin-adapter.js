@@ -52,6 +52,7 @@
     contentExpansion: Object.freeze({
       buttonSelector: '[data-testid="expandable-text-button"]',
       restorable: true,
+      verifyTextOverflow: true,
       attempts: 10,
       intervalMs: 40,
     }),

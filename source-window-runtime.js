@@ -1,6 +1,7 @@
 // Only newly created source windows are touched. Native tracking precedes login.
 export async function openSourceWindow(chrome, url, intent) {
-  const window = await chrome.windows.create({ url: intent?.url ?? url, type: "normal", focused: true });
+  const placement = intent?.startMinimized ? { state: "minimized", focused: false } : { focused: true };
+  const window = await chrome.windows.create({ url: intent?.url ?? url, type: "normal", ...placement });
   const tab = window?.tabs?.[0];
   if (!intent) return tab;
   try {

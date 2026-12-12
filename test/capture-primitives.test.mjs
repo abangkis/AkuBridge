@@ -238,6 +238,138 @@ test("expandContent ignores quote controls, follows replaced content roots, and 
   assert.equal(expansion.state, "expanded_restored");
 });
 
+// The foreground traces showed that the body already exists before More
+// appears. Only its CSS clipping and the trailing control change on click.
+function clippedFixture({ height = 40, full = 400, size = 1032, pending = false, clock = Date } = {}) {
+  const context = vm.createContext({ URL, setTimeout, Date: clock });
+  for (const file of ["capture-primitives.js", "source-adapter-runtime.js", "adapters/linkedin-adapter.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(projectRoot, file), "utf8"), context, { filename: file });
+  }
+  const api = context.AkuCapturePrimitives;
+  const adapter = context.AkuSourceAdapters.get("linkedin");
+  const body = { nodeType: 3, nodeValue: "x".repeat(size) };
+  const box = { nodeType: 1, tagName: "DIV", childNodes: [body], isConnected: true,
+    clientWidth: 500, clientHeight: height, scrollHeight: full,
+    contains(node) { return this.childNodes.includes(node); } };
+  const model = { box, body, current: box, clicks: 0, waits: 0, route: "feed" };
+  const control = { nodeType: 1, tagName: "BUTTON", innerText: "More",
+    childNodes: [{ nodeType: 3, nodeValue: " More" }],
+    click() {
+      model.clicks++;
+      box.childNodes = [body];
+      box.clientHeight = full;
+      model.onClick?.();
+    } };
+  model.show = () => { box.childNodes = [body, { nodeType: 3, nodeValue: "…" }, control]; };
+  if (!pending) model.show();
+  const container = {
+    contains: node => node === model.current,
+    querySelectorAll(selector) {
+      if (selector === adapter.contentRootSelector) return [model.current];
+      return selector === adapter.contentExpansion.buttonSelector && box.contains(control) ? [control] : [];
+    },
+  };
+  const run = (options = {}) => api.expandContent({ container, adapter, route: () => model.route,
+    readText: root => api.structuredText(root).replace(/ More$/, ""),
+    wait: async () => { model.waits++; model.onWait?.(); }, ...options });
+  return { model, api, adapter, run, container };
+}
+
+test("LinkedIn foreground samples expand even when the control disappears and text shortens", async () => {
+  for (const sample of [{ full: 400, size: 1032 }, { full: 220, size: 410 }]) {
+    const { model, api, run } = clippedFixture(sample);
+    const result = await run();
+    assert.equal(result.before.length, sample.size + 1);
+    assert.equal(result.expanded, true);
+    assert.equal(result.state, "expanded_no_restore_control");
+    assert.equal(result.button, null);
+    assert.equal(api.textCompleteness({ expansionState: result.state }), "expanded");
+    assert.equal(await api.restoreContent(result, { route: () => model.route }), "expanded_no_restore_control");
+    assert.equal(model.clicks, 1);
+  }
+});
+
+test("layout evidence is opt-in, bounded to the original body and independent of the source name", async () => {
+  for (const enabled of [true, false]) {
+    const { run, adapter } = clippedFixture();
+    const result = await run({ adapter: { ...adapter, source: "fixture",
+      contentExpansion: { ...adapter.contentExpansion, verifyTextOverflow: enabled } } });
+    assert.equal(result.expanded, enabled);
+  }
+});
+
+test("height changes alone cannot prove expansion", async t => {
+  for (const [name, change] of Object.entries({
+    "still clipped": m => { m.box.clientHeight = 150; },
+    "still has More": m => m.show(),
+    "different width": m => { m.box.clientWidth = 300; },
+    "replaced root": m => { m.current = { ...m.box }; },
+    "detached root": m => { m.box.isConnected = false; },
+    "recycled body": m => { m.body.nodeValue = "unrelated"; },
+    "collapsed without growth": m => { m.box.clientHeight = m.box.scrollHeight = 40; },
+  })) await t.test(name, async () => {
+    const { run, model } = clippedFixture();
+    model.onClick = () => change(model);
+    const result = await run();
+    assert.equal(result.state, "expand_failed");
+    assert.equal(model.clicks, 1);
+  });
+});
+
+test("delayed layout and delayed More controls use the polling budget without repeating clicks", async () => {
+  const { run, model } = clippedFixture({ pending: true });
+  model.onWait = () => {
+    if (model.waits === 2) model.show();
+    if (model.waits === 3) model.box.clientHeight = 400;
+  };
+  model.onClick = () => { model.box.clientHeight = 40; };
+  assert.equal((await run()).state, "expanded_no_restore_control");
+  assert.equal(model.clicks, 1);
+  assert.equal(model.waits, 3);
+});
+
+test("clipped text without a control stays partial, while fitting text has no wait", async () => {
+  const { run, model, api, adapter } = clippedFixture({ pending: true });
+  const result = await run();
+  assert.equal(result.state, "not_allowed");
+  assert.equal(api.textCompleteness({ expansionState: result.state }), "partial");
+  assert.equal(model.waits, adapter.contentExpansion.attempts);
+  assert.equal(model.clicks, 0);
+  const fitting = clippedFixture({ pending: true, full: 40 });
+  assert.equal((await fitting.run()).state, "no_collapse_observed");
+  assert.equal(fitting.model.waits, 0);
+});
+
+test("a late More respects the remaining deadline and never clicks at expiry", async () => {
+  let ms = 100;
+  const { run, model } = clippedFixture({ pending: true, clock: { now: () => ms } });
+  const result = await run({ deadlineAt: 115, wait: async duration => {
+    assert.equal(duration, 15);
+    ms += duration;
+    model.show();
+  } });
+  assert.equal(result.state, "deadline_expired");
+  assert.equal(model.clicks, 0);
+});
+
+test("a delayed control cannot bypass route, root, owner or action guards", async () => {
+  for (const reason of ["route", "root", "owner", "denied", "recycled"]) {
+    const { run, model, adapter } = clippedFixture({ pending: true });
+    let owner = "original";
+    model.onWait = () => {
+      model.show();
+      if (reason === "route") model.route = "other";
+      if (reason === "owner") owner = "changed";
+      if (reason === "root") model.current = { ...model.box };
+      if (reason === "recycled") model.body.nodeValue = "replacement";
+    };
+    const result = await run({ adapter: { ...adapter, contentExpansion: {
+      ...adapter.contentExpansion, ownerIdentity: () => owner } }, canExpand: () => reason !== "denied" });
+    assert.equal(result.state, reason === "route" ? "route_changed" : "not_allowed");
+    assert.equal(model.clicks, 0);
+  }
+});
+
 test("expandContent aborts safely when the page route changes after clicking", async () => {
   const api = primitives();
   let route = "https://x.com/author/status/1";

@@ -500,6 +500,25 @@
     return choices.includes(text);
   }
 
+  // A dedicated text box can contain the full post even while CSS clips it.
+  // Never use the height of the entire card (media and comments can resize it).
+  function textBox(root, container) {
+    if (!root || root === container || !root.isConnected || !container.contains?.(root)) return null;
+    const { clientWidth: width, clientHeight: height, scrollHeight } = root;
+    if (![width, height, scrollHeight].every(value => Number.isFinite(value) && value > 0)) return null;
+    return { width, height, clipped: scrollHeight > height + 1 };
+  }
+
+  function textWithoutControl(root, control) {
+    return structuredText(root, control).replace(/(?:…|\.{3})$/u, "").trimEnd();
+  }
+
+  function overflowCleared(previous, root, container, body) {
+    const current = textBox(root, container);
+    return current && !current.clipped && current.height > previous.height + 1 &&
+      Math.abs(current.width - previous.width) <= 1 && textWithoutControl(root) === body;
+  }
+
   async function expandContent({
     container,
     adapter,
@@ -550,13 +569,34 @@
         (!currentPermalink || !pinnedPermalink || currentPermalink === pinnedPermalink);
     };
     const initialRoot = findContentRoot(initialContainer, adapter);
-    const before = readText(initialRoot) || "";
+    let before = readText(initialRoot) || "";
     let button = findExpansionButton(initialContainer, adapter, "more");
+    let box = policy.verifyTextOverflow === true ? textBox(initialRoot, initialContainer) : null;
+    if (!button && box?.clipped) {
+      // The control can hydrate after the text. Wait only for a clipped root,
+      // within the adapter's polling budget and the caller's deadline.
+      const body = textWithoutControl(initialRoot);
+      for (let attempt = 0; !button && attempt < attempts; attempt++) {
+        await waitWithinDeadline(wait, intervalMs, deadlineAt);
+        if (routeChanged(route, startRoute)) return state("route_changed");
+        if (Date.now() >= deadlineAt) return state("deadline_expired");
+        if (getContainer() !== initialContainer || !preservesOwner(initialContainer) ||
+            findContentRoot(initialContainer, adapter) !== initialRoot) return state("not_allowed");
+        button = findExpansionButton(initialContainer, adapter, "more");
+        box = textBox(initialRoot, initialContainer);
+        if (!box?.clipped || !body || (button && !initialRoot.contains?.(button)) ||
+            textWithoutControl(initialRoot, button) !== body) return state("not_allowed");
+      }
+      if (!button) return state("not_allowed", { contentRoot: initialRoot, before });
+      before = readText(initialRoot) || "";
+    }
     if (!button) return state(policy.isCollapsed?.(initialContainer) === true ? "not_allowed" : "no_collapse_observed", { contentRoot: initialRoot, before });
     if (!preservesOwner(initialContainer) || !canExpandSafely(canExpand, button, { container: initialContainer, contentRoot: initialRoot, route: startRoute })) {
       return state("not_allowed", { button, contentRoot: initialRoot, before });
     }
 
+    const clippedBody = box?.clipped && initialRoot.contains?.(button)
+      ? textWithoutControl(initialRoot, button) : null;
     try {
       button.click();
     } catch {
@@ -569,23 +609,28 @@
       const currentContainer = getContainer();
       const contentRoot = findContentRoot(currentContainer, adapter);
       const currentText = readText(contentRoot) || "";
-      button = findExpansionButton(currentContainer, adapter, "less")
-        ?? findExpansionButton(currentContainer, adapter, "more")
-        ?? button;
+      const less = findExpansionButton(currentContainer, adapter, "less");
+      const more = less ? null : findExpansionButton(currentContainer, adapter, "more");
+      button = less ?? more ?? button;
       if (!preservesOwner(currentContainer) || !canExpandSafely(canExpand, button, { container: currentContainer, contentRoot, route: startRoute })) {
         return state("not_allowed", { button, contentRoot, before });
       }
+      const verifiedByLayout = clippedBody && !less && !more && currentContainer === initialContainer &&
+        contentRoot === initialRoot && policy.isCollapsed?.(currentContainer) !== true &&
+        overflowCleared(box, contentRoot, currentContainer, clippedBody);
       if (codePointLength(currentText) > codePointLength(before) ||
-          policy.restorable === true && findExpansionButton(currentContainer, adapter, "less")) {
+          (policy.restorable === true && less) || verifiedByLayout) {
         const expansion = {
-          state: policy.restorable === true ? "expanded" : "expanded_no_restore_control",
+          state: policy.restorable === true && !verifiedByLayout ? "expanded" : "expanded_no_restore_control",
           expanded: true,
-          button: policy.restorable === true ? findExpansionButton(currentContainer, adapter, "less") : null,
+          button: policy.restorable === true ? less : null,
           contentRoot,
           before,
           capturedRoute: startRoute,
         };
-        expansionContexts.set(expansion, { container, adapter, readText, route, wait, intervalMs, attempts });
+        if (!verifiedByLayout) {
+          expansionContexts.set(expansion, { container, adapter, readText, route, wait, intervalMs, attempts });
+        }
         return expansion;
       }
       if (attempt === attempts) break;
@@ -846,6 +891,7 @@
     markXReplyContextAmbiguous,
     mergeXResponseReply,
     expansionLabel,
+    findContentRoot,
     findExpansionButton,
     expandContent,
     restoreContent,
