@@ -30,6 +30,37 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
   };
   const serialize = (operation, scope = { kind: "surface" }) => run(() => enqueue(operation), scope);
   const releaseLease = leaseId => cleanup.release(leaseId, null, () => runtime.release(leaseId));
+  // Both window layouts record managed feeds. A continuation with a recorded
+  // owner must never fall through to URL-based selection if that owner changed.
+  async function resolveManagedFeed(source, leaseId, { expectedTabId, continuation = false } = {}) {
+    if (!leaseId) return null;
+    const state = await loadState(chromeApi);
+    const ledger = await loadLedger(chromeApi);
+    const surfaces = managedSurfaces(state).filter(s => Number.isInteger(s.bindings[source]));
+    const records = ledger.surfaces.filter(s => s.kind === "managed_window" &&
+      s.leaseId === leaseId && Number.isInteger(s.bindings[source]));
+    const claimed = state.leaseId === leaseId && surfaces.length > 0;
+    if (!claimed && !records.length) return null;
+
+    const surface = surfaces[0];
+    const tabId = surface?.bindings[source];
+    const saved = records[0];
+    if (claimed && state.ownedByBridge && surfaces.length === 1 &&
+        records.length === 1 && saved.windowId === surface.windowId && saved.bindings[source] === tabId &&
+        saved.isolation === (state.sourceWindows[source] ? "per_source" : "shared") &&
+        (expectedTabId === undefined || expectedTabId === tabId)) {
+      const binding = { windowId: surface.windowId, tabId };
+      if (await cleanup.assertReady(source, leaseId, binding)) {
+        const current = await isolatedFeedTab(chromeApi, source, binding);
+        if (current) return current.tab;
+      }
+    }
+    if (continuation) {
+      throw visibilityError("The managed feed could not be verified for the next round.",
+        { source, reason: "managed_binding_changed" });
+    }
+    return null;
+  }
   return Object.freeze({
     assertReloadReady: () => enqueue(() => cleanup.assertReloadReady()),
     // The coordinator still blocks ordinary admission during recovery. Use
@@ -44,16 +75,8 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
     journalStatus: () => serialize(() => cleanup.maintenanceStatus()),
     withManagedFeed: (source, leaseId, tabId, operation) => serialize(async () => {
       if (!leaseId || !Number.isInteger(tabId)) return null;
-      await cleanup.assertReady(source, leaseId);
-      const state = await loadState(chromeApi);
-      if (!state.ownedByBridge || state.leaseId !== leaseId) return null;
-      const surface = managedSurfaces(state).find(s => s.bindings[source] === tabId);
-      if (!surface) return null;
-      const ledger = await loadLedger(chromeApi);
-      const saved = ledger.surfaces.find(s => s.windowId === surface.windowId);
-      if (saved?.leaseId !== leaseId || saved.bindings[source] !== tabId) return null;
-      const current = await isolatedFeedTab(chromeApi, source, { windowId: surface.windowId, tabId });
-      return current ? operation(current.tab) : null;
+      const tab = await resolveManagedFeed(source, leaseId, { expectedTabId: tabId });
+      return tab ? operation(tab) : null;
     }),
     journalPreview: () => serialize(() => cleanup.maintenancePreview()),
     archiveJournal: token => serialize(() => cleanup.archiveClosed(token)),
@@ -67,13 +90,8 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       }
       return result;
     }),
-    retainedFeed: (source, leaseId) => serialize(async () => {
-      const state = await loadState(chromeApi);
-      const binding = state.sourceWindows[source];
-      if (!binding || !state.ownedByBridge || !leaseId || state.leaseId !== leaseId) return null;
-      await cleanup.assertReady(source, leaseId);
-      return (await isolatedFeedTab(chromeApi, source, binding))?.tab ?? null;
-    }),
+    retainedFeed: (source, leaseId) => serialize(() =>
+      resolveManagedFeed(source, leaseId, { continuation: true })),
     reconcile: (...args) => serialize(async () => { await cleanup.assertReady(); return runtime.reconcile(...args); }),
     trackOpenedTab: (...args) => serialize(async () => {
       await cleanup.assertReady(args[0], args[2]);
@@ -316,9 +334,10 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
       return state.leaseId === normalizeLeaseId(leaseId) &&
         state.transientTabs[source] === tabId;
     },
-    async windowIds() {
+    async windowIds({ includeTransient = true } = {}) {
       const state = await loadState(chromeApi);
       const ids = new Set(managedSurfaces(state).map((surface) => surface.windowId));
+      if (!includeTransient) return [...ids];
       for (const tabId of Object.values(state.transientTabs)) {
         try {
           const tab = await chromeApi.tabs.get(tabId);

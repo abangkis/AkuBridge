@@ -141,6 +141,14 @@ export function createSurfaceCleanupJournal(chrome) {
     add(state.placeholderTabId, state.windowId, null, state.leaseId, "lease_placeholder");
     return state;
   }
+  function activeCaptureRow(rows, owner, source, leaseId, tabId, windowId) {
+    const active = rows.filter(row => row.tabId === tabId && row.status !== "closed");
+    const row = active[0];
+    if (active.length !== 1 || row.status !== "active" || row.role !== "batch_capture" ||
+        row.ownerGeneration !== owner || row.source !== source || row.leaseId !== leaseId ||
+        row.windowId !== windowId) return null;
+    return row;
+  }
   // A failed tabs.get is not absence proof. Inventory must succeed explicitly.
   async function observe(row) {
     const tabs = await chrome.tabs.query({});
@@ -395,7 +403,7 @@ export function createSurfaceCleanupJournal(chrome) {
         ],
       };
     },
-    async assertReady(source = null, leaseId = null) {
+    async assertReady(source = null, leaseId = null, binding = null) {
       const ownerGeneration = await generation();
       const { rows, archive } = await read();
       const state = await inventory(rows);
@@ -425,6 +433,9 @@ export function createSurfaceCleanupJournal(chrome) {
         diagnostic.note(!ownerGeneration ? "owner_generation_unavailable" : "journal_capacity");
         throw pendingError("Capture surface ownership or journal capacity is unavailable.", diagnostic.project());
       }
+      if (binding) {
+        return Boolean(activeCaptureRow(rows, ownerGeneration, source, leaseId, binding.tabId, binding.windowId));
+      }
     },
     // Called under the same serialized lease as prepare/release. A Chrome tab
     // move keeps the tab ID but retires its original single-tab window.
@@ -432,11 +443,8 @@ export function createSurfaceCleanupJournal(chrome) {
       const owner = await generation();
       if (!owner || !leaseId) return null;
       const { rows, archive } = await read();
-      const active = rows.filter(row => row.tabId === tabId && row.status !== "closed");
-      const row = active[0];
-      if (active.length !== 1 || row.status !== "active" || row.role !== "batch_capture" ||
-          row.ownerGeneration !== owner || row.source !== source || row.leaseId !== leaseId ||
-          row.windowId !== windowId) return null;
+      const row = activeCaptureRow(rows, owner, source, leaseId, tabId, windowId);
+      if (!row) return null;
       return async (nextWindow, state, ledger) => {
         row.windowId = nextWindow;
         validate(rows);

@@ -1766,16 +1766,9 @@ async function findOrOpenSourceTab(
     }
   }
 
-  const patterns = matchPatternsFor(source);
-  const captureWindowIds = await managedCaptureWindow.windowIds();
-  const readerWindowId = await readerWindow.currentWindowId({
-    excludedWindowIds: captureWindowIds,
-  });
-  const tabs = (await chrome.tabs.query({ url: patterns }))
-    .filter((candidate) => candidate.windowId !== readerWindowId);
-  const isolatedFeed = mode === "catch_up" && !targetUrl && visibilityPlan.policy === "adaptive_fidelity" &&
-    sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once";
-  if (isolatedFeed && acquisitionRound > 1) {
+  const adaptiveFeed = mode === "catch_up" && !targetUrl && visibilityPlan.policy === "adaptive_fidelity";
+  const followUp = adaptiveFeed && acquisitionRound > 1;
+  if (followUp) {
     const retained = await managedCaptureWindow.retainedFeed(source, captureLeaseId);
     if (retained) {
       return prepareSourceTab(retained, source, false, {
@@ -1783,15 +1776,25 @@ async function findOrOpenSourceTab(
         captureVisibilityMode: "managed_window_adaptive", workingTabPreserved: true,
         openedTabDisposition: "close_after_session", requireVisualHydration,
         hydrationTimeoutMs: requestedHydrationTimeoutMs,
+        lifecycleEvents: [captureSurfaceEvent("reused", source, { outcome: "managed_feed_retained" })],
       });
     }
   }
-  const selected = chooseSourceTab(tabs, { source, mode });
+  const patterns = matchPatternsFor(source);
+  // A transient tab can share an ordinary window with the user's own feed.
+  const captureWindowIds = await managedCaptureWindow.windowIds({ includeTransient: !followUp });
+  const readerWindowId = await readerWindow.currentWindowId({
+    excludedWindowIds: captureWindowIds,
+  });
+  const tabs = (await chrome.tabs.query({ url: patterns }))
+    .filter((candidate) => candidate.windowId !== readerWindowId);
+  const ordinaryTabs = tabs.filter(tab => !captureWindowIds.includes(tab.windowId));
+  const selected = chooseSourceTab(followUp ? ordinaryTabs : tabs, { source, mode });
   // A rendered feed may have redirected since the user opened it. Probe only
   // ordinary tabs, without changing canonical URLs or managed window ownership.
-  const redirect = !selected && mode === "catch_up" && !targetUrl && visibilityPlan.policy === "adaptive_fidelity" &&
+  const redirect = !selected && adaptiveFeed &&
     sourceDefinition(source)?.captureReuse?.readyAdaptiveRedirect === true
-    ? await findReadyReusableSourceTab(source, tabs.filter(tab => !captureWindowIds.includes(tab.windowId)))
+    ? await findReadyReusableSourceTab(source, ordinaryTabs)
     : null;
   let tab = selected ?? redirect?.tab;
   let opened = false;
@@ -1802,6 +1805,7 @@ async function findOrOpenSourceTab(
       throw new Error(`No open, rendered ${source}${expectation} was found.`);
     }
   } else if (!tab) {
+    const isolatedFeed = adaptiveFeed && sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once";
     const managed = await managedCaptureWindow.prepare(source, {
       openIfMissing: true,
       leaseId: captureLeaseId,

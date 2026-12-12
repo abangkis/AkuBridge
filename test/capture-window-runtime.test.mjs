@@ -15,7 +15,11 @@ import {
 import { focusPolicyEvidence } from "../capture-surface-telemetry.js";
 import { createSurfaceCleanupJournal, CLEANUP_JOURNAL_BACKUP_KEY, CLEANUP_JOURNAL_KEY } from "../surface-cleanup-journal.js";
 import { isVerifiedSurfaceCleanupReceipt } from "../surface-cleanup-receipt.js";
-import { AkuBridgeError, serializeBridgeError } from "../bridge-runtime-policy.js";
+import { AkuBridgeError, serializeBridgeError, createTabLease, validateTabLease } from "../bridge-runtime-policy.js";
+import { sourceDefinition, sourceHydrationTimeout, matchPatternsFor } from "../source-catalog.js";
+import { chooseSourceTab, expectedFeedUrl, isCanonicalFeedUrl } from "../source-tab-policy.js";
+import { planCaptureVisibility } from "../capture-visibility-policy.js";
+import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createCaptureSurfaceReporter } from "../capture-surface-reporting.js";
 import { captureSurfacePolicyIdentity } from "../capture-surface-policy.js";
 let backgroundFocusViolations = 0;
@@ -1890,6 +1894,127 @@ test("managed readiness requires a live lease and a single unfocused, owned feed
     current.pendingUrl = "https://x.com/other";
     await assert.rejects(check(), { code: "cleanup_pending" });
   }
+});
+
+function adaptiveRound(chrome, source, round, leaseId = "batch") {
+  const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
+  const context = vm.createContext({
+    chrome, sourceDefinition, sourceHydrationTimeout, matchPatternsFor, chooseSourceTab,
+    expectedFeedUrl, isCanonicalFeedUrl, planCaptureVisibility, captureRequiresVisualHydration,
+    createTabLease, validateTabLease, AkuBridgeError,
+    ...createCaptureSurfaceReporter({}),
+    // Recreate the worker between rounds. Only the browser and its stored state survive.
+    managedCaptureWindow: createManagedCaptureWindowRuntime(chrome),
+    readerWindow: { currentWindowId: async () => null },
+    waitForTabComplete: async id => {
+      const { windowId } = await chrome.tabs.get(id);
+      chrome.windowsById.get(windowId).tabs.find(tab => tab.id === id).status = "complete";
+    },
+    waitForSourceReady: async () => ({ state: "feed_ready", visualHydrationReady: true }),
+  });
+  vm.runInContext(worker.slice(worker.indexOf("async function findOrOpenSourceTab("),
+    worker.indexOf("async function deliverStructuredMediaEvidence(")) +
+    worker.slice(worker.indexOf("async function completeFeedDocumentId("),
+      worker.indexOf("async function waitForSourceReady(")), context);
+  return context.findOrOpenSourceTab(source, "catch_up", round === 1, "adaptive_fidelity",
+    leaseId, null, false, 18000, round);
+}
+
+for (const source of ["x", "instagram"]) {
+  test(`Adaptive ${source} retains the same managed feed ahead of a newer user tab`, async () => {
+    const chrome = fakeChrome();
+    const first = await adaptiveRound(chrome, source, 1);
+    assert.equal(first.ownership, "managed");
+    const user = chrome.addTab(1, expectedFeedUrl(source), 999);
+    user.lastAccessed = 9999;
+    chrome.scripting = { executeScript: async ({ target }) => {
+      assert.equal(target.tabId, first.tab.id);
+      return [{ frameId: 0, result: true, documentId: "retained" }];
+    } };
+    const next = await adaptiveRound(chrome, source, 2);
+    assert.equal(next.tab.id, first.tab.id);
+    assert.equal(next.ownership, "managed");
+    assert.equal(next.captureVisibilityMode, "managed_window_adaptive");
+    assert.equal(next.lease.feedDocumentId, "retained");
+    assert.equal(next.opened, false);
+    assert.equal(next.openedTabDisposition, "close_after_session");
+    assert.equal(next.lifecycleEvents[0].outcome, "managed_feed_retained");
+    assert.equal(chrome.createdWindowOptionsList.length, 1);
+    assert.equal(chrome.focusedWindowId, 1);
+    await createManagedCaptureWindowRuntime(chrome).release("batch");
+    await assert.rejects(chrome.tabs.get(first.tab.id), /No tab/);
+    assert.equal((await chrome.tabs.get(user.id)).url, user.url);
+  });
+}
+
+test("Adaptive X keeps managed ownership on the only available feed", async () => {
+  const chrome = fakeChrome();
+  const first = await adaptiveRound(chrome, "x", 1);
+  chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: "same" }] };
+  const second = await adaptiveRound(chrome, "x", 2);
+  assert.equal(second.tab.id, first.tab.id);
+  assert.equal(second.ownership, "managed");
+  assert.equal(second.captureVisibilityMode, first.captureVisibilityMode);
+  assert.equal(second.workingTabPreserved, true);
+  assert.equal(second.opened, false);
+});
+
+test("Adaptive follow-up preserves a working tab even beside a transient tab", async () => {
+  const chrome = fakeChrome();
+  const user = chrome.addTab(1, expectedFeedUrl("x"), 999);
+  const transient = chrome.addTab(1, expectedFeedUrl("instagram"), 998);
+  await createManagedCaptureWindowRuntime(chrome).trackOpenedTab("instagram", transient.id, "batch");
+  for (const round of [1, 2]) {
+    const prepared = await adaptiveRound(chrome, "x", round);
+    assert.equal(prepared.tab.id, user.id);
+    assert.equal(prepared.ownership, "shared");
+    assert.equal(prepared.openedTabDisposition, "preserve");
+    assert.equal(prepared.captureVisibilityMode, "same_window");
+  }
+  assert.equal(chrome.createdWindowOptionsList.length, 0);
+});
+
+test("Adaptive follow-up never borrows a managed window from another lease", async () => {
+  const chrome = fakeChrome();
+  const first = await adaptiveRound(chrome, "x", 1);
+  await assert.rejects(adaptiveRound(chrome, "x", 2, "other"), /No open, rendered/);
+  assert.equal((await chrome.tabs.get(first.tab.id)).url, first.tab.url);
+});
+
+test("Adaptive follow-up refuses stale ownership without switching to the user's feed", async () => {
+  for (const [change, code] of [
+    [({ chrome, tab }) => { chrome.focusedWindowId = tab.windowId; }, "visible_recovery_required"],
+    [({ chrome, tab }) => chrome.addTab(tab.windowId, "https://example.org/", 998), "visible_recovery_required"],
+    [({ chrome }) => chrome.storage.local.remove(CAPTURE_SURFACE_LEDGER_STORAGE_KEY), "visible_recovery_required"],
+    [({ chrome }) => chrome.storage.local.remove(CAPTURE_WINDOW_STORAGE_KEY), "visible_recovery_required"],
+    [async ({ chrome }) => {
+      const journal = await chrome.storage.local.get(CLEANUP_JOURNAL_KEY);
+      journal[CLEANUP_JOURNAL_KEY][0].status = "isolated";
+      await chrome.storage.local.set(journal);
+    }, "visible_recovery_required"],
+    [({ chrome }) => chrome.storage.session.clear(), "cleanup_pending"],
+    [({ chrome, tab }) => chrome.windows.create({ tabId: tab.id, focused: false }), "cleanup_pending"],
+    [({ chrome, tab }) => chrome.setPendingUrl(tab.id, "https://x.com/other"), "cleanup_pending"],
+  ]) {
+    const chrome = fakeChrome();
+    const { tab } = await adaptiveRound(chrome, "x", 1);
+    const user = chrome.addTab(1, expectedFeedUrl("x"), 999);
+    user.lastAccessed = 9999;
+    await change({ chrome, tab });
+    await assert.rejects(adaptiveRound(chrome, "x", 2), { code });
+    assert.deepEqual(chrome.removedTabIds, []);
+    assert.deepEqual(chrome.removedWindowIds, []);
+    assert.equal((await chrome.tabs.get(user.id)).url, user.url);
+  }
+});
+
+test("Adaptive follow-up rejects a document replaced during readiness", async () => {
+  const chrome = fakeChrome();
+  await adaptiveRound(chrome, "x", 1);
+  let document = 0;
+  chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: String(++document) }] };
+  await assert.rejects(adaptiveRound(chrome, "x", 2), { code: "wrong_page", stage: "readiness" });
+  assert.equal(document, 2);
 });
 
 async function isolatedLinkedIn() {

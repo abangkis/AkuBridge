@@ -8,6 +8,7 @@ import { planCaptureVisibility } from "../capture-visibility-policy.js";
 import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createTabLease, validateTabLease } from "../bridge-runtime-policy.js";
 import { hiddenFeedNeedsRender } from "../managed-load-recovery-policy.js";
+import { createCaptureSurfaceReporter } from "../capture-surface-reporting.js";
 
 function suppressedFeed() {
   const end = { route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } };
@@ -63,6 +64,7 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
     sourceDefinition, sourceHydrationTimeout, matchPatternsFor, chooseSourceTab, expectedFeedUrl,
     isCanonicalFeedUrl, planCaptureVisibility, captureRequiresVisualHydration, createTabLease,
     hiddenFeedNeedsRender, AkuSourceFeedRoutes: globalThis.AkuSourceFeedRoutes,
+    ...createCaptureSurfaceReporter({}),
     readerWindow: { currentWindowId: async () => 20 },
     chrome: { scripting: { executeScript: async ({ target, args }) => {
       assert.equal(target.frameIds[0], 0);
