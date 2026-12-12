@@ -1,4 +1,5 @@
 import { sourceIds } from "./source-catalog.js";
+import { createBackgroundDispatchStore } from "./background-dispatch-store.js";
 import { sourceCaptureSurfaceReleasable, sessionUsesBrowserCapture, runUsesBrowserCapture } from "./capture-surface-lifecycle-policy.js";
 import { isVerifiedSurfaceCleanupReceipt } from "./surface-cleanup-receipt.js";
 import "./diagnostics/state-core.js";
@@ -61,6 +62,7 @@ export function createBackgroundLeaseReleaser({
   measureBridge = (_, call) => call(), previousBridgeTiming = () => [],
   chrome, managedCaptureWindow, bridgeHeaders, responseError, postCaptureSurfaceEvents, captureSurfaceEvent,
   configKey, alarmName, request = globalThis.fetch,
+  configStore = createBackgroundDispatchStore(chrome, configKey, alarmName),
 }) {
   let observedLease;
   let leaseReporter;
@@ -138,9 +140,7 @@ export function createBackgroundLeaseReleaser({
     }
     if (response.status === 401 || response.status === 403) {
       report("inspect", "auth_denied");
-      if (!await isCurrent()) return null;
-      await chrome.storage.local.remove(configKey);
-      await chrome.alarms.clear(alarmName);
+      await configStore.remove(config, sameHost);
       return null;
     }
     let terminal = response.status === 404;
@@ -200,14 +200,7 @@ export function createBackgroundLeaseReleaser({
       }
       if (admitted === "recovered") {
         report("worker_recovery", "verified");
-        const current = (await chrome.storage.local.get(configKey))[configKey];
-        if (!sameHost() || current?.activeLeaseId !== leaseId || current.endpoint !== config.endpoint ||
-            current.token !== config.token) return null;
-        const next = { ...current };
-        delete next.activeLeaseId;
-        delete next.releasedSources;
-        await chrome.storage.local.set({ [configKey]: next });
-        return next;
+        return configStore.retire(config, sameHost);
       }
     }
     const releasedSources = new Set(Array.isArray(config.releasedSources) ? config.releasedSources : []);
@@ -248,15 +241,11 @@ export function createBackgroundLeaseReleaser({
     report("decision", action);
     if (!await isCurrent()) return null;
     if (action === "continue" || action === "wait") {
-      const next = { ...config, releasedSources: [...releasedSources] };
-      await chrome.storage.local.set({ [configKey]: next });
+      const next = await configStore.saveSources(config, releasedSources, sameHost);
       return action === "wait" ? null : next;
     }
     if (action === "retire") {
-      const next = { ...config };
-      delete next.activeLeaseId; delete next.releasedSources;
-      await chrome.storage.local.set({ [configKey]: next });
-      return next;
+      return configStore.retire(config, sameHost);
     }
     const terminalOutcome = await managedCaptureWindow.release(config.activeLeaseId).catch(() => null);
     await postCaptureSurfaceEvents(
@@ -270,15 +259,10 @@ export function createBackgroundLeaseReleaser({
     if (!await isCurrent()) return null;
     if (!isVerifiedSurfaceCleanupReceipt(terminalOutcome, config.activeLeaseId, null)) {
       report("terminal_cleanup", "unverified");
-      const next = { ...config, releasedSources: [...releasedSources] };
-      await chrome.storage.local.set({ [configKey]: next });
+      await configStore.saveSources(config, releasedSources, sameHost);
       return null;
     }
     report("terminal_cleanup", "verified");
-    const next = { ...config };
-    delete next.activeLeaseId;
-    delete next.releasedSources;
-    await chrome.storage.local.set({ [configKey]: next });
-    return next;
+    return configStore.retire(config, sameHost);
   };
 }

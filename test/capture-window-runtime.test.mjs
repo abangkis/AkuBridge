@@ -1,5 +1,6 @@
 import { createBackgroundLeaseReleaser, nextLeaseAction } from "../background-lease-release.js";
 import { createSingleFlightSessionPump } from "../background-session-pump.js";
+import { createBackgroundDispatchStore } from "../background-dispatch-store.js";
 import { createReloadCoordinator } from "../reload-coordinator.js";
 import { createSplitCaptureClient } from "../split-capture-client.js";
 import { createBridgeTiming } from "../diagnostics/bridge-timing.js";
@@ -1537,10 +1538,13 @@ test("background lease decisions distinguish pending source cleanup from termina
 });
 
 function bindBackgroundLeaseRelease(realm) {
+  realm.dispatchStore = createBackgroundDispatchStore(realm.chrome,
+    realm.BACKGROUND_DISPATCH_CONFIG_KEY, realm.BACKGROUND_DISPATCH_ALARM);
   Object.assign(realm, { createSingleFlightSessionPump, AbortSignal, BACKGROUND_RELEASE_PUMP_MS: 55_000,
     reportDispatch() {}, splitCaptureClient: { headers: () => ({}) } });
   realm.measureBridge = (_, call) => call();
   return createBackgroundLeaseReleaser({
+    configStore: realm.dispatchStore,
     chrome: realm.chrome,
     captureSurfaceEvent: realm.captureSurfaceEvent,
     managedCaptureWindow: realm.managedCaptureWindow,

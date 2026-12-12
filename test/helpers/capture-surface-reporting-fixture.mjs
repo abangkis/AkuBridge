@@ -16,7 +16,8 @@ export function createRetainedOperationFixture(ports) {
   if (dispatchStart < 0 || dispatchEnd <= dispatchStart || releaseStart < 0 || releaseEnd < releaseNormalizedStart) {
     throw new Error("Retained operation declarations are missing.");
   }
-  const context = vm.createContext({ ...ports, sourceIds, BACKGROUND_DISPATCH_CONFIG_KEY: "akuBridgeBackgroundDispatch" });
+  const context = vm.createContext({ splitCaptureClient: { headers: () => ({}) },
+    ...ports, sourceIds, BACKGROUND_DISPATCH_CONFIG_KEY: "akuBridgeBackgroundDispatch" });
   vm.runInContext(worker.slice(dispatchStart, dispatchEnd) + "\n" + normalized.slice(releaseNormalizedStart, releaseEnd + marker.length), context);
   return { dispatchRun: context.dispatchRun, releaseCaptureSurfaceWithTelemetry: context.releaseCaptureSurfaceWithTelemetry };
 }

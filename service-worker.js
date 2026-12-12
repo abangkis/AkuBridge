@@ -41,6 +41,7 @@ import {
 import { createManagedCaptureWindowRuntime } from "./capture-window-runtime.js";
 import { captureSurfacePolicyIdentity } from "./capture-surface-policy.js";
 import { createBackgroundLeaseReleaser } from "./background-lease-release.js";
+import { createBackgroundDispatchStore } from "./background-dispatch-store.js";
 import { createReaderWindowRuntime } from "./reader-window-runtime.js";
 import { inspectCaptureSurface } from "./capture-surface-telemetry.js";
 import {
@@ -155,6 +156,7 @@ const PENDING_SELF_RELOAD_KEY = "akuBridgePendingSelfReload";
 const PENDING_SELF_RELOAD_MAX_AGE_MS = 30_000;
 const BACKGROUND_DISPATCH_CONFIG_KEY = "akuBridgeBackgroundDispatch";
 const BACKGROUND_DISPATCH_ALARM = "akuBridgeBackgroundDispatch";
+const dispatchStore = createBackgroundDispatchStore(chrome, BACKGROUND_DISPATCH_CONFIG_KEY, BACKGROUND_DISPATCH_ALARM);
 const BACKGROUND_RELEASE_PUMP_MS = 55_000;
 const BACKGROUND_RELEASE_POLL_MS = 650;
 const dispatchPacing = createDispatchPacing();
@@ -276,6 +278,7 @@ const { postCaptureSurfaceEvents, captureSurfaceEvent, recordPreparationFailure 
   },
 });
 const releaseTerminalBackgroundLease = createBackgroundLeaseReleaser({
+  configStore: dispatchStore,
   measureBridge, previousBridgeTiming, reloadCoordinator, splitCaptureClient,
   chrome, managedCaptureWindow, bridgeHeaders, responseError, postCaptureSurfaceEvents, captureSurfaceEvent,
   configKey: BACKGROUND_DISPATCH_CONFIG_KEY,
@@ -831,6 +834,7 @@ async function resumePendingSelfReload() {
 
 async function dispatchRun(message) {
   assertEndpoint(message.endpoint);
+  const owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"];
   const command = await claimCommand(message.endpoint, message.token, message.runId, message.background);
   if (!command) throw new Error("No queued browser command was available for this run.");
   if (!commandGuard.begin(command.id)) {
@@ -839,7 +843,7 @@ async function dispatchRun(message) {
 
   try {
     if (typeof command.payload.captureLeaseId === "string") {
-      await rememberBackgroundLease(message.endpoint, message.token, command.payload.captureLeaseId);
+      await rememberBackgroundLease(message.endpoint, message.token, command.payload.captureLeaseId, owner);
     }
     if (command.type !== "collect_visible") {
       throw new Error(`Unsupported browser command: ${command.type}.`);
@@ -938,13 +942,9 @@ function isTrustedExtensionPage(sender) {
     && sender.url.startsWith(extensionOrigin);
 }
 
-async function rememberBackgroundLease(endpoint, token, leaseId) {
-  const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
-  const current = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
-  if (!current || current.endpoint !== endpoint || current.token !== token) return;
-  const next = { ...current, activeLeaseId: leaseId };
-  if (current.activeLeaseId !== leaseId) next.releasedSources = [];
-  await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
+async function rememberBackgroundLease(endpoint, token, leaseId, owner) {
+  return dispatchStore.remember({ endpoint, token }, leaseId,
+    () => owner === splitCaptureClient.headers()["X-Aku-Capture-Instance"]);
 }
 
 async function refreshBackgroundHeartbeat(config, owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"], epoch) {
@@ -989,22 +989,16 @@ async function configureBackgroundDispatch(endpoint, token, protocolMajor = 0, c
   const owner = captureSession?.key ?? splitCaptureClient.headers()["X-Aku-Capture-Instance"];
   const outcome = await refreshBackgroundHeartbeat(next, owner, captureSession?.instanceEpoch);
   if (outcome !== "recorded") throw new Error(`Background dispatch heartbeat: ${outcome}.`);
-  const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
-  const current = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
-  if (current?.endpoint === endpoint && current?.token === token && typeof current.activeLeaseId === "string") {
-    next.activeLeaseId = current.activeLeaseId;
-    next.releasedSources = Array.isArray(current.releasedSources)
-      ? current.releasedSources
-      : [];
-  }
-  await chrome.storage.local.set({ [BACKGROUND_DISPATCH_CONFIG_KEY]: next });
-  await chrome.alarms.create(BACKGROUND_DISPATCH_ALARM, { periodInMinutes: 1 });
+  const saved = await dispatchStore.configure(next,
+    () => owner === splitCaptureClient.headers()["X-Aku-Capture-Instance"]);
+  if (!saved) throw new Error("Background dispatch owner changed during configuration.");
   const poll = pollBackgroundDispatch({ endpoint, token, owner });
   if (captureSession) void poll.catch(error => reportWorkerIssue("startup_dispatch_poll", error));
   else await poll;
 }
 
 async function restoreBackgroundDispatch() {
+  const owner = splitCaptureClient.headers()["X-Aku-Capture-Instance"];
   const stored = await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY);
   const config = stored?.[BACKGROUND_DISPATCH_CONFIG_KEY];
   if (!config) return false;
@@ -1012,7 +1006,7 @@ async function restoreBackgroundDispatch() {
     assertEndpoint(config.endpoint);
     if (typeof config.token !== "string" || config.token.length < 32) throw new Error("invalid stored token");
   } catch {
-    await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
+    await dispatchStore.remove(config, () => owner === splitCaptureClient.headers()["X-Aku-Capture-Instance"]);
     return false;
   }
   let reconciliation;
@@ -1034,8 +1028,7 @@ async function restoreBackgroundDispatch() {
       reconciliation.events ?? [],
     ).catch(() => undefined);
   }
-  await chrome.alarms.create(BACKGROUND_DISPATCH_ALARM, { periodInMinutes: 1 });
-  return true;
+  return dispatchStore.restoreAlarm(config);
 }
 
 async function pollBackgroundDispatch(receipt, host, wake = "alarm") {
@@ -1050,11 +1043,7 @@ async function pollBackgroundDispatch(receipt, host, wake = "alarm") {
     try {
       const outcome = await refreshBackgroundHeartbeat(config, owner, host?.instanceEpoch);
       if (outcome === "authorization_rejected") {
-        const latest = (await chrome.storage.local.get(BACKGROUND_DISPATCH_CONFIG_KEY))?.[BACKGROUND_DISPATCH_CONFIG_KEY];
-        if (latest?.token === config.token && latest.endpoint === config.endpoint) {
-          await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
-          await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
-        }
+        await dispatchStore.remove(config, () => owner === splitCaptureClient.headers()["X-Aku-Capture-Instance"]);
       }
       if (outcome !== "recorded") throw new Error(`Background dispatch heartbeat: ${outcome}.`);
     } catch (error) {
@@ -1115,10 +1104,7 @@ async function pumpBackgroundSession(endpoint, token, initial = false,
           continue;
         }
         if (response.status === 401 || response.status === 403) {
-          if (await readConfig()) {
-            await chrome.storage.local.remove(BACKGROUND_DISPATCH_CONFIG_KEY);
-            await chrome.alarms.clear(BACKGROUND_DISPATCH_ALARM);
-          }
+          await dispatchStore.remove(config, sameOwner);
           return;
         }
         if (!response.ok) throw new Error(await responseError(response, "Could not inspect pending background command"));

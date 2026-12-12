@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { setImmediate as settle } from "node:timers/promises";
 import { createHeartbeatDelivery } from "../heartbeat-delivery.js";
 import { createSingleFlightSessionPump } from "../background-session-pump.js";
+import { createBackgroundDispatchStore } from "../background-dispatch-store.js";
 import { verifiedSourceAccess } from "../source-registration-readiness.js";
 import {
   BRIDGE_ID, BRIDGE_CONTRACT_VERSION, bridgeCapabilitiesForProtocol, createBridgeCapabilities,
@@ -96,6 +97,8 @@ function background(protocolMajor, response = { ok: true, status: 202, payload: 
     },
   };
   context.measureBridge = (_, call) => call();
+  context.dispatchStore = createBackgroundDispatchStore(context.chrome,
+    context.BACKGROUND_DISPATCH_CONFIG_KEY, context.BACKGROUND_DISPATCH_ALARM);
   vm.createContext(context);
   vm.runInContext(["bridgeCapabilities", "bridgeCapabilitiesWithSourceAccess", "bridgeHeaders", "responseError", "sendBackgroundHeartbeat", "refreshBackgroundHeartbeat", "configureBackgroundDispatch"]
     .map(declaration).join("\n"), context);
@@ -220,6 +223,38 @@ for (const [outcome, response] of [
   });
 }
 
+for (const first of ["configure", "remember"]) {
+  test("lease and protocol survive overlapping storage writes, first " + first, async () => {
+    const f = background(2), c = f.context;
+    vm.runInContext(declaration("rememberBackgroundLease"), c);
+    const key = c.BACKGROUND_DISPATCH_CONFIG_KEY;
+    let stored = { endpoint: origin, token: f.token, sidecarProtocolMajor: 0,
+      activeLeaseId: "old", releasedSources: ["x"] };
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    let reads = 0;
+    c.chrome.storage.local.get = async () => {
+      const snapshot = wire(stored);
+      if (++reads === 1) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return { [key]: snapshot };
+    };
+    c.chrome.storage.local.set = async values => { stored = wire(values[key]); };
+    const remember = () => c.rememberBackgroundLease(origin, f.token, "new", f.owner);
+    const a = first === "configure" ? f.configure() : remember();
+    await entered.promise;
+    const b = first === "configure" ? remember() : f.configure();
+    await settle();
+    resume.resolve();
+    await Promise.all([a, b]);
+    assert.equal(stored.activeLeaseId, "new");
+    assert.deepEqual(stored.releasedSources, []);
+    assert.equal(stored.sidecarProtocolMajor, 2);
+    assert.deepEqual(f.effects, [["alarm"], ["poll"]]);
+  });
+}
+
 test("only the capture owner's recorded heartbeat starts dispatch", async () => {
   const fixture = background(2);
   await fixture.configure();
@@ -244,6 +279,7 @@ test("a rejected periodic heartbeat only retires matching stored credentials", a
       refreshBackgroundHeartbeat: async () => "authorization_rejected",
       backgroundDispatchStageError: (_stage, error) => error,
     });
+    context.dispatchStore = createBackgroundDispatchStore(context.chrome, "cfg", "alarm");
     vm.runInContext(declaration("pollBackgroundDispatch"), context);
     await assert.rejects(context.pollBackgroundDispatch(), /authorization_rejected/);
     assert.deepEqual(effects, replaced ? [] : ["cfg", "alarm"]);
