@@ -68,6 +68,28 @@ test("Facebook resolver rejects oversized scripts and remains traversal bounded"
   assert.equal(result.diagnostics.traversedNodeCount <= 500, true);
 });
 
+test("a direct story attachment verifies a distinct media ID within the requested scope", () => {
+  const media = {
+    id: "222222", permalink_url: "https://www.facebook.com/reel/222222/",
+    first_frame_thumbnail: "https://video.example.fbcdn.net/222222.jpg",
+    browser_native_hd_url: "https://video.example.fbcdn.net/222222.mp4",
+    width: 640, height: 360,
+  };
+  const forPost = payload => withScripts([JSON.stringify(payload)], () =>
+    resolveFacebookStructuredMediaInMainWorld({ candidateIds: ["facebook:post:111111"] }).candidates);
+  const story = { post_id: "111111", attachments: [{ media }] };
+  assert.deepEqual(forPost(story).map(c => c.candidateId), ["facebook:post:111111"]);
+  assert.deepEqual(forPost({ post_id: "111111", comments: [{ media }] }), []);
+  assert.deepEqual(forPost({ post_id: "111111", attachments: [{ nested: { media } }] }), []);
+  assert.deepEqual(forPost({ post_id: "111111", attachments: [{ media: { ...media, post_id: "333333" } }] }), []);
+  assert.deepEqual(forPost({ ...media, permalink_url: "https://outside.example/page/posts/111111/" }), []);
+  assert.deepEqual(forPost({ ...media, shareable_url: "https://www.facebook.com/page/posts/111111/" }), []);
+  assert.equal(forPost({ ...media, permalink_url: "https://www.facebook.com/page/posts/111111/" }).length, 1);
+  assert.deepEqual(forPost({ ...media, permalink_url: "https://www.facebook.com/reel/333333/" }), []);
+  assert.deepEqual(forPost({ ...media, post_id: "111111",
+    videoDeliveryResponseFragment: { videoDeliveryResponseResult: { id: "333333" } } }), []);
+});
+
 function facebookPayload({ id, permalink, poster, progressive }) {
   return JSON.stringify({
     require: [{

@@ -45,11 +45,15 @@ test("optional MV3 source authority stays synchronized with the generic source c
 
 test("Facebook adapter passes synthetic Home Feed conformance", () => {
   const candidate = facebookCandidate();
+  const queries = new Map();
   const selector = '[role="feed"] > div [role="article"]';
   const document = {
     body: {},
     querySelector(value) { return value.includes("main") || value.includes('[role="feed"]') ? {} : null; },
-    querySelectorAll(value) { return value === selector ? [candidate] : []; },
+    querySelectorAll(value) {
+      queries.set(value, (queries.get(value) ?? 0) + 1);
+      return value === selector ? [candidate] : [];
+    },
   };
   const context = vm.createContext({ document, window: { document, location: { hostname: "www.facebook.com", pathname: "/" } }, URL });
   context.globalThis = context;
@@ -64,6 +68,11 @@ test("Facebook adapter passes synthetic Home Feed conformance", () => {
   assert.equal(adapter.captureTuning.scrollStrategy, "next_candidate");
   assert.deepEqual([...adapter.evidenceProfile.modalities], ["text", "image", "video", "attachment", "quoted_post"]);
   assert.equal(discovery.candidates.length, 1);
+  assert.equal(queries.size, 5, "four structural selectors and one action selector");
+  for (const [key, count] of queries) {
+    assert.equal(count, 1, key);
+    assert.equal(discovery.selectorCounts[key], key === selector ? 1 : 0);
+  }
   assert.deepEqual(JSON.parse(JSON.stringify(discovery.candidateDiagnostics)), {
     structuralCandidates: 1,
     eligibleCandidates: 1,
@@ -346,6 +355,37 @@ test("Facebook feed adapter accepts an embedded Reel as native evidence without 
     excludeRoot: null,
     uniqueElements: (items) => items,
   }))), ["video"]);
+});
+
+test("Facebook permalink, cache and guard use the primary post, independent of link order", () => {
+  const adapter = loadFacebookAdapter();
+  const post = "https://www.facebook.com/owner/posts/111111/";
+  const video = "https://www.facebook.com/watch/?v=222222";
+  for (const links of [[post, video], [video, post]]) {
+    const card = facebookIdentityCandidate(links);
+    assert.equal(adapter.findPermalinkDetails(card, { normalizeHttpUrl }).url, post);
+    assert.equal(adapter.resolvePostIdentity(card).id, "facebook:post:111111");
+    const guard = adapter.mediaAcquisition.createOwnerGuard(card, "facebook:post:111111");
+    assert.equal(guard(), true);
+    card.querySelectorAll = facebookIdentityCandidate([video]).querySelectorAll;
+    assert.equal(guard(), false);
+  }
+  const ambiguous = facebookIdentityCandidate([video, "https://www.facebook.com/reel/333333/"]);
+  assert.equal(adapter.findPermalinkDetails(ambiguous, { normalizeHttpUrl }), null);
+});
+
+test("Facebook card and album post IDs take precedence over unrelated video links", () => {
+  const adapter = loadFacebookAdapter();
+  const video = "https://www.facebook.com/watch/?v=222222";
+  const card = facebookIdentityCandidate([video]);
+  card.getAttribute = name => name === "data-id" ? "facebook:post:111111" : null;
+  assert.equal(adapter.resolvePostIdentity(card).id, "facebook:post:111111");
+  assert.equal(adapter.findPermalinkDetails(card, { normalizeHttpUrl }), null);
+  card.querySelectorAll = facebookIdentityCandidate(["https://www.facebook.com/owner/posts/333333/"]).querySelectorAll;
+  assert.equal(adapter.resolvePostIdentity(card).status, "missing");
+  const album = facebookIdentityCandidate([video, "https://www.facebook.com/photo/?fbid=10&set=pcb.111111"]);
+  assert.equal(adapter.resolvePostIdentity(album).id, "facebook:post:111111");
+  assert.equal(adapter.findPermalinkDetails(album, { normalizeHttpUrl }), null);
 });
 
 test("Facebook adapter canonicalizes post, video, and media-parent identity", () => {

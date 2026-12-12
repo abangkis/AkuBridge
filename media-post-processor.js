@@ -178,7 +178,7 @@
   }
 
   function withPlaybackStatus(source, media, audit) {
-    if (source === "linkedin") {
+    if (source === "linkedin" || source === "facebook") {
       const strategy = globalThis.AkuSourceAdapters?.get?.(source)?.mediaAcquisition;
       const expectedKinds = audit.expectedKinds ?? [];
       if (strategy?.isComplete && !strategy.isComplete(media, { expectedKinds })) {
@@ -253,7 +253,7 @@
           postProcessorVersion: runtimeRevision,
           outcome: recoveredCount > 0 ? "recovered" : previousAudit.outcome,
           recoveredCount: source === "instagram" ? Math.min(block.media.length, totalRecovered) : totalRecovered,
-          ...(source === "instagram" && recoveredCount > 0 ? { limitation: "" } : {}),
+          ...((source === "instagram" || source === "facebook") && recoveredCount > 0 ? { limitation: "" } : {}),
           method: recoveredCount > 0 ? "structured_deferred" : previousAudit.method,
           acquisitionStage: recoveredCount > 0
             ? "structured_deferred"

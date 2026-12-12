@@ -35,6 +35,8 @@
       label: "Facebook media evidence",
     }),
     platformIdFromCandidates: facebookPlatformIdFromCandidates,
+    resolvePostIdentity: facebookPostIdentity,
+    ownsPostNode: ownsFacebookNode,
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({
       contentFamily: "feed_post",
@@ -64,6 +66,12 @@
       maxAttempts: 1,
       settleMs: 900,
       quietRecovery: "bounded_dom",
+      createOwnerGuard: (container, id) => () => Boolean(id) && facebookCandidateIdFromContainer(container) === id,
+      isComplete: (media, { contentKind, expectedKinds = [] } = {}) => {
+        const videos = (media ?? []).filter(entry => entry.kind === "video");
+        if (!videos.length) return contentKind !== "video" && !expectedKinds.includes("video");
+        return videos.every(entry => entry.playbackMode === "inline" && safeFacebookMediaUrl(entry.playbackUrl, "video"));
+      },
       detectExpectedKinds: (container, helpers) => facebookMediaRoots(container, helpers).map(({ kind }) => kind),
       extractStructuredCandidates: (container) => (
         mediaEvidenceRuntime?.lookupContainer?.(container) ?? []
@@ -112,16 +120,14 @@
     ),
     feedRootPresent: () => Boolean(document.querySelector('div[aria-posinset], main [role="feed"], [role="feed"], main')),
     discoverCandidates: ({ uniqueElements }) => {
-      const selectorCounts = Object.fromEntries(candidateSelectors.map((selector) => [
-        selector,
-        document.querySelectorAll(selector).length,
-      ]));
+      const matches = candidateSelectors.map(selector => [...document.querySelectorAll(selector)]);
+      const selectorCounts = Object.fromEntries(candidateSelectors.map((selector, i) => [selector, matches[i].length]));
       const actionAnchoredCandidates = [...document.querySelectorAll(postActionSelector)]
         .map((action) => action.closest?.('div[aria-posinset], [role="article"]'))
         .filter(Boolean);
       const readinessCandidates = uniqueElements([
         ...actionAnchoredCandidates,
-        ...candidateSelectors.flatMap((selector) => [...document.querySelectorAll(selector)]),
+        ...matches.flat(),
       ]);
       const admission = readinessCandidates.map((candidate) => ({
         candidate,
@@ -219,7 +225,7 @@
         ? facebookCanonicalPostURLs(container, normalizeHttpUrl)[1] ?? null
         : null;
       return {
-        contentKind: container.querySelector("video") ? "video" : "post",
+        contentKind: [...container.querySelectorAll("video")].some(node => ownsFacebookNode(container, node)) ? "video" : "post",
         relationshipType,
         parentPermalink,
         engagement: engagementCounts(container, compactText),
@@ -277,22 +283,28 @@
   }
 
   function facebookCandidateIdFromContainer(container) {
-    if (!container) return null;
-    const preferredValues = [];
-    const fallbackValues = [
-      container.getAttribute?.("data-id"),
-      container.getAttribute?.("data-ft"),
-      container.getAttribute?.("data-store"),
-    ];
-    for (const anchor of container.querySelectorAll?.("a[href]") ?? []) {
-      const href = anchor.href || anchor.getAttribute?.("href");
-      if (/\/(?:videos|reel)\/|[?&]v=/i.test(String(href ?? ""))) {
-        preferredValues.push(anchor.href, anchor.getAttribute?.("href"));
-      } else {
-        fallbackValues.push(anchor.href, anchor.getAttribute?.("href"));
-      }
-    }
-    return facebookPlatformIdFromCandidates([...preferredValues, ...fallbackValues]);
+    return facebookPostIdentity(container).id ?? null;
+  }
+
+  function facebookPostIdentity(container) {
+    if (!container || container.isConnected === false) return { status: "unverified" };
+    const evidence = facebookPostPermalink(container, value => value);
+    const id = evidence?.id ?? facebookPlatformIdFromCandidates([evidence?.url]);
+    return id ? { status: "identified", id, ...evidence } : { status: "missing" };
+  }
+
+  function inPrimaryCard(container, node) {
+    const nested = node.closest?.('article, [role="article"], [role="comment"], [data-comment-id], blockquote');
+    return !nested || nested === container || !container.contains?.(nested);
+  }
+
+  function ownsFacebookNode(container, node) {
+    if (!inPrimaryCard(container, node)) return false;
+    if (!node.matches?.("video, img")) return true;
+    const anchor = node.closest?.("a[href]");
+    if (!anchor) return true;
+    const link = canonicalFacebookPostURL(anchor.href, value => value);
+    return !link || facebookPlatformIdFromCandidates([link.url]) === facebookCandidateIdFromContainer(container);
   }
 
   function normalizeFacebookStructuredMedia(value) {
@@ -512,33 +524,53 @@
 
   function facebookPostPermalink(container, normalizeHttpUrl) {
     const values = facebookCanonicalPostURLs(container, normalizeHttpUrl, true);
-    return values[0] ?? null;
+    const posts = values.filter(entry => ["post_anchor", "story_anchor", "media_parent_id"].includes(entry.source));
+    for (const name of ["data-urn", "data-id"]) {
+      const value = container.getAttribute?.(name);
+      if (!value) continue;
+      const link = canonicalFacebookPostURL(value, normalizeHttpUrl);
+      if (link?.source === "post_anchor" || link?.source === "story_anchor") posts.push(link);
+      else if (/^facebook:post:(?:pfbid[A-Za-z0-9]+|\d+)$/i.test(value)) {
+        posts.push({ id: facebookPlatformIdFromCandidates([value]), url: null, source: "post_attribute" });
+      }
+    }
+    const candidates = posts.length ? posts : values;
+    const ids = new Set(candidates.map(entry => entry.id ?? facebookPlatformIdFromCandidates([entry.url])));
+    if (ids.size !== 1) return null;
+    return candidates.find(entry => entry.url) ?? candidates[0];
   }
 
   function facebookCanonicalPostURLs(container, normalizeHttpUrl, withSource = false) {
-    const anchors = [...container.querySelectorAll('a[href]')];
+    const anchors = [...container.querySelectorAll('a[href]')].filter(anchor => !withSource ||
+      (inPrimaryCard(container, anchor) && !anchor.closest?.('[data-ad-preview="message"], [data-ad-comet-preview="message"]')));
     const direct = anchors.map((anchor) => canonicalFacebookPostURL(anchor.href, normalizeHttpUrl))
       .filter(Boolean);
     const uniqueDirect = [...new Map(direct.map((entry) => [entry.url, entry])).values()];
-    if (uniqueDirect.length) return withSource ? uniqueDirect : uniqueDirect.map((entry) => entry.url);
+    if (!withSource && uniqueDirect.length) return uniqueDirect.map(entry => entry.url);
+    if (uniqueDirect.some(entry => entry.source === "post_anchor" || entry.source === "story_anchor")) return uniqueDirect;
 
-    const author = facebookProfileIdentity(container);
     const parentPostIds = anchors.map((anchor) => {
       try {
-        return new URL(anchor.href).searchParams.get("set")?.match(/^pcb\.(\d+)$/i)?.[1] ?? null;
+        const url = new URL(anchor.href);
+        if (!["https://facebook.com", "https://www.facebook.com"].includes(url.origin) ||
+            url.username || url.password || !/^\/photos?(?:\.php|\/|$)/i.test(url.pathname)) return null;
+        return url.searchParams.get("set")?.match(/^pcb\.(\d+)$/i)?.[1] ?? null;
       } catch {
         return null;
       }
     }).filter(Boolean);
+    if (!parentPostIds.length) return uniqueDirect;
+    const author = facebookProfileIdentity(container);
     const fallback = [...new Set(parentPostIds)].map((postId) => {
       const url = author?.path
         ? `https://www.facebook.com${author.path}/posts/${postId}/`
         : author?.id
           ? `https://www.facebook.com/story.php?story_fbid=${postId}&id=${author.id}`
           : null;
-      return url ? { url, source: "media_parent_id" } : null;
-    }).filter(Boolean);
-    return withSource ? fallback : fallback.map((entry) => entry.url);
+      return url ? { url, source: "media_parent_id" } :
+        { url: null, id: "facebook:post:" + postId, source: "media_parent_id" };
+    });
+    return withSource ? fallback : fallback.map(entry => entry.url).filter(Boolean);
   }
 
   function canonicalFacebookPostURL(value, normalizeHttpUrl) {
@@ -546,7 +578,8 @@
     if (!normalized) return null;
     try {
       const url = new URL(normalized);
-      if (url.hostname !== "facebook.com" && url.hostname !== "www.facebook.com") return null;
+      if (url.protocol !== "https:" || url.username || url.password || url.port ||
+          !["facebook.com", "www.facebook.com"].includes(url.hostname)) return null;
       const postPath = url.pathname.match(/^(\/(?:groups\/[^/]+|[^/]+)\/posts\/(?:pfbid[A-Za-z0-9]+|\d+))\/?$/i);
       if (postPath) return { url: `https://www.facebook.com${postPath[1]}/`, source: "post_anchor" };
       const videoPath = url.pathname.match(/^(\/(?:[^/]+\/)?videos\/(\d+))\/?$/i);
@@ -596,7 +629,7 @@
 
   function facebookMediaRoots(container, { excludeRoot, uniqueElements }) {
     return uniqueElements([...container.querySelectorAll(postMediaSelector)])
-      .filter((root) => !excludeRoot?.contains?.(root))
+      .filter((root) => !excludeRoot?.contains?.(root) && ownsFacebookNode(container, root))
       .map((root) => ({
         root,
         kind: root.matches?.("video") || root.closest?.('a[href*="/videos/"], a[href*="/reel/"], [aria-label="Video player"]')
