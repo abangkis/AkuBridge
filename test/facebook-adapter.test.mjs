@@ -374,6 +374,25 @@ test("Facebook permalink, cache and guard use the primary post, independent of l
   assert.equal(adapter.findPermalinkDetails(ambiguous, { normalizeHttpUrl }), null);
 });
 
+test("Facebook timestamp anchors agree on one owner or leave playback unbound", () => {
+  const adapter = loadFacebookAdapter();
+  const video = "https://www.facebook.com/owner/videos/111111/";
+  const other = "https://www.facebook.com/other/posts/222222/";
+  const timed = href => ({ href, querySelector: selector => selector === "time" ? {} : null });
+  const links = [timed(video), timed(video + "?tracking=1"), { href: other }];
+  const card = { querySelectorAll: selector => selector === "a[href]" ? links : [] };
+  const guard = adapter.mediaAcquisition.createOwnerGuard(card, "facebook:post:111111");
+  assert.equal(adapter.findPermalinkDetails(card, { normalizeHttpUrl }).url, video);
+  assert.equal(guard(), true);
+  links.push(timed(other));
+  assert.equal(adapter.resolvePostIdentity(card).status, "missing");
+  assert.equal(guard(), false);
+  links.pop();
+  card.getAttribute = name => name === "data-id" ? "facebook:post:222222" : null;
+  assert.equal(adapter.resolvePostIdentity(card).status, "missing");
+  assert.equal(guard(), false);
+});
+
 test("Facebook card and album post IDs take precedence over unrelated video links", () => {
   const adapter = loadFacebookAdapter();
   const video = "https://www.facebook.com/watch/?v=222222";

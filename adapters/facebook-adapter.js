@@ -523,18 +523,17 @@
   }
 
   function facebookPostPermalink(container, normalizeHttpUrl) {
-    const values = facebookCanonicalPostURLs(container, normalizeHttpUrl, true);
-    const posts = values.filter(entry => ["post_anchor", "story_anchor", "media_parent_id"].includes(entry.source));
+    const { primary, videos } = facebookCanonicalPostURLs(container, normalizeHttpUrl, true);
     for (const name of ["data-urn", "data-id"]) {
       const value = container.getAttribute?.(name);
       if (!value) continue;
       const link = canonicalFacebookPostURL(value, normalizeHttpUrl);
-      if (link?.source === "post_anchor" || link?.source === "story_anchor") posts.push(link);
+      if (link?.source === "post_anchor" || link?.source === "story_anchor") primary.push(link);
       else if (/^facebook:post:(?:pfbid[A-Za-z0-9]+|\d+)$/i.test(value)) {
-        posts.push({ id: facebookPlatformIdFromCandidates([value]), url: null, source: "post_attribute" });
+        primary.push({ id: facebookPlatformIdFromCandidates([value]), url: null, source: "post_attribute" });
       }
     }
-    const candidates = posts.length ? posts : values;
+    const candidates = primary.length ? primary : videos;
     const ids = new Set(candidates.map(entry => entry.id ?? facebookPlatformIdFromCandidates([entry.url])));
     if (ids.size !== 1) return null;
     return candidates.find(entry => entry.url) ?? candidates[0];
@@ -543,11 +542,20 @@
   function facebookCanonicalPostURLs(container, normalizeHttpUrl, withSource = false) {
     const anchors = [...container.querySelectorAll('a[href]')].filter(anchor => !withSource ||
       (inPrimaryCard(container, anchor) && !anchor.closest?.('[data-ad-preview="message"], [data-ad-comet-preview="message"]')));
-    const direct = anchors.map((anchor) => canonicalFacebookPostURL(anchor.href, normalizeHttpUrl))
-      .filter(Boolean);
+    const direct = [];
+    const timed = [];
+    for (const anchor of anchors) {
+      const entry = canonicalFacebookPostURL(anchor.href, normalizeHttpUrl);
+      if (!entry) continue;
+      direct.push(entry);
+      if (withSource && anchor.querySelector?.("time")) timed.push(entry);
+    }
+    // Keep all timestamp identities so conflicting owners fail the ID check.
+    if (timed.length) return { primary: timed };
     const uniqueDirect = [...new Map(direct.map((entry) => [entry.url, entry])).values()];
     if (!withSource && uniqueDirect.length) return uniqueDirect.map(entry => entry.url);
-    if (uniqueDirect.some(entry => entry.source === "post_anchor" || entry.source === "story_anchor")) return uniqueDirect;
+    const posts = uniqueDirect.filter(entry => entry.source === "post_anchor" || entry.source === "story_anchor");
+    if (posts.length) return { primary: posts };
 
     const parentPostIds = anchors.map((anchor) => {
       try {
@@ -559,7 +567,7 @@
         return null;
       }
     }).filter(Boolean);
-    if (!parentPostIds.length) return uniqueDirect;
+    if (!parentPostIds.length) return withSource ? { primary: [], videos: uniqueDirect } : [];
     const author = facebookProfileIdentity(container);
     const fallback = [...new Set(parentPostIds)].map((postId) => {
       const url = author?.path
@@ -570,7 +578,7 @@
       return url ? { url, source: "media_parent_id" } :
         { url: null, id: "facebook:post:" + postId, source: "media_parent_id" };
     });
-    return withSource ? fallback : fallback.map(entry => entry.url).filter(Boolean);
+    return withSource ? { primary: fallback } : fallback.map(entry => entry.url).filter(Boolean);
   }
 
   function canonicalFacebookPostURL(value, normalizeHttpUrl) {

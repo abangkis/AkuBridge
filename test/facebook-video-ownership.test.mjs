@@ -30,15 +30,15 @@ async function exercise(scripts, resolve) {
   seed([video("222222"), video("333333"), attachment("444444", "555555")]);
   const link = id => '<a href="/owner/videos/' + id + '/">Other video</a>';
   const poster = '<video width="400" height="200" poster="' + cdn + 'preview.jpg"></video>';
-  const card = (id, extra, before = "") => '<div role="article"><button aria-label="Actions for this post by Alice"></button>' +
-    before + '<a href="/owner/posts/' + id + '/"><time datetime="2026-10-01T12:00:00Z">1h</time></a>' +
+  const card = (id, extra, before = "", kind = "posts") => '<div role="article"><button aria-label="Actions for this post by Alice"></button>' +
+    before + '<a href="/owner/' + kind + '/' + id + '/"><time datetime="2026-10-01T12:00:00Z">1h</time></a>' +
     '<div data-ad-preview="message">This post has independently useful authored text.</div>' + extra + '</div>';
   const capture = async (html, retries = 1) => {
     main.innerHTML = html;
     return window.fixture.captureVisibleSnapshot("facebook", { maxBlocksPerSnapshot: 5, maxBlockCharacters: 4000,
       qualityRetryBudget: retries, qualityRetrySettleMs: 100 }, window, Date.now() + 3000, "quiet", cache);
   };
-  const summary = s => s.blocks.map(b => ({ id: b.platformId, text: b.text, key: b.captureQuality.candidateKey,
+  const summary = s => s.blocks.map(b => ({ id: b.platformId, permalink: b.permalink, text: b.text, key: b.captureQuality.candidateKey,
     playback: b.media.map(m => m.playbackUrl).filter(Boolean), outcome: b.mediaRecovery.outcome,
     limitation: b.mediaRecovery.limitation, verdict: b.captureQuality.verdict,
     issues: b.captureQuality.issues.map(i => i.code), report: s.qualityReports.includes(b.captureQuality) }));
@@ -58,6 +58,14 @@ async function exercise(scripts, resolve) {
   seed([attachment("666666", "888888")]);
   window.fixture.enrichSnapshots("facebook", [late], cache);
   result.deferred = summary(late);
+  const other = '<a href="/other/posts/222222/">Other post</a>';
+  seed([video("111111"), attachment("222222", "333333")]);
+  result.videoFirst = summary(await capture(card("111111", poster + other, "", "videos"), 0));
+  result.videoLast = summary(await capture(card("111111", poster, other, "videos"), 0));
+  result.videoMissing = summary(await capture(card("121212", poster + other, "", "videos"), 0));
+  const timedOther = '<a href="/other/posts/222222/"><time datetime="2026-09-01T12:00:00Z">2h</time></a>';
+  result.videoNested = summary(await capture(card("111111", poster + '<blockquote>' + timedOther +
+    '</blockquote><div data-ad-preview="message">' + timedOther + '</div>', "", "videos"), 0));
   return result;
 }
 
@@ -95,6 +103,25 @@ test("Facebook Browser uses verified post ownership for video recovery",
     await writeFile(join(scratch, "results.json"), JSON.stringify(r, null, 2));
     await t.test("foreign links cannot select a cache entry", () => assert.equal(r.foreignLookup, 0));
     await t.test("retry drops a card recycled for another owner", () => assert.deepEqual(r.recycled, []));
+    for (const name of ["videoFirst", "videoLast", "videoNested"]) {
+      await t.test(name + " keeps the timestamp video instead of another post's attachment", () => {
+        const [block] = r[name];
+        assert.equal(block.id, "facebook:post:111111");
+        assert.equal(block.key, block.id);
+        assert.equal(block.permalink, "https://www.facebook.com/owner/videos/111111/");
+        assert.deepEqual(block.playback, ["https://video.example.fbcdn.net/111111.mp4"]);
+        assert.equal(block.outcome, "recovered");
+        assert.equal(block.verdict, "complete");
+      });
+    }
+    await t.test("missing timestamp video never falls back to another post's attachment", () => {
+      const [block] = r.videoMissing;
+      assert.equal(block.id, "facebook:post:121212");
+      assert.deepEqual(block.playback, []);
+      assert.match(block.text, /independently useful/);
+      assert.equal(block.outcome, "unresolved");
+      assert.equal(block.limitation, "video_stream_not_resolved");
+    });
     for (const name of ["foreign", "reversed", "nested"]) await t.test(name + " cannot supply playback", () => {
       const [block] = r[name];
       assert.equal(block.id, "facebook:post:111111");
