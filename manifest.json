@@ -31,7 +31,7 @@
     "https://instagram.com/*"
   ],
   "background": {
-    "service_worker": "service-worker-entry-v25.js",
+    "service_worker": "service-worker-entry-v26.js",
     "type": "module"
   },
   "content_scripts": [
