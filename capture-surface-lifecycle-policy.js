@@ -15,5 +15,5 @@ export function sessionUsesBrowserCapture(session) {
 }
 
 export function runUsesBrowserCapture(run) {
- return !["headless", "browser_quiet_hidden"].includes(run?.captureCollector);
+ return !["native_pilot", "headless", "browser_quiet_hidden"].includes(run?.captureCollector);
 }
