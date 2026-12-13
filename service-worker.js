@@ -2152,6 +2152,16 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         details,
       );
     }
+    const fallback = structuredFeedResult?.diagnostics ?? null;
+    if (source === "instagram" && fallback?.outcome === "script_too_large") {
+      throw new AkuBridgeError(
+        "instagram_feed_script_too_large",
+        "readiness",
+        "All matching Instagram feed scripts exceeded the per-script length limit " +
+        `(${fallback.maxScriptBytes} UTF-16 code units). No JSON was parsed.`,
+        { ...details, readiness: readinessDetails, structuredFeedFallback: fallback },
+      );
+    }
     const rejections = readiness.candidateRejections;
     const rejectionSummary = source === "x" && rejections
       ? `, rejected=${rejections.visibleRejected}, missing-author=${rejections.missingAuthor}, ` +
@@ -2178,7 +2188,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       {
         ...details,
         readiness: readinessDetails,
-        structuredFeedFallback: structuredFeedResult?.diagnostics ?? null,
+        structuredFeedFallback: fallback,
       },
     );
   }
@@ -2222,7 +2232,7 @@ async function collectStructuredFeedFallback(tabId, source, readiness) {
         maxMediaPerCandidate: 20,
         maxScripts: 48,
         maxDocumentScripts: 96,
-        maxScriptBytes: 512_000,
+        maxScriptBytes: 1_024_000,
         maxTotalBytes: 2_000_000,
         maxTraversalNodes: 20_000,
         maxDepth: 40,
@@ -2234,9 +2244,12 @@ async function collectStructuredFeedFallback(tabId, source, readiness) {
       ? { ...evidence.diagnostics, attempted: true }
       : { attempted: true, outcome: "no_diagnostics" };
     if (!Array.isArray(evidence?.candidates) || evidence.candidates.length === 0) {
+      const allOversized = diagnostics.feedScriptCount > 0 &&
+        diagnostics.oversizedScriptCount === diagnostics.feedScriptCount &&
+        diagnostics.inspectedScriptCount === 0;
       return {
         observation: null,
-        diagnostics: { ...diagnostics, outcome: "no_candidates" },
+        diagnostics: { ...diagnostics, outcome: allOversized ? "script_too_large" : "no_candidates" },
       };
     }
     return {

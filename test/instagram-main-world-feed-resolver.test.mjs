@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { AkuBridgeError, createTabLease } from "../bridge-runtime-policy.js";
 import { sourceDefinition } from "../source-catalog.js";
 import {
   instagramStructuredFeedObservation,
@@ -145,13 +146,15 @@ function fallbackAllowed(readiness, overrides = {}) {
   });
 }
 
-async function collectFallbackFixture(readiness, scripts) {
+function feedWorkerFixture(readiness, scripts) {
   const worker = fs.readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
-  const start = worker.indexOf("async function collectStructuredFeedFallback(");
-  const end = worker.indexOf("\nfunction isSourceCaptureReady(", start);
+  const start = worker.indexOf("async function prepareLoadedSourceTab(");
+  const end = worker.indexOf("\nasync function assertTabLease(", start);
   assert.ok(start >= 0 && end > start);
   let executions = 0;
   const context = vm.createContext({
+    AkuBridgeError, createTabLease, sourceLabel: () => "Instagram",
+    sourceHydrationTimeout: () => 1000, waitForSourceReady: async () => ({ ...readiness }),
     sourceDefinition, shouldUseInstagramStructuredFeedFallback,
     resolveInstagramStructuredFeedInMainWorld, instagramStructuredFeedObservation,
     chrome: { scripting: { async executeScript(request) {
@@ -162,9 +165,73 @@ async function collectFallbackFixture(readiness, scripts) {
     } } },
   });
   vm.runInContext(worker.slice(start, end), context, { filename: "service-worker.js" });
-  const result = await context.collectStructuredFeedFallback(42, "instagram", readiness);
-  return { result, executions };
+  return {
+    async collect() {
+      const result = await context.collectStructuredFeedFallback(42, "instagram", readiness);
+      return { result, executions };
+    },
+    prepare: () => context.prepareLoadedSourceTab(
+      { id: 42, windowId: 1, active: true }, "instagram", false,
+      { requireVisualHydration: true, restoreFocus: async () => {} }, {},
+    ),
+  };
 }
+
+function collectFallbackFixture(readiness, scripts) {
+  return feedWorkerFixture(readiness, scripts).collect();
+}
+
+function sizedFeed(length) {
+  const item = instagramItem({ code: "LargeFeed_123", username: "aku.example" });
+  const padding = "x".repeat(length - JSON.stringify({ item, padding: "" }).length);
+  return JSON.stringify({ item, padding });
+}
+
+test("Instagram worker accepts observed feed lengths through the new inclusive limit", async () => {
+  const lengths = [512001, 610066, 621285, 550884, 577069, 547709, 543486, 542822, 583746, 548605, 534537, 1024000];
+  for (const length of lengths) {
+    const prepared = await feedWorkerFixture(assessInstagramFixture(), [sizedFeed(length)]).prepare();
+    assert.equal(prepared.structuredFeedDiagnostics.outcome, "candidates_found");
+    assert.equal(prepared.structuredFeedDiagnostics.inspectedBytes, length);
+    assert.equal(prepared.structuredFeedFallback.snapshots[0].blocks.length, 1);
+  }
+});
+
+test("Instagram reports a size failure separately while retaining the DOM assessment", async () => {
+  const oversized = sizedFeed(1_024_001);
+  const evidence = withScripts([oversized], () =>
+    resolveInstagramStructuredFeedInMainWorld({ maxScriptBytes: 2_000_000 }));
+  assert.equal(evidence.diagnostics.inspectedScriptCount, 0);
+  await assert.rejects(feedWorkerFixture(assessInstagramFixture(), [oversized]).prepare(), error => {
+    assert.equal(error.code, "instagram_feed_script_too_large");
+    assert.equal(error.details.readiness.state, "selector_mismatch");
+    const diagnostic = error.details.structuredFeedFallback;
+    assert.equal(diagnostic.outcome, "script_too_large");
+    assert.equal(diagnostic.parsedScriptCount, 0);
+    assert.equal(diagnostic.maxScriptBytes, 1_024_000);
+    assert.equal(diagnostic.lengthUnit, "utf16_code_units");
+    assert.deepEqual(diagnostic.boundedReasons, ["max_script_bytes"]);
+    return true;
+  });
+});
+
+test("Instagram keeps mixed, empty and total-budget cases distinct from per-script failure", async () => {
+  const oversized = sizedFeed(1_024_001);
+  const prepare = scripts => feedWorkerFixture(assessInstagramFixture(), scripts).prepare();
+  for (const scripts of [[], [oversized, sizedFeed(9000).slice(0, -1)]]) {
+    await assert.rejects(prepare(scripts), error => {
+      assert.equal(error.code, "source_readiness_failed");
+      assert.equal(error.details.structuredFeedFallback.outcome, "no_candidates");
+      return true;
+    });
+  }
+  const mixed = await prepare([oversized, sizedFeed(9000)]);
+  assert.equal(mixed.structuredFeedDiagnostics.outcome, "candidates_found");
+  assert.equal(mixed.structuredFeedDiagnostics.oversizedScriptCount, 1);
+  const limited = await prepare([sizedFeed(1_024_000), sizedFeed(976_001)]);
+  assert.equal(limited.structuredFeedDiagnostics.inspectedScriptCount, 1);
+  assert.deepEqual(limited.structuredFeedDiagnostics.boundedReasons, ["max_total_bytes"]);
+});
 
 test("Instagram structured feed resolver returns bounded native post evidence", () => {
   const organic = instagramItem({ code: "ColdStart_123", username: "aku.example" });

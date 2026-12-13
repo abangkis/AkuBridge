@@ -6,7 +6,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   const maxMediaPerCandidate = clamp(request.maxMediaPerCandidate, 1, 20, 20);
   const maxScripts = clamp(request.maxScripts, 1, 64, 48);
   const maxDocumentScripts = clamp(request.maxDocumentScripts, 1, 128, 96);
-  const maxScriptBytes = clamp(request.maxScriptBytes, 8_192, 512_000, 512_000);
+  // Historical "Bytes" fields measure String.length (UTF-16 code units).
+  const maxScriptBytes = clamp(request.maxScriptBytes, 8_192, 1_024_000, 1_024_000);
   const maxTotalBytes = clamp(request.maxTotalBytes, 64_000, 4_000_000, 2_000_000);
   const maxTraversalNodes = clamp(request.maxTraversalNodes, 500, 40_000, 20_000);
   const maxDepth = clamp(request.maxDepth, 8, 48, 40);
@@ -93,6 +94,9 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       parsedScriptCount,
       rejectedScriptCount,
       oversizedScriptCount,
+      maxScriptBytes,
+      maxTotalBytes,
+      lengthUnit: "utf16_code_units",
       largestMatchedScriptBytes,
       rejectedPromotedCount,
       candidateRejectionCounts,
