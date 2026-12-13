@@ -1211,6 +1211,9 @@ async function captureWithSourceTabRecovery(command) {
       );
       if (readinessScroll?.evidence) prepared.readiness.candidateScroll = readinessScroll.evidence;
       const observation = await capturePreparedSource(command, prepared, attempt);
+      if (command.payload.source === "instagram" && prepared.readiness?.instagramDOMReadiness) {
+        observation.coverage.instagramDOMReadiness = prepared.readiness.instagramDOMReadiness;
+      }
       if (diagnoseNavigation) {
         observation.coverage.windowedNavigation = windowedNavigationForTab(
           prepared.readiness?.windowedNavigation, prepared.opened,
@@ -2299,6 +2302,10 @@ async function waitForSourceReady(
   { requireVisualHydration = false, detectHiddenFeed = false, revealCandidate = null } = {},
 ) {
   const startedAt = Date.now();
+  const instagramDOM = source === "instagram" ? {
+    timeoutMs, samples: 0, visibleSamples: 0, hiddenSamples: 0, focusedSamples: 0,
+    firstSeenMs: {}, last: null,
+  } : null;
   let inPageRecoveryAttempted = false;
   let startSample = null;
   let latest = {
@@ -2314,6 +2321,9 @@ async function waitForSourceReady(
   };
   while (Date.now() - startedAt < timeoutMs) {
     latest = await probeSourceReadiness(tabId, source, true);
+    if (instagramDOM && latest.instagramDOM) {
+      recordInstagramDOMSample(instagramDOM, latest, Date.now() - startedAt);
+    }
     startSample ??= latest.pageSample;
     if (latest.state === "feed_ready" && (
       !requireVisualHydration || latest.visualHydrationReady === true
@@ -2330,9 +2340,40 @@ async function waitForSourceReady(
     }
     await delay(250);
   }
-  const { pageSample, ...readiness } = latest;
+  const { pageSample, instagramDOM: lastDOMSample, ...readiness } = latest;
   if (startSample) readiness.pageContext = { start: startSample, end: pageSample ?? null };
-  return { ...readiness, waitMs: Date.now() - startedAt };
+  const waitMs = Date.now() - startedAt;
+  if (instagramDOM?.samples) {
+    readiness.instagramDOMReadiness = { ...instagramDOM, waitMs, finalSampleAvailable: Boolean(lastDOMSample) };
+  }
+  return { ...readiness, waitMs };
+}
+
+// Times are relative to the readiness loop, not navigation. Keep no DOM nodes or URLs.
+function recordInstagramDOMSample(summary, readiness, elapsedMs) {
+  const sample = readiness.instagramDOM;
+  const visibility = ["visible", "hidden"].includes(sample.visibility) ? sample.visibility : "unknown";
+  const counts = {
+    articles: sample.articles,
+    permalinkLinks: sample.permalinkLinks,
+    structural: readiness.structuralCandidateCount,
+    candidates: readiness.selectorCandidateCount,
+    visibleCandidates: readiness.visibleSelectorCandidateCount,
+  };
+  summary.samples++;
+  if (visibility === "visible") summary.visibleSamples++;
+  if (visibility === "hidden") summary.hiddenSamples++;
+  if (sample.focused === true) summary.focusedSamples++;
+  if (readiness.feedRootPresent) summary.firstSeenMs.main ??= elapsedMs;
+  if (visibility === "visible") summary.firstSeenMs.visibleDocument ??= elapsedMs;
+  for (const [key, value] of Object.entries(counts)) {
+    if (!Number.isSafeInteger(value) || value < 0) counts[key] = null;
+    else if (value > 0) summary.firstSeenMs[key] ??= elapsedMs;
+  }
+  summary.last = {
+    elapsedMs, visibility, focused: typeof sample.focused === "boolean" ? sample.focused : null,
+    main: readiness.feedRootPresent === true, ...counts,
+  };
 }
 
 async function recoverSourceReadiness(tabId, source, readiness) {

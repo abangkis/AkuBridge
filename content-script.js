@@ -383,6 +383,14 @@
       visibleReadinessCandidates.length,
       assessment,
     );
+    if (source === "instagram" && captureLayout && !loginRequired && !availability) {
+      result.instagramDOM = {
+        articles: discovery.selectorCounts?.main_article,
+        permalinkLinks: discovery.selectorCounts?.native_permalink_links,
+        visibility: document.visibilityState,
+        focused: document.hasFocus?.(),
+      };
+    }
     if (passive && result.state === "feed_ready") {
       const cards = windowVisibleCandidates.slice(0, 8);
       const counts = { checked: cards.length, author: 0, text: 0, permalink: 0, authorAndText: 0 };

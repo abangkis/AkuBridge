@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { AkuBridgeError, createTabLease } from "../bridge-runtime-policy.js";
-import { sourceDefinition } from "../source-catalog.js";
+import { sourceDefinition, sourceHydrationTimeout } from "../source-catalog.js";
 import {
   instagramStructuredFeedObservation,
   resolveInstagramStructuredFeedInMainWorld,
@@ -152,9 +152,14 @@ function feedWorkerFixture(readiness, scripts) {
   const end = worker.indexOf("\nasync function assertTabLease(", start);
   assert.ok(start >= 0 && end > start);
   let executions = 0;
+  let now = 0;
   const context = vm.createContext({
     AkuBridgeError, createTabLease, sourceLabel: () => "Instagram",
-    sourceHydrationTimeout: () => 1000, waitForSourceReady: async () => ({ ...readiness }),
+    sourceHydrationTimeout, Date: { now: () => now }, delay: async ms => { now += ms; },
+    probeSourceReadiness: async () => typeof readiness === "function" ? readiness(now) : { ...readiness },
+    sourceAccessGranted: async () => true, shouldRetrySourceTab: () => false,
+    shouldCloseOpenedSourceTab: () => false, observationEvidenceBlockCount: () => 1,
+    assertTabLease: async () => {},
     sourceDefinition, shouldUseInstagramStructuredFeedFallback,
     resolveInstagramStructuredFeedInMainWorld, instagramStructuredFeedObservation,
     chrome: { scripting: { async executeScript(request) {
@@ -165,15 +170,25 @@ function feedWorkerFixture(readiness, scripts) {
     } } },
   });
   vm.runInContext(worker.slice(start, end), context, { filename: "service-worker.js" });
+  for (const [from, to] of [
+    ["async function waitForSourceReady(", "async function recoverSourceReadiness("],
+    ["async function captureWithSourceTabRecovery(", "function windowedNavigationForTab("],
+    ["async function capturePreparedSource(", "async function collectXStructuredMediaEvidence("],
+  ]) {
+    vm.runInContext(worker.slice(worker.indexOf(from), worker.indexOf(to)), context);
+  }
+  const prepare = hydrationTimeoutMs => context.prepareLoadedSourceTab(
+    { id: 42, windowId: 1, active: true }, "instagram", false,
+    { hydrationTimeoutMs, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }) }, {},
+  );
+  context.findOrOpenSourceTab = () => prepare();
   return {
     async collect() {
       const result = await context.collectStructuredFeedFallback(42, "instagram", readiness);
       return { result, executions };
     },
-    prepare: () => context.prepareLoadedSourceTab(
-      { id: 42, windowId: 1, active: true }, "instagram", false,
-      { requireVisualHydration: true, restoreFocus: async () => {} }, {},
-    ),
+    prepare,
+    capture: () => context.captureWithSourceTabRecovery({ payload: { source: "instagram" } }),
   };
 }
 
@@ -186,6 +201,52 @@ function sizedFeed(length) {
   const padding = "x".repeat(length - JSON.stringify({ item, padding: "" }).length);
   return JSON.stringify({ item, padding });
 }
+
+test("Instagram waits for late DOM readiness, exits early and honors a shorter budget", async () => {
+  const shell = assessInstagramFixture();
+  const ready = assessInstagramFixture({ structuralCandidateCount: 1, selectorCandidateCount: 1,
+    visibleSelectorCandidateCount: 1 });
+  const probe = ms => ({
+    ...(ms >= 10_500 ? ready : shell),
+    instagramDOM: { articles: Number(ms >= 10_250), permalinkLinks: Number(ms >= 10_500),
+      visibility: ms < 1000 ? "hidden" : "visible", focused: false },
+  });
+  const result = await feedWorkerFixture(probe, []).prepare();
+  assert.equal(result.structuredFeedFallback, null);
+  const summary = result.readiness.instagramDOMReadiness;
+  assert.equal(summary.timeoutMs, 15_000);
+  assert.equal(summary.waitMs, 10_500);
+  assert.equal(summary.firstSeenMs.main, 0);
+  assert.equal(summary.firstSeenMs.visibleDocument, 1000);
+  assert.equal(summary.firstSeenMs.articles, 10_250);
+  assert.equal(summary.firstSeenMs.permalinkLinks, 10_500);
+  assert.equal(summary.firstSeenMs.visibleCandidates, 10_500);
+  assert.equal(summary.hiddenSamples, 4);
+  const shorter = await feedWorkerFixture(probe, [sizedFeed(9000)]).prepare(10_000);
+  assert.equal(shorter.readiness.waitMs, 10_000);
+  assert.equal(shorter.structuredFeedDiagnostics.outcome, "candidates_found");
+});
+
+test("Instagram JSON coverage and failures retain bounded DOM diagnostics without raw page data", async () => {
+  const shell = { ...assessInstagramFixture(), instagramDOM: {
+    articles: 0, permalinkLinks: 2, visibility: "hidden", focused: false, url: "private-marker",
+  } };
+  const { coverage } = await feedWorkerFixture(shell, [sizedFeed(9000)]).capture();
+  assert.equal(coverage.structuredFeedFallback.outcome, "candidates_found");
+  const summary = coverage.instagramDOMReadiness;
+  assert.equal(summary.waitMs, 15_000);
+  assert.equal(summary.hiddenSamples, summary.samples);
+  assert.equal(summary.last.permalinkLinks, 2);
+  assert.equal(summary.last.candidates, 0);
+  assert.equal(summary.firstSeenMs.articles, undefined);
+  assert.equal(summary.firstSeenMs.permalinkLinks, 0);
+  assert.equal(JSON.stringify(summary).includes("private-marker"), false);
+  await assert.rejects(feedWorkerFixture(shell, []).prepare(), error => {
+    assert.equal(error.details.readiness.instagramDOMReadiness.waitMs, 15_000);
+    assert.equal(JSON.stringify(error.details).includes("private-marker"), false);
+    return true;
+  });
+});
 
 test("Instagram worker accepts observed feed lengths through the new inclusive limit", async () => {
   const lengths = [512001, 610066, 621285, 550884, 577069, 547709, 543486, 542822, 583746, 548605, 534537, 1024000];

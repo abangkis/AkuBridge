@@ -96,7 +96,8 @@
     recoverReadiness: recoverInstagramReadiness,
     discoverCandidates: ({ uniqueElements }) => {
       const structural = uniqueElements([...document.querySelectorAll("main article")]);
-      const permalinkAnchored = uniqueElements(instagramPermalinkAnchoredCandidates())
+      const { containers, linkCount } = instagramPermalinkAnchoredCandidates();
+      const permalinkAnchored = uniqueElements(containers)
         .filter((candidate) => !structural.includes(candidate));
       const readinessCandidates = uniqueElements([...structural, ...permalinkAnchored]);
       const rejectedReasons = {};
@@ -123,6 +124,7 @@
           : "none",
         selectorCounts: {
           main_article: structural.length,
+          native_permalink_links: linkCount,
           native_permalink_ancestor: permalinkAnchored.length,
           native_permalink: candidates.length,
         },
@@ -249,7 +251,7 @@
     }
     const candidates = [...new Set([
       ...document.querySelectorAll("main article"),
-      ...instagramPermalinkAnchoredCandidates(),
+      ...instagramPermalinkAnchoredCandidates().containers,
     ])].filter((candidate) => Boolean(instagramPermalink(candidate)));
     const target = candidates.find((candidate) => {
       const rect = candidate.getBoundingClientRect?.() ?? {};
@@ -402,12 +404,13 @@
 
   function instagramPermalinkAnchoredCandidates() {
     const main = document.querySelector?.("main");
-    if (!main) return [];
+    if (!main) return { containers: [], linkCount: 0 };
     const anchors = [...(main.querySelectorAll?.("a[href]") ?? [])]
       .filter((anchor) => Boolean(instagramPermalinkFromAnchor(anchor)));
-    return anchors
+    const containers = anchors
       .map((anchor) => instagramCandidateContainer(anchor, main))
       .filter(Boolean);
+    return { containers, linkCount: anchors.length };
   }
 
   function instagramCandidateContainer(anchor, main) {

@@ -236,6 +236,26 @@ test("Instagram adapter can anchor a candidate to a native permalink without an 
   assert.equal(discovery.readinessCandidates.length, 1);
   assert.equal(discovery.candidates.length, 1);
   assert.equal(discovery.selectorCounts.native_permalink_ancestor, 1);
+  assert.equal(discovery.selectorCounts.native_permalink_links, 1);
+  assert.equal(discovery.selectorCounts.main_article, 0);
+
+  // Verify the content-script handoff without loading a browser or a signed-in page.
+  run(context, "capture-primitives.js");
+  Object.assign(document, { readyState: "complete", visibilityState: "hidden", hasFocus: () => false });
+  Object.assign(context, {
+    sourceAdapters: context.AkuSourceAdapters, capturePrimitives: context.AkuCapturePrimitives,
+    runtimeRevision: "fixture", sourceMatchesPage: () => true, discoverSourceCandidates: () => discovery,
+    getScrollContext: () => window, describeScrollContext: () => "window",
+    candidateVisible: () => false, summarizeVisualHydration: () => ({}),
+  });
+  const script = fs.readFileSync(path.join(root, "content-script.js"), "utf8");
+  vm.runInContext(script.slice(script.indexOf("function probeSourceReadiness("),
+    script.indexOf("async function collectBoundedObservation(")), context);
+  const sample = context.probeSourceReadiness("instagram", true);
+  assert.deepEqual({ ...sample.instagramDOM }, {
+    articles: 0, permalinkLinks: 1, visibility: "hidden", focused: false,
+  });
+  assert.equal(context.probeSourceReadiness("instagram", false).instagramDOM, undefined);
 });
 
 function instagramCandidate({
