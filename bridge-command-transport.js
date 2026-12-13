@@ -16,6 +16,8 @@ export async function withinSignal(signal, read) {
 
 export function createBridgeCommandTransport({
   request = globalThis.fetch, bridgeHeaders, measureBridge, timeout = ms => AbortSignal.timeout(ms),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now = () => performance.now(),
 }) {
   // Sidecar reserves a claim before sending its body. Never replay a lost
   // response. Require a queued job before another attempt at that same ID.
@@ -69,8 +71,23 @@ export function createBridgeCommandTransport({
       if (!sameHost() || current?.status !== "queued") throw new Error("Sidecar did not confirm a queued capture.");
     }
     try {
-      const result = await exchange(endpoint + "/api/bridge/" + path, headers, phase,
+      const claim = () => exchange(endpoint + "/api/bridge/" + path, headers, phase,
         media ? "media_body" : kind ? "run_body" : "claim_body", kind ? 20_000 : 10_000, body);
+      let result = await claim();
+      // A 204 can mean capture spacing. Retry only a confirmed unclaimed job
+      // on the same host. Lost responses still use the uncertainty path below.
+      if (media && !kind && result.response.status === 204) {
+        const deadline = now() + 15_000;
+        for (const delay of [1000, 2000, 3000, 3000, 3000]) {
+          if (!sameHost() || now() + delay > deadline) break;
+          await sleep(delay);
+          if (!sameHost() || now() >= deadline) break;
+          const current = await inspect();
+          if (current?.status !== "queued" || !sameHost() || now() >= deadline) break;
+          result = await claim();
+          if (result.response.status !== 204) break;
+        }
+      }
       if (!sameHost()) throw new Error("Capture owner changed during dispatch.");
       if (!kind && result.response.status === 204) return result;
       const job = media ? result.payload?.recapture : kind ? result.payload?.run : result.payload?.command;

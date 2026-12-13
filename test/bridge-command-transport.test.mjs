@@ -13,6 +13,49 @@ const section = (start, end) => worker.slice(worker.indexOf(start), worker.index
 const ok = value => ({ status: 200, ok: true, json: async () => value });
 const message = { endpoint: "http://127.0.0.1:11122", token: "fixture", runId: "run", recaptureId: "job" };
 
+function spacedClaim({ readyAt = Infinity, status = "queued", changeOwner = false, stall = false } = {}) {
+  const claims = [];
+  let owner = "host", elapsed = 0;
+  const transport = createBridgeCommandTransport({
+    bridgeHeaders: () => ({ "X-Aku-Capture-Instance": owner }),
+    measureBridge: (_, fn) => fn(),
+    now: () => elapsed,
+    sleep: async ms => {
+      elapsed += stall ? 70000 : ms;
+      if (changeOwner) owner = "replacement";
+    },
+    request: async url => {
+      if (url.endsWith("/claim")) {
+        claims.push(elapsed);
+        return elapsed < readyAt ? { status: 204 } : ok({ recapture: { id: "job", status: "claimed" } });
+      }
+      assert.equal(url, message.endpoint + "/api/media-recaptures/job");
+      return ok({ recapture: { id: "job", status } });
+    },
+  });
+  return { claims, send: () => transport.send({ ...message, owner: "host" }) };
+}
+
+test("media claim waits out the observed 3913 ms spacing gap", async () => {
+  const f = spacedClaim({ readyAt: 3913 });
+  assert.equal((await f.send()).payload.recapture.status, "claimed");
+  assert.deepEqual(f.claims, [0, 1000, 3000, 6000]);
+});
+
+test("media claim is bounded and never repeats for another owner or nonqueued job", async () => {
+  const f = spacedClaim();
+  assert.equal((await f.send()).response.status, 204);
+  assert.deepEqual(f.claims, [0, 1000, 3000, 6000, 9000, 12000]);
+  for (const options of [{ status: "claimed" }, { status: "failed" }, { status: "completed" }, { stall: true }]) {
+    const stopped = spacedClaim(options);
+    await stopped.send();
+    assert.deepEqual(stopped.claims, [0]);
+  }
+  const replaced = spacedClaim({ changeOwner: true });
+  await assert.rejects(replaced.send(), /owner changed/i);
+  assert.deepEqual(replaced.claims, [0]);
+});
+
 function fixture(media, stalled, part, status = "claimed") {
   const events = [], deadlines = [], late = Promise.withResolvers();
   let owner = "host", state = status, blocked = true, runId = "run";
