@@ -146,7 +146,7 @@ function fallbackAllowed(readiness, overrides = {}) {
   });
 }
 
-function feedWorkerFixture(readiness, scripts) {
+function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null) {
   const worker = fs.readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const start = worker.indexOf("async function prepareLoadedSourceTab(");
   const end = worker.indexOf("\nasync function assertTabLease(", start);
@@ -160,6 +160,7 @@ function feedWorkerFixture(readiness, scripts) {
     sourceAccessGranted: async () => true, shouldRetrySourceTab: () => false,
     shouldCloseOpenedSourceTab: () => false, observationEvidenceBlockCount: () => 1,
     assertTabLease: async () => {},
+    pinFeedDocument: async tab => ({ feedDocumentId: "fixture", boundUrl: tab.url }),
     sourceDefinition, shouldUseInstagramStructuredFeedFallback,
     resolveInstagramStructuredFeedInMainWorld, instagramStructuredFeedObservation,
     chrome: { scripting: { async executeScript(request) {
@@ -178,8 +179,9 @@ function feedWorkerFixture(readiness, scripts) {
     vm.runInContext(worker.slice(worker.indexOf(from), worker.indexOf(to)), context);
   }
   const prepare = hydrationTimeoutMs => context.prepareLoadedSourceTab(
-    { id: 42, windowId: 1, active: true }, "instagram", false,
-    { hydrationTimeoutMs, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }) }, {},
+    { id: 42, windowId: 1, active: true }, "instagram", Boolean(recoverHiddenFeed),
+    { hydrationTimeoutMs, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }),
+      ownership: recoverHiddenFeed ? "managed" : "shared", recoverHiddenFeed }, {},
   );
   context.findOrOpenSourceTab = () => prepare();
   return {
@@ -246,6 +248,34 @@ test("Instagram JSON coverage and failures retain bounded DOM diagnostics withou
     assert.equal(JSON.stringify(error.details).includes("private-marker"), false);
     return true;
   });
+});
+
+test("Instagram keeps real JSON fallback and both phases of diagnostics after one recovery", async () => {
+  const shell = {
+    ...assessInstagramFixture(),
+    instagramDOM: { articles: 0, permalinkLinks: 0, visibility: "hidden", focused: false },
+    pageSample: { complete: true, route: "feed", notice: null,
+      documentNavigation: { route: "feed", matchesCurrent: true, httpStatus: 200 } },
+  };
+  for (const moved of [true, false]) {
+    let attempts = 0;
+    const recover = async pin => {
+      attempts++;
+      if (!moved) return null;
+      const tab = { id: 42, windowId: 2, active: true, url: "https://www.instagram.com/" };
+      await pin(tab);
+      return tab;
+    };
+    const { coverage } = await feedWorkerFixture(shell, [sizedFeed(610_066)], recover).capture();
+    const summary = coverage.instagramDOMReadiness;
+    assert.equal(attempts, 1);
+    assert.equal(summary.recovery.before.waitMs, 3000);
+    assert.equal(summary.recovery.outcome, moved ? "moved" : "declined");
+    assert.equal(summary.recovery.totalWaitMs, moved ? 10_000 : 15_000);
+    assert.equal(summary.waitMs, moved ? 7000 : 12_000);
+    assert.equal(coverage.structuredFeedFallback.outcome, "candidates_found");
+    assert.equal(coverage.captureQuality.verdict, "usable_degraded");
+  }
 });
 
 test("Instagram worker accepts observed feed lengths through the new inclusive limit", async () => {

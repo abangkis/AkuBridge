@@ -1300,10 +1300,12 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
   const before = await inspectIsolatedFeed(chromeApi, source, binding);
   if (before.reason) return before;
   const refuse = reason => ({ reason, state: before.state });
-  if (isCanonicalFeedUrl(before.tab.url, source)) return refuse("canonical_feed");
+  const instagram = source === "instagram";
+  if (instagram && before.tab.url !== expectedFeedUrl(source)) return refuse("route_changed");
+  if (!instagram && isCanonicalFeedUrl(before.tab.url, source)) return refuse("canonical_feed");
   // A window created minimized and later restored may now be under user control.
   if (before.state !== "minimized" && !(allowNormal && before.state === "normal")) return refuse("window_state");
-  if (before.state === "normal") {
+  if (instagram || before.state === "normal") {
     if (typeof pinDocument !== "function") return refuse("document_unverified");
     const documentId = await pinDocument(before.tab);
     if (typeof documentId !== "string" || !documentId) return refuse("document_unverified");

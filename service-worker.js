@@ -1554,6 +1554,7 @@ async function findOrOpenSourceTab(
   }
   let targetCaptureTabId = null;
   if (visibilityPlan.initialMode === "managed_window") {
+    const isolatedInstagram = source === "instagram" && mode === "catch_up" && !targetUrl;
     let managed = null;
     let managedLoadAttempt = 0;
     const managedLifecycleEvents = [];
@@ -1562,7 +1563,7 @@ async function findOrOpenSourceTab(
         managed = await managedCaptureWindow.prepare(source, {
           openIfMissing,
           leaseId: captureLeaseId,
-          windowIsolation: visibilityPlan.windowIsolation,
+          windowIsolation: isolatedInstagram ? "per_source" : visibilityPlan.windowIsolation,
         });
         managedLifecycleEvents.push(...(managed.lifecycleEvents ?? []));
         managed.lifecycleEvents.splice(
@@ -1592,6 +1593,8 @@ async function findOrOpenSourceTab(
               {
                 ownership: "managed",
                 readinessScroll,
+                recoverHiddenFeed: isolatedInstagram && managed.opened && acquisitionRound === 1 &&
+                  managedLoadAttempt === 0 ? managed.recoverHiddenFeed : null,
                 captureVisibilityPolicy: visibilityPlan.policy,
                 captureVisibilityMode: "managed_window",
                 workingTabPreserved: true,
@@ -2052,6 +2055,8 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         }, { documentId: pinned.feedDocumentId });
       })) : null;
   const readinessPolicy = sourceDefinition(source)?.readiness ?? {};
+  const instagramRecovery = source === "instagram" && opened && options.ownership === "managed" &&
+    options.recoverHiddenFeed ? sourceDefinition(source).captureRecovery : null;
   const hydrationTimeoutMs = sourceHydrationTimeout(source, options.hydrationTimeoutMs);
   const initialTimeoutMs = Math.min(
     readinessPolicy.initialTimeoutMs ?? hydrationTimeoutMs,
@@ -2066,8 +2071,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     // A source-owned, inactive canonical tab may already be fully rendered.
     // Reuse that evidence without stealing focus merely to repeat readiness.
   } else if (readinessPolicy.activateWhenBackground === true && backgroundAtDispatch) {
-    // Some sources defer visual hydration while the feed remains in a
-    // background tab. The source catalog owns that capability declaration.
+    // An inactive tab is not eligible for an isolated window move.
     await activate();
     readiness = await waitForSourceReady(
       tab.id,
@@ -2080,12 +2084,20 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       tab.id,
       source,
       initialTimeoutMs,
-      { requireVisualHydration, revealCandidate, detectHiddenFeed: Boolean(options.recoverHiddenFeed) },
+      {
+        requireVisualHydration, revealCandidate,
+        detectHiddenFeed: Boolean(options.recoverHiddenFeed) && !instagramRecovery,
+        instagramHiddenMs: instagramRecovery?.hiddenShellMs,
+      },
     );
   }
-  if (retryAfterActivationMs && readiness.state !== "feed_ready" &&
-      readiness.state !== "challenge_required") {
-    if (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness)) {
+  // Leave time to probe the same document again. Never move just as the budget expires.
+  const instagramMove = instagramRecovery && readiness.instagramDOMReadiness?.hiddenThresholdReached &&
+    Date.now() - startedAt + 1_000 < initialTimeoutMs;
+  if (instagramMove || (retryAfterActivationMs && readiness.state !== "feed_ready" &&
+      readiness.state !== "challenge_required")) {
+    const beforeMove = readiness.instagramDOMReadiness;
+    if (instagramMove || (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness))) {
       trace.phase = "window_move";
       trace.recovery = "attempted";
       let pinnedBefore;
@@ -2103,13 +2115,25 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
           throw new AkuBridgeError("wrong_page", "readiness", "The managed feed document changed during recovery.");
         }
       }
-      retryAfterActivationMs = Math.max(1, hydrationTimeoutMs - (Date.now() - startedAt));
+      const budget = instagramMove ? initialTimeoutMs : hydrationTimeoutMs;
+      retryAfterActivationMs = Math.max(1, budget - (Date.now() - startedAt));
     }
-    trace.phase = "activation";
-    await activate();
+    if (!instagramMove) {
+      trace.phase = "activation";
+      await activate();
+    }
     trace.phase = "retry_readiness";
     const firstSample = readiness.pageContext?.start;
-    readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs);
+    readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs, instagramMove ? {
+      requireVisualHydration,
+      instagramHiddenMs: trace.recovery === "moved" ? instagramRecovery.hiddenAfterMoveMs : undefined,
+    } : undefined);
+    if (instagramMove) {
+      readiness.instagramDOMReadiness = {
+        ...readiness.instagramDOMReadiness,
+        recovery: { outcome: trace.recovery, before: beforeMove, totalWaitMs: Date.now() - startedAt },
+      };
+    }
     if (firstSample) readiness.pageContext = { start: firstSample, end: readiness.pageContext?.end ?? null };
   }
   const { pageContext } = readiness;
@@ -2117,7 +2141,9 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   delete readiness.pageContext;
   readiness.waitMs = Date.now() - startedAt;
   const captureReady = isSourceCaptureReady(readiness);
-  if (captureReady && lease.feedDocumentId) await assertTabLease(lease, "readiness");
+  if (lease.feedDocumentId && (captureReady || (instagramMove && readiness.state === "selector_mismatch"))) {
+    await assertTabLease(lease, "readiness");
+  }
   const structuredFeedResult = !captureReady
     ? await collectStructuredFeedFallback(tab.id, source, readiness)
     : null;
@@ -2299,7 +2325,7 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false, detectHiddenFeed = false, revealCandidate = null } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false, revealCandidate = null, instagramHiddenMs } = {},
 ) {
   const startedAt = Date.now();
   const instagramDOM = source === "instagram" ? {
@@ -2307,6 +2333,8 @@ async function waitForSourceReady(
     firstSeenMs: {}, last: null,
   } : null;
   let inPageRecoveryAttempted = false;
+  let hiddenSince = null;
+  let hiddenSamples = 0;
   let startSample = null;
   let latest = {
     state: "page_shell",
@@ -2330,6 +2358,19 @@ async function waitForSourceReady(
     )) break;
     if (latest.diagnosis === "dom_contract_mismatch" && latest.visualHydrationReady === true) break;
     if (["login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(latest.state)) break;
+    if (instagramDOM && instagramHiddenMs) {
+      if (isHiddenInstagramShell(latest)) {
+        hiddenSince ??= Date.now();
+        hiddenSamples++;
+        if (hiddenSamples >= 3 && Date.now() - hiddenSince >= instagramHiddenMs) {
+          instagramDOM.hiddenThresholdReached = true;
+          break;
+        }
+      } else {
+        hiddenSince = null;
+        hiddenSamples = 0;
+      }
+    }
     if (detectHiddenFeed && Date.now() - startedAt >= 1_500 &&
         hiddenFeedNeedsRender({ ...latest, pageContext: { end: latest.pageSample } })) break;
     if (!inPageRecoveryAttempted && latest.recoveryHint?.inPageAction) {
@@ -2347,6 +2388,19 @@ async function waitForSourceReady(
     readiness.instagramDOMReadiness = { ...instagramDOM, waitMs, finalSampleAvailable: Boolean(lastDOMSample) };
   }
   return { ...readiness, waitMs };
+}
+
+function isHiddenInstagramShell(sample) {
+  const dom = sample.instagramDOM;
+  const page = sample.pageSample;
+  const navigation = page?.documentNavigation;
+  return sample.state === "selector_mismatch" && sample.diagnosis === "feed_state_unverified" &&
+    sample.documentReadyState === "complete" && sample.loadingIndicator === false &&
+    sample.feedRootPresent === true && !sample.availability && sample.structuralCandidateCount === 0 &&
+    sample.selectorCandidateCount === 0 && sample.visibleSelectorCandidateCount === 0 &&
+    dom?.visibility === "hidden" && dom.focused === false && dom.articles === 0 && dom.permalinkLinks === 0 &&
+    page?.complete === true && page.route === "feed" && !page.notice &&
+    navigation?.route === "feed" && navigation.matchesCurrent === true && navigation.httpStatus === 200;
 }
 
 // Times are relative to the readiness loop, not navigation. Keep no DOM nodes or URLs.

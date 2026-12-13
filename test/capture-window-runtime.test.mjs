@@ -2192,7 +2192,7 @@ test("managed readiness requires a live lease and a single unfocused, owned feed
   }
 });
 
-function adaptiveRound(chrome, source, round, leaseId = "batch", overrides = {}) {
+function adaptiveRound(chrome, source, round, leaseId = "batch", overrides = {}, policy = "adaptive_fidelity") {
   const worker = readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const context = vm.createContext({
     chrome, sourceDefinition, sourceHydrationTimeout, matchPatternsFor, chooseSourceTab,
@@ -2205,6 +2205,7 @@ function adaptiveRound(chrome, source, round, leaseId = "batch", overrides = {})
     waitForTabComplete: async id => {
       const { windowId } = await chrome.tabs.get(id);
       chrome.windowsById.get(windowId).tabs.find(tab => tab.id === id).status = "complete";
+      return { reason: "complete" };
     },
     waitForSourceReady: async () => ({ state: "feed_ready", visualHydrationReady: true }),
     ...overrides,
@@ -2213,9 +2214,117 @@ function adaptiveRound(chrome, source, round, leaseId = "batch", overrides = {})
     worker.indexOf("async function deliverStructuredMediaEvidence(")) +
     worker.slice(worker.indexOf("async function completeFeedDocumentId("),
       worker.indexOf("async function waitForSourceReady(")), context);
-  return context.findOrOpenSourceTab(source, "catch_up", round === 1, "adaptive_fidelity",
+  if (overrides.probeSourceReadiness) {
+    vm.runInContext(worker.slice(worker.indexOf("async function waitForSourceReady("),
+      worker.indexOf("async function recoverSourceReadiness(")), context);
+  }
+  return context.findOrOpenSourceTab(source, "catch_up", round === 1, policy,
     leaseId, null, false, 18000, round);
 }
+
+function instagramShell() {
+  return {
+    state: "selector_mismatch", diagnosis: "feed_state_unverified", feedRootPresent: true,
+    documentReadyState: "complete", loadingIndicator: false, structuralCandidateCount: 0,
+    selectorCandidateCount: 0, visibleSelectorCandidateCount: 0,
+    instagramDOM: { articles: 0, permalinkLinks: 0, visibility: "hidden", focused: false },
+    pageSample: { complete: true, route: "feed", notice: null,
+      documentNavigation: { route: "feed", matchesCurrent: true, httpStatus: 200 } },
+  };
+}
+
+function instagramRound(chrome, probe, documentId = () => "stable", policy = "adaptive_fidelity") {
+  let now = 0;
+  chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: documentId() }] };
+  return adaptiveRound(chrome, "instagram", 1, "batch", {
+    Date: { now: () => now }, delay: async ms => { now += ms; },
+    probeSourceReadiness: async () => probe(now),
+    bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { instagram: "test" } }),
+    shouldUseInstagramStructuredFeedFallback: () => false,
+    sourceLabel: () => "Instagram",
+  }, policy);
+}
+
+test("Quiet Instagram isolates a new feed and leaves the working window alone", async () => {
+  const chrome = fakeChrome();
+  const prepared = await instagramRound(chrome, ms => ms <= 3000 ? instagramShell()
+    : { state: "feed_ready", visualHydrationReady: true }, undefined, "quiet");
+  assert.equal(prepared.captureVisibilityMode, "managed_window");
+  assert.equal(prepared.lifecycleEvents.find(e => e.event === "created").detail.isolation, "per_source");
+  assert.equal(chrome.createdWindowOptionsList.length, 2);
+  assert.equal(chrome.focusedWindowId, 1);
+  assert.equal((await chrome.tabs.get(11)).windowId, 1);
+  await createManagedCaptureWindowRuntime(chrome).release("batch");
+});
+
+for (const initial of ["normal", "minimized"]) {
+  test("Instagram moves an isolated " + initial + " feed once and retains the original document", async () => {
+    const chrome = fakeChrome();
+    if (initial === "normal") normalFeedWindow(chrome);
+    const prepared = await instagramRound(chrome, ms => ms < 10_500
+      ? { ...instagramShell(), ...(ms > 3000 ? { instagramDOM: {
+        visibility: "visible", focused: false, articles: 0, permalinkLinks: 0,
+      } } : {}) }
+      : { ...instagramShell(), state: "feed_ready", visualHydrationReady: true,
+        selectorCandidateCount: 1, visibleSelectorCandidateCount: 1, structuralCandidateCount: 1 });
+    const diagnostic = prepared.readiness.instagramDOMReadiness;
+    assert.equal(diagnostic.recovery.before.waitMs, 3000);
+    assert.equal(diagnostic.recovery.totalWaitMs, 10_500);
+    assert.equal(diagnostic.recovery.outcome, "moved");
+    assert.equal(diagnostic.timeoutMs, 12_000);
+    assert.equal(prepared.lease.feedDocumentId, "stable");
+    assert.equal(prepared.structuredFeedFallback, null);
+    assert.equal(chrome.createdWindowOptionsList.length, 2);
+    assert.equal(chrome.createdWindowOptionsList[1].tabId, prepared.tab.id);
+    assert.equal(chrome.focusedWindowId, 1);
+    assert.equal(chrome.windowUpdates.some(update => update.focused), false);
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    assert.equal((await runtime.retainedFeed("instagram", "batch")).id, prepared.tab.id);
+    assert.equal((await runtime.releaseSource("instagram", "batch")).released, true);
+  });
+}
+
+test("Instagram refuses a changed feed document after moving the tab", async () => {
+  const chrome = fakeChrome();
+  let pins = 0;
+  await assert.rejects(instagramRound(chrome, instagramShell, () => String(++pins)), { code: "wrong_page" });
+  assert.equal(pins, 2);
+  assert.equal(chrome.createdWindowOptionsList.length, 2);
+});
+
+test("Instagram refuses a move when the original tab gains focus during pinning", async () => {
+  const chrome = fakeChrome();
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  const surface = await runtime.prepare("instagram", { leaseId: "batch", windowIsolation: "per_source" });
+  chrome.windowsById.get(surface.tab.windowId).tabs[0].status = "complete";
+  const moved = await surface.recoverHiddenFeed(async tab => {
+    chrome.focusedWindowId = tab.windowId;
+    return "document";
+  });
+  assert.equal(moved, null);
+  assert.equal(surface.lifecycleEvents.at(-1).detail.reason, "window_focused");
+  assert.equal(chrome.createdWindowOptionsList.length, 1);
+});
+
+test("Instagram only moves a continuously hidden, verified empty shell", async () => {
+  for (const patch of [
+    { loadingIndicator: true }, { structuralCandidateCount: 1 }, { feedRootPresent: false },
+    { instagramDOM: { ...instagramShell().instagramDOM, permalinkLinks: 1 } },
+    { instagramDOM: { ...instagramShell().instagramDOM, focused: true } },
+    { pageSample: { ...instagramShell().pageSample, notice: "login" } },
+    { pageSample: null }, { pageSample: { ...instagramShell().pageSample, documentNavigation: { httpStatus: 403 } } },
+  ]) {
+    const chrome = fakeChrome();
+    await instagramRound(chrome, ms => ms >= 4000 ? { state: "feed_ready", visualHydrationReady: true }
+      : { ...instagramShell(), ...patch });
+    assert.equal(chrome.createdWindowOptionsList.length, 1);
+  }
+  const chrome = fakeChrome();
+  const prepared = await instagramRound(chrome, ms => ms >= 5000 ? { state: "feed_ready", visualHydrationReady: true }
+    : ms === 2500 ? { ...instagramShell(), instagramDOM: { visibility: "visible" } } : instagramShell());
+  assert.equal(chrome.createdWindowOptionsList.length, 1);
+  assert.equal(prepared.readiness.waitMs, 5000);
+});
 
 for (const source of ["x", "instagram"]) {
   test(`Adaptive ${source} retains the same managed feed ahead of a newer user tab`, async () => {

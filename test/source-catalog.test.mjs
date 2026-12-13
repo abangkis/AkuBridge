@@ -33,6 +33,9 @@ test("source recovery remains capability-scoped", () => {
     hiddenFeed: "move_isolated_once",
   });
   assert.deepEqual(sourceDefinition("instagram").captureRecovery, {
+    hiddenFeed: "move_isolated_once",
+    hiddenShellMs: 3_000,
+    hiddenAfterMoveMs: 7_000,
     managedLoad: "recreate_managed_once",
     managedReadiness: "adapter_directed",
   });
