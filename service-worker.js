@@ -2097,6 +2097,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   if (instagramMove || (retryAfterActivationMs && readiness.state !== "feed_ready" &&
       readiness.state !== "challenge_required")) {
     const beforeMove = readiness.instagramDOMReadiness;
+    const during = instagramMove ? { attempts: 0, samples: [] } : null;
     if (instagramMove || (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness))) {
       trace.phase = "window_move";
       trace.recovery = "attempted";
@@ -2104,7 +2105,8 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       const moved = await options.recoverHiddenFeed(async current => {
         pinnedBefore = await pinFeedDocument(current, source, opened);
         return pinnedBefore.feedDocumentId;
-      });
+      }, instagramMove ? (start, deadline, inWindow) =>
+        sampleInstagramPaint(pinnedBefore, during, start, deadline, inWindow) : undefined);
       trace.recovery = moved ? "moved" : "declined";
       if (moved) {
         tab = moved;
@@ -2131,7 +2133,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     if (instagramMove) {
       readiness.instagramDOMReadiness = {
         ...readiness.instagramDOMReadiness,
-        recovery: { outcome: trace.recovery, before: beforeMove, totalWaitMs: Date.now() - startedAt },
+        recovery: { outcome: trace.recovery, before: beforeMove, during, totalWaitMs: Date.now() - startedAt },
       };
     }
     if (firstSample) readiness.pageContext = { start: firstSample, end: readiness.pageContext?.end ?? null };
@@ -2403,8 +2405,20 @@ function isHiddenInstagramShell(sample) {
     navigation?.route === "feed" && navigation.matchesCurrent === true && navigation.httpStatus === 200;
 }
 
-// Times are relative to the readiness loop, not navigation. Keep no DOM nodes or URLs.
-function recordInstagramDOMSample(summary, readiness, elapsedMs) {
+async function sampleInstagramPaint(lease, during, start, deadline, inWindow) {
+  if (!lease?.feedDocumentId) return;
+  during.attempts++;
+  const response = await chrome.tabs.sendMessage(lease.tabId, {
+    type: "AKU_BROWSER_INSTAGRAM_PAINT_SAMPLE", deadline,
+  }, { documentId: lease.feedDocumentId });
+  if (!inWindow() || !response?.ok || !response.readiness?.instagramDOM ||
+      !Number.isSafeInteger(response.sampledAt) || response.sampledAt < start || response.sampledAt >= deadline) return;
+  during.samples.push(instagramDOMSample(response.readiness, response.sampledAt - start));
+  during.samples.sort((a, b) => a.elapsedMs - b.elapsedMs);
+}
+
+// Times are relative to each phase. Keep no DOM nodes or URLs.
+function instagramDOMSample(readiness, elapsedMs) {
   const sample = readiness.instagramDOM;
   const visibility = ["visible", "hidden"].includes(sample.visibility) ? sample.visibility : "unknown";
   const counts = {
@@ -2414,20 +2428,28 @@ function recordInstagramDOMSample(summary, readiness, elapsedMs) {
     candidates: readiness.selectorCandidateCount,
     visibleCandidates: readiness.visibleSelectorCandidateCount,
   };
-  summary.samples++;
-  if (visibility === "visible") summary.visibleSamples++;
-  if (visibility === "hidden") summary.hiddenSamples++;
-  if (sample.focused === true) summary.focusedSamples++;
-  if (readiness.feedRootPresent) summary.firstSeenMs.main ??= elapsedMs;
-  if (visibility === "visible") summary.firstSeenMs.visibleDocument ??= elapsedMs;
   for (const [key, value] of Object.entries(counts)) {
     if (!Number.isSafeInteger(value) || value < 0) counts[key] = null;
-    else if (value > 0) summary.firstSeenMs[key] ??= elapsedMs;
   }
-  summary.last = {
+  return {
     elapsedMs, visibility, focused: typeof sample.focused === "boolean" ? sample.focused : null,
     main: readiness.feedRootPresent === true, ...counts,
   };
+}
+
+function recordInstagramDOMSample(summary, readiness, elapsedMs) {
+  const current = instagramDOMSample(readiness, elapsedMs);
+  const { visibility, focused, main, elapsedMs: _, ...counts } = current;
+  summary.samples++;
+  if (visibility === "visible") summary.visibleSamples++;
+  if (visibility === "hidden") summary.hiddenSamples++;
+  if (focused === true) summary.focusedSamples++;
+  if (main) summary.firstSeenMs.main ??= elapsedMs;
+  if (visibility === "visible") summary.firstSeenMs.visibleDocument ??= elapsedMs;
+  for (const [key, value] of Object.entries(counts)) {
+    if (value > 0) summary.firstSeenMs[key] ??= elapsedMs;
+  }
+  summary.last = current;
 }
 
 async function recoverSourceReadiness(tabId, source, readiness) {

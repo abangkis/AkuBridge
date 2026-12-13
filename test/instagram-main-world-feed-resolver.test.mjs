@@ -146,7 +146,7 @@ function fallbackAllowed(readiness, overrides = {}) {
   });
 }
 
-function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null) {
+function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMessage = undefined) {
   const worker = fs.readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const start = worker.indexOf("async function prepareLoadedSourceTab(");
   const end = worker.indexOf("\nasync function assertTabLease(", start);
@@ -160,10 +160,10 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null) {
     sourceAccessGranted: async () => true, shouldRetrySourceTab: () => false,
     shouldCloseOpenedSourceTab: () => false, observationEvidenceBlockCount: () => 1,
     assertTabLease: async () => {},
-    pinFeedDocument: async tab => ({ feedDocumentId: "fixture", boundUrl: tab.url }),
+    pinFeedDocument: async tab => ({ tabId: tab.id, feedDocumentId: "fixture", boundUrl: tab.url }),
     sourceDefinition, shouldUseInstagramStructuredFeedFallback,
     resolveInstagramStructuredFeedInMainWorld, instagramStructuredFeedObservation,
-    chrome: { scripting: { async executeScript(request) {
+    chrome: { tabs: { sendMessage }, scripting: { async executeScript(request) {
       executions += 1;
       assert.equal(request.world, "MAIN");
       assert.equal(request.target.tabId, 42);
@@ -250,7 +250,7 @@ test("Instagram JSON coverage and failures retain bounded DOM diagnostics withou
   });
 });
 
-test("Instagram keeps real JSON fallback and both phases of diagnostics after one recovery", async () => {
+test("Instagram keeps JSON fallback and separate diagnostics before, during and after recovery", async () => {
   const shell = {
     ...assessInstagramFixture(),
     instagramDOM: { articles: 0, permalinkLinks: 0, visibility: "hidden", focused: false },
@@ -259,18 +259,36 @@ test("Instagram keeps real JSON fallback and both phases of diagnostics after on
   };
   for (const moved of [true, false]) {
     let attempts = 0;
-    const recover = async pin => {
+    const recover = async (pin, observePaint) => {
       attempts++;
       if (!moved) return null;
       const tab = { id: 42, windowId: 2, active: true, url: "https://www.instagram.com/" };
       await pin(tab);
+      await observePaint(3000, 3300, () => true);
       return tab;
     };
-    const { coverage } = await feedWorkerFixture(shell, [sizedFeed(610_066)], recover).capture();
+    const sendMessage = async (id, message, target) => {
+      assert.equal(id, 42);
+      assert.equal(target.documentId, "fixture");
+      assert.equal(message.deadline, 3300);
+      return { ok: true, sampledAt: 3100, readiness: {
+        ...shell, instagramDOM: { ...shell.instagramDOM, visibility: "visible", articles: 1 },
+      } };
+    };
+    const { coverage } = await feedWorkerFixture(shell, [sizedFeed(610_066)], recover, sendMessage).capture();
     const summary = coverage.instagramDOMReadiness;
     assert.equal(attempts, 1);
     assert.equal(summary.recovery.before.waitMs, 3000);
     assert.equal(summary.recovery.outcome, moved ? "moved" : "declined");
+    assert.equal(summary.recovery.during.attempts, moved ? 1 : 0);
+    assert.equal(summary.recovery.during.samples.length, moved ? 1 : 0);
+    if (moved) {
+      const sample = summary.recovery.during.samples[0];
+      assert.equal(sample.elapsedMs, 100);
+      assert.equal(sample.articles, 1);
+      assert.equal(sample.visibility, "visible");
+      assert.equal(summary.last.visibility, "hidden");
+    }
     assert.equal(summary.recovery.totalWaitMs, moved ? 10_000 : 15_000);
     assert.equal(summary.waitMs, moved ? 7000 : 12_000);
     assert.equal(coverage.structuredFeedFallback.outcome, "candidates_found");

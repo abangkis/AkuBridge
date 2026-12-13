@@ -2245,6 +2245,68 @@ function instagramRound(chrome, probe, documentId = () => "stable", policy = "ad
   }, policy);
 }
 
+test("Instagram observes transient cards only during the pinned paint interval", async () => {
+  const chrome = fakeChrome();
+  let calls = 0;
+  const requests = [];
+  chrome.tabs.sendMessage = async (tabId, message, target) => {
+    const visible = ++calls === 2;
+    const { windowId } = await chrome.tabs.get(tabId);
+    requests.push({ tabId, message, target, state: chrome.windowsById.get(windowId).state });
+    return { ok: true, sampledAt: Date.now(), readiness: {
+      ...instagramShell(), selectorCandidateCount: Number(visible), visibleSelectorCandidateCount: Number(visible),
+      structuralCandidateCount: Number(visible), instagramDOM: {
+        visibility: visible ? "visible" : "hidden", focused: false, articles: Number(visible),
+        permalinkLinks: Number(visible), raw: "private-marker",
+      },
+    } };
+  };
+  await assert.rejects(instagramRound(chrome, instagramShell), error => {
+    assert.equal(error.code, "source_readiness_failed");
+    const summary = error.details.readiness.instagramDOMReadiness;
+    assert.equal(summary.recovery.before.last.candidates, 0);
+    assert.equal(summary.last.candidates, 0);
+    const { attempts, samples } = summary.recovery.during;
+    assert.equal(attempts, 3);
+    assert.deepEqual(Array.from(samples, s => s.visibleCandidates), [0, 1, 0]);
+    assert.equal(samples[1].visibility, "visible");
+    assert.equal(samples[1].permalinkLinks, 1);
+    assert.ok(samples.every(s => s.elapsedMs >= 0 && s.elapsedMs < 300));
+    assert.doesNotMatch(JSON.stringify(summary), /private-marker|documentId|https?:\/\//);
+    return true;
+  });
+  assert.equal(requests.length, 3);
+  for (const { tabId, message, target, state } of requests) {
+    assert.equal(tabId, chrome.createdWindowOptionsList[1].tabId);
+    assert.equal(message.type, "AKU_BROWSER_INSTAGRAM_PAINT_SAMPLE");
+    assert.equal(target.documentId, "stable");
+    assert.equal(state, "normal");
+  }
+  assert.equal(chrome.windowUpdates.at(-1).state, "minimized");
+  assert.equal(chrome.focusedWindowId, 1);
+  await createManagedCaptureWindowRuntime(chrome).release("batch");
+});
+
+test("Instagram paint messages cannot delay minimization or mutate a completed summary", { timeout: 4000 }, async () => {
+  const chrome = fakeChrome();
+  const pending = [];
+  chrome.tabs.sendMessage = (_tab, message) => {
+    if (pending.length === 1) return Promise.reject(new Error("not available"));
+    return new Promise(resolve => pending.push(() =>
+      resolve({ ok: true, sampledAt: message.deadline - 1, readiness: instagramShell() })));
+  };
+  const prepared = await instagramRound(chrome, ms => ms <= 3000 ? instagramShell()
+    : { state: "feed_ready", visualHydrationReady: true });
+  const during = prepared.readiness.instagramDOMReadiness.recovery.during;
+  assert.equal(during.attempts, 3);
+  assert.equal(chrome.windowUpdates.at(-1).state, "minimized");
+  for (const finish of pending) finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(during.samples.length, 0);
+  assert.equal(prepared.readiness.state, "feed_ready");
+  await createManagedCaptureWindowRuntime(chrome).release("batch");
+});
+
 test("Quiet Instagram isolates a new feed and leaves the working window alone", async () => {
   const chrome = fakeChrome();
   const prepared = await instagramRound(chrome, ms => ms <= 3000 ? instagramShell()

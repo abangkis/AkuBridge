@@ -256,6 +256,26 @@ test("Instagram adapter can anchor a candidate to a native permalink without an 
     articles: 0, permalinkLinks: 1, visibility: "hidden", focused: false,
   });
   assert.equal(context.probeSourceReadiness("instagram", false).instagramDOM, undefined);
+  run(context, "source-feed-routes.js");
+  window.top = window;
+  Object.assign(context, { chrome: { runtime: { id: "bridge" } }, location: window.location });
+  const start = script.indexOf('if (message?.type === "AKU_BROWSER_INSTAGRAM_PAINT_SAMPLE")');
+  const end = script.indexOf('if (message?.type === "AKU_BROWSER_PROBE_SOURCE_READY")', start);
+  const handle = vm.runInContext("(message, _sender, sendResponse) => {" + script.slice(start, end) + "}", context);
+  const probe = (deadline = Date.now() + 1000, sender = { id: "bridge" }) => {
+    let result;
+    handle({ type: "AKU_BROWSER_INSTAGRAM_PAINT_SAMPLE", deadline }, sender, data => { result = data; });
+    return result;
+  };
+  const paint = probe();
+  assert.equal(paint.ok, true);
+  assert.equal(paint.readiness.instagramDOM.permalinkLinks, 1);
+  assert.equal(paint.readiness.structuralCandidateCount, 1);
+  assert.doesNotMatch(JSON.stringify(paint), /https?:\/\/|caption|author|pageSample/);
+  assert.equal(probe(0).ok, false);
+  assert.equal(probe(undefined, { id: "bridge", tab: {} }).ok, false);
+  window.location.href = "https://www.instagram.com/accounts/login/";
+  assert.equal(probe().ok, false);
 });
 
 function instagramCandidate({

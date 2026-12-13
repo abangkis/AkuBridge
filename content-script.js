@@ -67,6 +67,25 @@
       } });
       return false;
     }
+    if (message?.type === "AKU_BROWSER_INSTAGRAM_PAINT_SAMPLE") {
+      if (!_sender?.id || _sender.id !== chrome.runtime.id || _sender.tab || window.top !== window ||
+          !Number.isFinite(message.deadline) || Date.now() >= message.deadline ||
+          location.href !== globalThis.AkuSourceFeedRoutes.routes.instagram.feedUrl) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const sample = probeSourceReadiness("instagram", false, false, null, true);
+      if (!sample.instagramDOM || Date.now() >= message.deadline) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const { instagramDOM, feedRootPresent, structuralCandidateCount,
+        selectorCandidateCount, visibleSelectorCandidateCount } = sample;
+      sendResponse({ ok: true, sampledAt: Date.now(), readiness: {
+        instagramDOM, feedRootPresent, structuralCandidateCount, selectorCandidateCount, visibleSelectorCandidateCount,
+      } });
+      return false;
+    }
     if (message?.type === "AKU_BROWSER_PROBE_SOURCE_READY") {
       const readiness = probeSourceReadiness(message.source, message.captureLayout === true);
       if (message.captureLayout) {
@@ -303,7 +322,7 @@
     }
   }
 
-  function probeSourceReadiness(source, captureLayout = false, passive = false, reveal = null) {
+  function probeSourceReadiness(source, captureLayout = false, passive = false, reveal = null, paintSample = false) {
     if (!sourceMatchesPage(source)) {
       return {
         ...readiness("wrong_page", source, 0, 0, false, false),
@@ -383,7 +402,7 @@
       visibleReadinessCandidates.length,
       assessment,
     );
-    if (source === "instagram" && captureLayout && !loginRequired && !availability) {
+    if (source === "instagram" && (captureLayout || paintSample) && !loginRequired && !availability) {
       result.instagramDOM = {
         articles: discovery.selectorCounts?.main_article,
         permalinkLinks: discovery.selectorCounts?.native_permalink_links,

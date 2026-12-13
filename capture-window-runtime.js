@@ -86,7 +86,8 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       await cleanup.capture();
       if (result.recoverHiddenFeed) {
         const recover = result.recoverHiddenFeed;
-        result.recoverHiddenFeed = pinDocument => serialize(() => recover(cleanup, pinDocument));
+        result.recoverHiddenFeed = (pinDocument, observePaint) =>
+          serialize(() => recover(cleanup, pinDocument, observePaint));
       }
       return result;
     }),
@@ -237,7 +238,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
         focusSnapshot,
         lifecycleEvents,
         recoverHiddenFeed: opened && isolation === "per_source" &&
-          sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once" ? async (cleanup, pinDocument) => {
+          sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once" ? async (cleanup, pinDocument, observePaint) => {
           const decline = (reason, state) => {
             lifecycleEvents.push(lifecycleEvent("reconciled", source, {
               outcome: "hidden_feed_window_declined", reason, previousWindowState: diagnosticWindowState(state),
@@ -254,7 +255,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
               throw error;
             }
           });
-          const moved = await moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, verify);
+          const moved = await moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, verify, observePaint);
           if (moved.reason) return decline(moved.reason, moved.state);
           lifecycleEvents.push(lifecycleEvent("reused", source, {
             outcome: "hidden_feed_window_moved", isolation, previousWindowState: moved.previousState, requestedWindowState: "minimized",
@@ -1285,7 +1286,7 @@ async function isolatedFeedTab(chromeApi, source, binding) {
   return result.reason ? null : result;
 }
 
-async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, pinDocument) {
+async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, pinDocument, observePaint) {
   const { windowId, tabId } = binding;
   const state = await loadState(chromeApi);
   const owned = state.sourceWindows[source];
@@ -1331,7 +1332,26 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
   // Chrome may initially return a normal window. Allow a bounded paint, then
   // verify ownership again before minimizing only the isolated feed.
   const paintWaitRequestedMs = created.state === "normal" && !created.focused ? 300 : 0;
-  if (paintWaitRequestedMs) await new Promise(resolve => setTimeout(resolve, paintWaitRequestedMs));
+  if (paintWaitRequestedMs) {
+    const wait = new Promise(resolve => setTimeout(resolve, paintWaitRequestedMs));
+    // The original timer owns minimization. Never wait for diagnostic messages.
+    let open = true;
+    const timers = [];
+    if (instagram && observePaint) {
+      const start = Date.now();
+      const deadline = start + paintWaitRequestedMs;
+      const inWindow = () => open && Date.now() < deadline;
+      const sample = async () => {
+        try {
+          if (inWindow()) await observePaint(start, deadline, inWindow);
+        } catch { /* A missing content script must not interrupt recovery. */ }
+      };
+      for (const offset of [0, 100, 200]) timers.push(setTimeout(sample, offset));
+    }
+    await wait;
+    open = false;
+    for (const timer of timers) clearTimeout(timer);
+  }
   const current = await isolatedFeedTab(chromeApi, source, binding);
   if (!current || current.tab.url !== before.tab.url) {
     throw visibilityError("The feed changed during background recovery.", { source, reason: "managed_binding_changed" });
