@@ -225,7 +225,9 @@ test("deferred evidence does not double-count an already inline video", () => {
 function processorContext() {
   const context = vm.createContext({ URL, Map, Set, Object, Number, String, setTimeout, clearTimeout });
   context.globalThis = context;
+  vm.runInContext(fs.readFileSync(path.join(root, "bounded-capture-policy.js"), "utf8"), context);
   context.AkuBoundedCapturePolicy = {
+    ...context.AkuBoundedCapturePolicy,
     normalizeMediaCandidates(_source, values) {
       const seen = new Set();
       return (Array.isArray(values) ? values : []).filter((value) => {

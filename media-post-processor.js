@@ -382,16 +382,10 @@
   }
 
   function assetIdentity(source, value) {
+    if (source === "x") return capturePolicy.xAssetIdentity(value);
     try {
       const url = new URL(value);
       url.hash = "";
-      if (source === "x" && url.hostname.toLowerCase() === "pbs.twimg.com") {
-        if (/^\/media\//i.test(url.pathname)) {
-          url.pathname = url.pathname.replace(/\.(?:jpe?g|png|gif|webp|avif)$/i, "");
-          url.searchParams.delete("format");
-        }
-        url.searchParams.delete("name");
-      }
       url.searchParams.sort();
       return url.href;
     } catch {

@@ -13,6 +13,23 @@ const quotePlaylist = `https://video.twimg.com/amplify_video/${quoteAsset}/pl/fi
 
 const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
 
+test("DOM and structured X poster variants retain one owned stream per asset", () => {
+  const { processor } = fixture([]);
+  for (const family of ["amplify_video", "ext_tw_video", "tweet_video"]) {
+    const base = family === "tweet_video" ? "tweet_video_thumb/Ab-_9" : family + "_thumb/" + asset + "/img/fixture";
+    const url = "https://pbs.twimg.com/" + base;
+    const dom = { kind: "video", url: url + "?format=jpg&name=medium", width: 518, height: 310 };
+    const mp4 = family === "tweet_video" ? "https://video.twimg.com/tweet_video/Ab-_9.mp4"
+      : stream.replace("amplify_video", family) + "vid/file.mp4";
+    const api = { ...dom, url: url + ".jpg", playbackUrl: mp4 };
+    for (const [a, b] of [[[dom], [api]], [[api], [dom]], [[dom, api], []], [[api, dom], []]]) {
+      const { media } = processor.process("x", a, b);
+      assert.equal(media.length, 1);
+      assert.equal(media[0].playbackUrl, mp4);
+    }
+  }
+});
+
 function fixture(resources, directPlayback = "blob:https://x.com/fixture") {
   const adapter = {
     mediaHosts: ["pbs.twimg.com", "video.twimg.com"],

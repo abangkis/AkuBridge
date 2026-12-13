@@ -421,6 +421,13 @@
   // size/format variants of a `/media/` entity.
   function xAssetIdentity(value) {
     if (typeof value !== "string") return "";
+    // X returns a filename in structured data and a format query in the DOM.
+    // Scope the key to the CDN, video family and asset, never the whole post.
+    const poster = xVideoCDNUrl(value, "https://pbs.twimg.com");
+    const video = /^\/(amplify_video|ext_tw_video)_thumb\/(\d{1,30})\//.exec(poster?.pathname ?? "");
+    if (video) return `x-video:${video[1]}:${video[2]}`;
+    const tweet = /^\/tweet_video_thumb\/([\w-]+)(?:\.(?:jpe?g|png|webp))?$/i.exec(poster?.pathname ?? "");
+    if (tweet) return "x-video:tweet_video:" + tweet[1];
     try {
       const url = new URL(value);
       url.hash = "";
@@ -545,6 +552,7 @@
     hasChangedVisibleFeed,
     platformIdFromCandidates,
     normalizeMediaCandidates,
+    xAssetIdentity,
     extractXDOMMedia,
     xHlsMasterUrl,
     findXHlsMasterUrl,
