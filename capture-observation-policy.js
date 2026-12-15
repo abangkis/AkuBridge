@@ -5,6 +5,30 @@ export function observationEvidenceBlockCount(observation) {
   );
 }
 
+// The transport carries a single frame per command. Only the adapter decides
+// whether its observed frontier is worth continuing.
+export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
+  const grant = payload.adapterGrant;
+  const delivery = payload.adapterDelivery;
+  if (payload.source !== "linkedin" || grant?.source !== payload.source || grant.version !== 2 ||
+      typeof grant.grantId !== "string" || !grant.grantId ||
+      ![1, 2].includes(delivery?.seq) ||
+      ![elapsedMs, delivery.usedMs, delivery.usedKeys, grant.browserMs, grant.maxKeys, grant.deadlineMs]
+        .every(value => Number.isSafeInteger(value) && value >= 0)) return null;
+
+  const browserMs = delivery.usedMs + elapsedMs;
+  const { frontier, performedScrolls } = observation.coverage ?? {};
+  const keys = new Set((observation.snapshots ?? []).flatMap(snapshot =>
+    (snapshot.blocks ?? []).map(block => block.evidenceKey || block.permalink || block.platformId).filter(Boolean)));
+  const exhausted = nowMs >= grant.deadlineMs || browserMs >= grant.browserMs ||
+    delivery.usedKeys + keys.size >= grant.maxKeys;
+  const progress = keys.size > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
+    frontier.continuationReady !== false && Array.isArray(frontier.anchorKeys) &&
+    frontier.anchorKeys.some(key => typeof key === "string" && key.trim());
+  const stop = exhausted ? "exhausted" : delivery.final ? "complete" : progress ? "progress" : "no_gain";
+  return { version: 2, grantId: grant.grantId, seq: delivery.seq, browserMs, stop };
+}
+
 export function emptyCaptureDiagnostics(observation) {
   const coverage = observation?.coverage ?? {};
   const latestSnapshot = (observation?.snapshots ?? []).at(-1) ?? {};

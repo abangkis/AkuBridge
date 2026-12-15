@@ -22,6 +22,7 @@ import {
 import { shouldRetrySourceTab } from "./tab-recovery-policy.js";
 import {
   emptyCaptureDiagnostics,
+  linkedInDeliveryFrame,
   observationEvidenceBlockCount,
 } from "./capture-observation-policy.js";
 import {
@@ -816,7 +817,13 @@ async function dispatchRun(message) {
     if (command.payload.browserAdapter !== "aku-bridge") {
       throw new Error("The browser command targeted an unsupported adapter.");
     }
+    const captureStarted = Date.now();
     const observation = await captureWithSourceTabRecovery(command);
+    if (command.payload.adapterGrant) {
+      const now = Date.now();
+      const frame = linkedInDeliveryFrame(command.payload, observation, Math.max(0, now - captureStarted), now);
+      if (frame) observation.coverage.adapterFrame = frame;
+    }
     submitting = true;
     await postBridgeResult(
       message.endpoint,

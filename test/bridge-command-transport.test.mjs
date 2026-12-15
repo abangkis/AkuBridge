@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { setImmediate as settle } from "node:timers/promises";
+import { linkedInDeliveryFrame } from "../capture-observation-policy.js";
 import vm from "node:vm";
 import { createBridgeCommandTransport } from "../bridge-command-transport.js";
 import { createCommandGuard, AkuBridgeError } from "../bridge-runtime-policy.js";
@@ -56,7 +57,7 @@ test("media claim is bounded and never repeats for another owner or nonqueued jo
   assert.deepEqual(replaced.claims, [0]);
 });
 
-function fixture(media, stalled, part, status = "claimed") {
+function fixture(media, stalled, part, status = "claimed", delivery = null) {
   const events = [], deadlines = [], late = Promise.withResolvers();
   let owner = "host", state = status, blocked = true, runId = "run";
   const commandGuard = createCommandGuard();
@@ -66,6 +67,7 @@ function fixture(media, stalled, part, status = "claimed") {
     const claim = url.endsWith("/claim") || url.includes("/next?");
     const step = claim ? "claim" : options.method === "POST" ? url.split("/").at(-1) : "inspect";
     events.push(step);
+    if (delivery && step === "observation") delivery.received = JSON.parse(options.body);
     if (step === "inspect") {
       assert.equal(url, message.endpoint + (media ? "/api/media-recaptures/job" : "/api/runs/run"));
       if (state === "stalled") return { ok: true, json: () => new Promise(() => {}) };
@@ -78,7 +80,7 @@ function fixture(media, stalled, part, status = "claimed") {
       return part === "header" ? late.promise : { ok: true, status: 200, json: () => late.promise };
     }
     if (claim) return ok(media ? { recapture: { id: "job", payload: {} } }
-      : { command: { id: runId, runId, type: "collect_visible", payload: { browserAdapter: "aku-bridge" } } });
+      : { command: { id: runId, runId, type: "collect_visible", payload: { browserAdapter: "aku-bridge", ...delivery?.payload } } });
     return ok(media ? { recapture: { id: "job", status: "completed" } } : { run: { id: runId } });
   };
   const commandTransport = createBridgeCommandTransport({
@@ -90,14 +92,14 @@ function fixture(media, stalled, part, status = "claimed") {
     },
   });
   const context = vm.createContext({
-    commandTransport, commandGuard, AkuBridgeError, splitCaptureClient: { headers },
+    linkedInDeliveryFrame, commandTransport, commandGuard, AkuBridgeError, splitCaptureClient: { headers },
     dispatchPacing: createDispatchPacing(), measureBridge, assertEndpoint() {}, assertRecaptureTarget() {},
     AkuXReplyDiagnostics: { serializeBridgeRequest: JSON.stringify }, serializeBridgeError: e => ({ message: e.message }),
     postCaptureSurfaceEvents: async () => {}, managedCaptureWindow: { release: async () => events.push("release") },
     captureWithSourceTabRecovery: async () => {
       events.push("capture");
       if (stalled === "failure") throw new Error("capture failed");
-      return {};
+      return delivery?.observation ?? {};
     },
     createSingleFlightSessionPump, AbortSignal, backgroundDispatching: false, BACKGROUND_RELEASE_PUMP_MS: 55_000,
     BACKGROUND_DISPATCH_CONFIG_KEY: "config", chrome: { storage: { local: { get: async () => ({ config: message }) } } },
@@ -268,3 +270,24 @@ for (const part of ["header", "body"]) {
     assert.equal(signals.length, 3);
   });
 }
+
+test("the worker sends a bound progress frame with the original LinkedIn observation", async () => {
+  const delivery = {
+    payload: {
+      source: "linkedin",
+      adapterGrant: { version: 2, source: "linkedin", grantId: "bound", deadlineMs: Date.now() + 95000, browserMs: 45000, maxKeys: 12 },
+      adapterDelivery: { seq: 1, usedMs: 0, usedKeys: 0, final: false },
+    },
+    observation: {
+      snapshots: [{ blocks: [{ platformId: "first" }] }],
+      coverage: { performedScrolls: 1, frontier: { hasMoreCandidateSignal: true, anchorKeys: ["first"] } },
+    },
+  };
+  const f = fixture(false, null, null, "claimed", delivery);
+  await f.dispatch();
+  const { snapshots, coverage } = delivery.received.observation;
+  assert.deepEqual(snapshots, delivery.observation.snapshots);
+  assert.equal(coverage.adapterFrame.grantId, "bound");
+  assert.equal(coverage.adapterFrame.stop, "progress");
+  assert.equal(f.events.filter(step => step === "observation").length, 1);
+});

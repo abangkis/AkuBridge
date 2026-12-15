@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  linkedInDeliveryFrame,
   emptyCaptureDiagnostics,
   observationEvidenceBlockCount,
 } from "../capture-observation-policy.js";
@@ -51,4 +52,30 @@ test("empty capture diagnostics preserve selector and readiness evidence without
     captureQuality: null,
     structuredFeedFallback: null,
   });
+});
+
+test("LinkedIn offers progress only for a usable frontier under the current grant", () => {
+  const payload = {
+    source: "linkedin",
+    adapterGrant: { version: 2, source: "linkedin", grantId: "g", deadlineMs: 9000, browserMs: 5000, maxKeys: 3 },
+    adapterDelivery: { seq: 1, usedMs: 0, usedKeys: 0, final: false },
+  };
+  const frontier = { hasMoreCandidateSignal: true, anchorKeys: ["key"] };
+  const observation = {
+    snapshots: [{ blocks: [{ permalink: "key" }, { permalink: "key" }] }],
+    coverage: { performedScrolls: 1, frontier },
+  };
+  const frame = (ms = 100, now = 500) => linkedInDeliveryFrame(payload, observation, ms, now);
+  assert.equal(linkedInDeliveryFrame({}, observation, 1, 1), null);
+  assert.equal(linkedInDeliveryFrame({ ...payload, source: "x" }, observation, 1, 1), null);
+  assert.deepEqual(frame(), { version: 2, grantId: "g", seq: 1, browserMs: 100, stop: "progress" });
+  assert.equal(frame(5000).stop, "exhausted");
+  assert.equal(frame(1, 9000).stop, "exhausted");
+  frontier.hasMoreCandidateSignal = false;
+  assert.equal(frame().stop, "no_gain");
+  frontier.hasMoreCandidateSignal = true;
+  frontier.anchorKeys = [];
+  assert.equal(frame().stop, "no_gain");
+  payload.adapterDelivery = { seq: 2, usedMs: 100, usedKeys: 1, final: true };
+  assert.deepEqual(frame(), { version: 2, grantId: "g", seq: 2, browserMs: 200, stop: "complete" });
 });
