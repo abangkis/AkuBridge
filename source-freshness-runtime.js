@@ -20,6 +20,7 @@
         wakeWhenBackground: strategy.wakeWhenBackground,
         settledWakeIsCurrent: strategy.settledWakeIsCurrent,
         wakeObservationMs: strategy.wakeObservationMs,
+        stableNewFeedMs: strategy.stableNewFeedMs,
         probeIntervalMs: strategy.probeIntervalMs,
         revealSupported: strategy.revealSupported,
         revealObservationMs: strategy.revealObservationMs,

@@ -49,7 +49,7 @@
       primaryIdentity: instagramFreshnessPrimaryIdentity,
     }),
     freshness: Object.freeze({
-      version: "instagram-freshness-v1",
+      version: "instagram-freshness-v2",
       verification: Object.freeze({
         enabled: true,
         mode: "settled_current",
@@ -58,6 +58,7 @@
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,
       wakeObservationMs: 3_500,
+      stableNewFeedMs: 1_250,
       probeIntervalMs: 250,
       revealSupported: false,
       pendingContentPattern: /^(?:new posts?|see new posts?)$/i,

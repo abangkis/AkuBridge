@@ -97,8 +97,15 @@ the same adapter assets. The owner must separately permit each action.
 | --- | --- | --- | --- |
 | X | `x-freshness-v1` | `x-worker-freshness-v1` | Yes |
 | LinkedIn | `linkedin-freshness-v2` | `linkedin-worker-freshness-v1` | Yes |
-| Instagram | `instagram-freshness-v1` | `instagram-worker-current-v1` | No. Uses `settled_current` |
+| Instagram | `instagram-freshness-v2` | `instagram-worker-current-v1` | No. Uses `settled_current` |
 | Facebook | `facebook-freshness-v1` | Disabled | No |
+
+Instagram Bridge can finish freshness checks early on the first round of a
+new managed feed that passed readiness. The visible candidate count, nonempty
+text fingerprint, scroll position and document visibility must remain stable
+for 1.25 seconds across at least four probes. Missing or inconsistent evidence
+keeps the 3.5-second window. Feed changes and pending signals take precedence.
+The receipt records `stable_new_feed` without storing fingerprint text.
 
 LinkedIn, Instagram and Facebook structured video evidence converts positive
 finite dimensions to the nearest integer and caps each at 8192. Other values

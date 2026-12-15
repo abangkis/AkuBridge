@@ -1364,6 +1364,7 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
   const captureSurface = await inspectCaptureSurface(chrome, prepared.tab.id);
   const tabLifecycle = normalizeSourceTabLifecycle(command.payload.tabLifecycle);
   const sourceFreshness = await recoverSourceFreshness({
+    managedFeedReady: prepared.ownership === "managed" && prepared.readiness?.state === "feed_ready",
     source: command.payload.source,
     acquisitionRound: command.payload.acquisitionRound ?? 1,
     backgroundAtDispatch: prepared.freshnessBackgroundAtDispatch ?? prepared.backgroundAtDispatch,

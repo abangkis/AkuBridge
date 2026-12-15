@@ -362,13 +362,14 @@ test("Browser freshness capabilities stay independent of worker verification ide
   for (const [source, version, worker, reveal] of [
     ["x", "x-freshness-v1", "x-worker-freshness-v1", true],
     ["linkedin", "linkedin-freshness-v2", "linkedin-worker-freshness-v1", true],
-    ["instagram", "instagram-freshness-v1", "instagram-worker-current-v1", false],
+    ["instagram", "instagram-freshness-v2", "instagram-worker-current-v1", false],
     ["facebook", "facebook-freshness-v1", undefined, false],
   ]) {
     runScript(context, path.join("adapters", source + "-adapter.js"));
     const registry = context.AkuSourceAdapters;
     const browser = registry.capabilities().find(row => row.source === source);
-    const { verification } = registry.get(source).freshness;
+    const { verification, stableNewFeedMs } = registry.get(source).freshness;
+    assert.equal(stableNewFeedMs, source === "instagram" ? 1250 : undefined);
     assert.equal(browser.freshnessVersion, version);
     assert.equal(browser.actions.includes("reveal_pending_content"), reveal, source);
     assert.equal(verification.enabled, Boolean(worker), source);

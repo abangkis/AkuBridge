@@ -128,6 +128,58 @@ test("follow-up acquisition preserves its prior frontier without wake or reveal"
   assert.equal(result.wakeAttempted, false);
 });
 
+function newFeed(overrides = {}) {
+  const sample = probe("instagram", { visibility: "hidden" });
+  return {
+    ...sample,
+    visibleCandidateCount: 2,
+    strategy: { ...sample.strategy, stableNewFeedMs: 1250, wakeObservationMs: 3500, probeIntervalMs: 250 },
+    ...overrides,
+  };
+}
+
+function checkNewFeed(samples, options = {}) {
+  return recoverSourceFreshness({
+    source: "instagram", opened: true, managedFeedReady: true,
+    probe: sequence(samples), activate: async () => false,
+    ...fakeClock(), ...options,
+  });
+}
+
+test("new managed feed settles only after repeated stable evidence", async () => {
+  const result = await checkNewFeed([newFeed()]);
+  assert.equal(result.waitMs, 1250);
+  assert.equal(result.probeCount, 6);
+  assert.equal(result.evidence, "stable_new_feed");
+  assert.equal(result.outcome, "new_tab_ready");
+  assert.equal(result.feedMutation, false);
+});
+
+test("missing or unstable evidence keeps the full wake window", async () => {
+  for (const change of [
+    { feedFingerprint: "" }, { visibleCandidateCount: 0 }, { visibleCandidateCount: 1 },
+    { documentVisibility: "visible" }, { scrollY: 150 }, { pendingContentDetected: undefined },
+  ]) {
+    const result = await checkNewFeed([newFeed(), newFeed(change), newFeed()]);
+    assert.equal(result.waitMs, 3500);
+  }
+  for (const sample of [
+    newFeed({ feedFingerprint: "" }), newFeed({ visibleCandidateCount: 0 }),
+    newFeed({ strategy: { ...newFeed().strategy, stableNewFeedMs: undefined } }),
+  ]) assert.equal((await checkNewFeed([sample])).waitMs, 3500);
+  assert.equal((await checkNewFeed([newFeed()], { managedFeedReady: false })).waitMs, 3500);
+  assert.equal((await checkNewFeed([newFeed()], { opened: false, backgroundAtDispatch: true })).waitMs, 3500);
+  assert.equal((await checkNewFeed([newFeed()], { acquisitionRound: 2 })).waitMs, 0);
+});
+
+test("feed changes and pending controls take precedence at the early boundary", async () => {
+  const stable = Array(5).fill(newFeed());
+  const changed = await checkNewFeed([...stable, newFeed({ feedFingerprint: "new" })]);
+  assert.equal(changed.outcome, "feed_changed_after_wake");
+  await assert.rejects(checkNewFeed([...stable, newFeed({ pendingContentDetected: true })]),
+    { code: "freshness_unavailable" });
+});
+
 function probe(source, {
   visibility = "visible",
   fingerprint = "feed-a",

@@ -21,6 +21,7 @@ export async function recoverSourceFreshness({
   acquisitionRound = 1,
   backgroundAtDispatch = false,
   opened = false,
+  managedFeedReady = false,
   activatedBeforeRecovery = false,
   pendingContentPolicy = "detect_only",
   sameTabMutationAllowed = false,
@@ -91,6 +92,14 @@ export async function recoverSourceFreshness({
   base.activated = await activate() === true || base.activated;
   const wakeStartedAt = now();
   const wakeDeadline = wakeStartedAt + strategy.wakeObservationMs;
+  // Only a newly opened, managed feed can opt into a shorter observation.
+  // A single incomplete or inconsistent probe restores the full deadline.
+  let stable = strategy.stableNewFeedMs > 0 && strategy.settledWakeIsCurrent &&
+    acquisitionRound === 1 && opened === true && managedFeedReady === true &&
+    ["visible", "hidden"].includes(initial.documentVisibility) &&
+    initial.pendingContentDetected === false && initial.feedFingerprint.trim().length > 0 &&
+    Number.isInteger(initial.visibleCandidateCount) && initial.visibleCandidateCount > 0 &&
+    Number.isFinite(initial.scrollY);
   let current = initial;
   while (now() < wakeDeadline) {
     await delay(Math.min(strategy.probeIntervalMs, wakeDeadline - now()));
@@ -104,6 +113,20 @@ export async function recoverSourceFreshness({
     if (feedChanged(initial, current)) {
       base.feedChanged = true;
       break;
+    }
+    stable &&= current.pendingContentDetected === false &&
+      current.feedFingerprint === initial.feedFingerprint &&
+      current.visibleCandidateCount === initial.visibleCandidateCount &&
+      current.scrollY === initial.scrollY &&
+      current.documentVisibility === initial.documentVisibility;
+    if (stable && base.probeCount >= 4 && now() - wakeStartedAt >= strategy.stableNewFeedMs &&
+        now() < wakeDeadline) {
+      return finish(base, startedAt, {
+        status: "ready",
+        outcome: "new_tab_ready",
+        verification: "new_tab_load",
+        evidence: "stable_new_feed",
+      }, now);
     }
   }
 
@@ -198,6 +221,8 @@ function normalizeStrategy(value = {}) {
     version: typeof value.version === "string" && value.version ? value.version : "unknown",
     wakeWhenBackground: value.wakeWhenBackground === true,
     settledWakeIsCurrent: value.settledWakeIsCurrent === true,
+    stableNewFeedMs: Number.isInteger(value.stableNewFeedMs) && value.stableNewFeedMs >= 1_000
+      ? value.stableNewFeedMs : 0,
     wakeObservationMs: clampInteger(value.wakeObservationMs, 500, 8_000, 3_000),
     probeIntervalMs: clampInteger(value.probeIntervalMs, 100, 1_000, 250),
   };
