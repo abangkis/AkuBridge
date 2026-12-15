@@ -124,6 +124,38 @@ test("only a non-successful bootstrap HTTP response carries the rejection reason
     error => error.message === "offline" && error.code === undefined);
 });
 
+test("dispatch hints require the live epoch and exact host and leave the fallback tick armed", async () => {
+  const key = "a".repeat(64), url = `http://localhost:11122/split-capture-host#${key}`;
+  const tab = { id: 4, url };
+  let tick, resolvePoll, wakes = 0;
+  const client = createSplitCaptureClient({
+    chrome: { tabs: { get: async () => tab }, storage: { session: { set: async () => {}, remove: async () => {} } } },
+    fetch: async path => path.endsWith("/bootstrap")
+      ? { ok: true, json: async () => ({ token: "t".repeat(40), instanceEpoch: "epoch" }) }
+      : new Promise(resolve => { resolvePoll = resolve; }),
+    handlers: { configure_background: async () => {} },
+    onHostTick: async () => { wakes++; throw new Error("transient"); },
+    setInterval: fn => { tick = fn; return 1; }, clearInterval() {}, diagnostic() {},
+  });
+  await client.connect({ key }, { url, tab });
+  const hint = async epoch => {
+    resolvePoll({ status: 204, headers: { get: name => name === "X-Aku-Dispatch-Wake" ? epoch : null } });
+    await new Promise(setImmediate);
+  };
+  await hint(null);
+  await hint("stale");
+  tab.pendingUrl = "https://example.org/";
+  await hint("epoch");
+  assert.equal(wakes, 0);
+  delete tab.pendingUrl;
+  await hint("epoch");
+  assert.equal(wakes, 1);
+  tick();
+  await new Promise(setImmediate);
+  assert.equal(wakes, 2);
+  resolvePoll({ status: 410 });
+});
+
 test("a verified host tick wakes dispatch without blocking host checks or resetting authorization", async () => {
   const key = "a".repeat(64), url = `http://localhost:11122/split-capture-host#${key}`;
   const tab = { id: 4, url };

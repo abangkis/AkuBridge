@@ -229,7 +229,16 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
               report({ phase: "poll_stopped", reason: "terminal_status", status: response.status });
               await stop(c); break;
             }
-            if (response.status === 204) continue;
+            if (response.status === 204) {
+              // A wake is advisory. Recheck the exact host and reuse the
+              // heartbeat dispatch path, including its single-flight guard.
+              if (onHostTick && c.instanceEpoch && response.headers?.get?.("X-Aku-Dispatch-Wake") === c.instanceEpoch) {
+                void isExactCaptureHost(c).then(valid => {
+                  if (valid && config === c) return onHostTick(c);
+                }).catch(() => undefined);
+              }
+              continue;
+            }
             if (!response.ok) throw new Error("Capture action poll failed.");
             payload = await measureBridge("split_body", () => withinSignal(signal, () => response.json()));
           } finally {
