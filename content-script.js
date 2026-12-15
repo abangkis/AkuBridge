@@ -176,7 +176,8 @@
     const report = createCaptureReport(message.payload);
     collectBoundedObservation(message.payload, report.progress)
       .then(observation => ({ ok: true, observation }))
-      .catch(error => challengeResponse(error) ?? { ok: false, message: String(error?.message ?? error) })
+      .catch(error => challengeResponse(error) ?? { ok: false, message: String(error?.message ?? error),
+        ...(error?.continuation ? { continuation: error.continuation } : {}) })
       .then(response => {
         if (message.payload.sourceReadiness) {
           const page = globalThis.AkuPageDiagnostics?.sample(window, message.payload.source, isVisibleInViewport);
@@ -586,14 +587,34 @@
       await delay(120);
     }
     const restorePosition = readScrollPosition(scrollContext);
-    if (plan.continuation) {
+    const recovery = delivery && payload.adapterDelivery.seq === 2
+      ? globalThis.AkuLinkedInContinuation.begin(payload, plan, {
+        deadline: operationDeadlineAtMs, now: Date.now, sleep: delay,
+        position: () => readScrollPosition(scrollContext).y,
+        height: () => viewportHeight(scrollContext),
+        scroll: y => scrollToContext(scrollContext, { x: restorePosition.x, y }),
+        sameFeed: (url, root) => window.location.href === url && root === scrollContext &&
+          (root === window || root.isConnected) && sourceMatchesPage(source),
+        ready: () => document.readyState !== "loading" && getScrollContext(source) === scrollContext,
+        peek: () => {
+          const adapter = sourceAdapters.get(source);
+          return discoverSourceCandidates(source).candidates
+            .filter(element => candidateVisible(adapter, element, scrollContext))
+            .slice(0, plan.maxBlocksPerSnapshot)
+            .map(element => {
+              try { return extractBlock(element, source, plan.maxBlockCharacters, scrollContext); }
+              catch { return null; }
+            }).filter(Boolean);
+        },
+      }) : null;
+    if (plan.continuation && !recovery) {
       scrollToContext(scrollContext, {
         x: restorePosition.x,
         y: plan.continuation.startScrollY,
       });
       await delay(plan.continuation.settleMs);
     }
-    const captureStartPosition = readScrollPosition(scrollContext);
+    let captureStartPosition = readScrollPosition(scrollContext);
     const snapshots = [];
     const linkedinRecoveryBlockers = [];
     const linkedinPermalinkRecoveryFailures = [];
@@ -609,14 +630,21 @@
     let restored = false;
     let continuationAnchorMatched = false;
     try {
-      for (let index = 0; index <= plan.scrolls; index += 1) {
-        if (delivery && Date.now() >= delivery.deadline && index === 0) {
+      if (recovery) {
+        await recovery.seek();
+        delivery.seed(recovery.history);
+        captureStartPosition = readScrollPosition(scrollContext);
+      }
+      const scrollLimit = plan.scrolls - (recovery?.trace.adjustments ?? 0);
+      for (let index = 0; index <= scrollLimit; index += 1) {
+        if (delivery && !recovery && Date.now() >= delivery.deadline && index === 0) {
           throw new Error("Adapter time allowance expired before the first snapshot.");
         }
         if (index > 0 && Date.now() >= operationDeadlineAtMs) {
           scrollStopReason = "deadline";
           break;
         }
+        recovery?.guard();
         assertNoXAccessChallenge(source);
         reportProgress("snapshot_started", { source, snapshotIndex: index });
         const {
@@ -639,7 +667,10 @@
         );
         if (selection) xRecaptureSelection = selection;
         snapshot.index = index;
-        if (index === 0 && plan.continuation) {
+        if (index === 0 && recovery) {
+          recovery.verify(snapshot.blocks);
+          continuationAnchorMatched = true;
+        } else if (index === 0 && plan.continuation) {
           continuationAnchorMatched = snapshotMatchesContinuation(
             snapshot,
             plan.continuation.anchorKeys,
@@ -672,7 +703,7 @@
           scrollStopReason = "adapter_exhausted";
           break;
         }
-        if (index >= plan.scrolls) break;
+        if (index >= scrollLimit) break;
         if (performance.now() - startedAt >= plan.captureTimeoutMs) {
           scrollStopReason = "deadline";
           break;
@@ -787,6 +818,10 @@
     );
     const lastSnapshot = snapshots.at(-1);
     const frontierAnchorKeys = (lastSnapshot?.blocks ?? []).map(blockIdentity).filter(Boolean).slice(0, 20);
+    if (delivery && payload.adapterDelivery.seq === 1 && scrollStopReason === "budget_exhausted" &&
+        lastSnapshot?.newCandidateCount > 0 && frontierAnchorKeys.length) {
+      globalThis.AkuLinkedInContinuation.remember(payload, snapshots, window.location.href, scrollContext, blockIdentity);
+    }
     const finalScrollY = Math.round(readScrollPosition(scrollContext).y);
     reportProgress("capture_completed", { source, observedBlockCount });
     return {
@@ -863,6 +898,7 @@
         acquisitionRound: plan.acquisitionRound,
         continuationRequested: Boolean(plan.continuation),
         continuationAnchorMatched,
+        ...(recovery ? { linkedInContinuation: recovery.trace } : {}),
         captureStartScrollY: Math.round(captureStartPosition.y),
         requestedScrolls: plan.scrolls,
         performedScrolls,

@@ -1436,6 +1436,11 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
         { source: command.payload.source, challengeCategory },
       );
     }
+    if (command.payload.source === "linkedin" && response?.continuation) {
+      throw new AkuBridgeError("frontier_mismatch", "capture",
+        "The linkedin follow-up frontier no longer matched the prior observation.",
+        { linkedInContinuation: response.continuation });
+    }
     throw new Error(response?.message || "Source content script failed.");
   }
   await assertTabLease(prepared.lease, "after_capture");

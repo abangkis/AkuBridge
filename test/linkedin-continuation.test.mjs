@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { readFileSync } from "node:fs";
+
+const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
+const source = read("content-script.js");
+const text = "This exact LinkedIn post has enough specific text for a strong signature when its native ID is temporarily missing.";
+const fallback = { author: "Example", text };
+const native = { ...fallback, platformId: "linkedin:share:123456", permalink: "https://www.linkedin.com/feed/update/urn:li:share:123456/" };
+const next = { ...native, platformId: "linkedin:share:234567", text: "New post with another ID" };
+const root = { isConnected: true };
+
+function fixture() {
+  let y = 0, now = 1000, url = "https://www.linkedin.com/feed/";
+  let visible = () => [native], current = root;
+  const context = vm.createContext({
+    URL, performance, Date: class extends Date { static now() { return now; } }, setTimeout: () => 1, clearTimeout() {},
+    CAPTURE_DEADLINE_RESERVE_MS: 100, sourceMatchesPage: () => true,
+    assertNoXAccessChallenge() {}, sourceAdapters: { get: () => ({}), capabilities: () => ({}) },
+    captureVisibleSnapshot: async () => ({ scrollY: y, blocks: visible(y), qualityReports: [] }),
+    discoverSourceCandidates: () => ({ candidates: visible(y) }), candidateVisible: () => true,
+    extractBlock: element => element, getScrollContext: () => current,
+    updateCaptureProgress() {}, readScrollPosition: () => ({ x: 0, y }),
+    viewportHeight: () => 600, scrollToContext: (_, position) => { y = position.y; },
+    scrollByContext: (_, delta) => { y += delta; }, delay: async ms => { now += ms; },
+    restoreScrollContext: async (_, position) => { y = position.y; return true; },
+    summarizeFieldCoverage: () => ({}), qualityPolicy: { summarize: () => ({}) },
+    mediaAcquisitionEngine: { summarize: () => ({ outcomes: { recovered: 0 } }) },
+    window: { get location() { return new URL(url); } }, document: { title: "", readyState: "complete" },
+    sourceEvents: () => [], describeScrollContext: () => "#workspace",
+  });
+  for (const name of ["bounded-capture-policy.js", "linkedin-continuation.js"]) vm.runInContext(read(name), context);
+  context.capturePolicy = context.AkuBoundedCapturePolicy;
+  for (const name of ["compactText", "blockIdentity", "snapshotMatchesContinuation"]) {
+    const i = source.indexOf("  function " + name + "(");
+    vm.runInContext(source.slice(i, source.indexOf("\n  }", i) + 4), context);
+  }
+  vm.runInContext(source.slice(source.indexOf("  async function collectBoundedObservation("),
+    source.indexOf("  async function hydratePersistentAvatarEvidence(")), context);
+  const payload = {
+    source: "linkedin", sourceFreshness: {}, captureLeaseId: "lease", scrolls: 1, scrollSettleMs: 150,
+    adapterGrant: { version: 2, source: "linkedin", grantId: "grant", deadlineMs: 30000, maxKeys: 8 },
+    adapterDelivery: { seq: 1, remainingKeys: 8, expiresAtMs: 20000 },
+  };
+  return {
+    context, payload, y: () => y, setURL: value => { url = value; }, setRoot: value => { current = value; },
+    seed: async () => {
+      visible = pos => pos === 0 ? [native] : [next];
+      const initial = await context.collectBoundedObservation(payload);
+      assert.equal(initial.coverage.frontier.hasMoreCandidateSignal, true);
+      assert.equal(y, 0);
+    },
+    follow: (blocks, overrides = {}) => {
+      visible = blocks;
+      return context.collectBoundedObservation({ ...payload, acquisitionRound: 2, scrolls: 3,
+        continuation: { startScrollY: 0, anchorKeys: [native.platformId], settleMs: 900 },
+        adapterDelivery: { ...payload.adapterDelivery, seq: 2, remainingKeys: 6, priorIdentities: [native.platformId, next.platformId] },
+        ...overrides });
+    },
+  };
+}
+
+test("D5: zero checkpoint, native-to-text overlap and new evidence use one remaining slot", async () => {
+  const f = fixture();
+  await f.seed();
+  const result = await f.follow(y => y === 0 ? [fallback] : [{ platformId: "linkedin:share:345678", text: "new" }]);
+  const trace = result.coverage.linkedInContinuation;
+  assert.equal(trace.requestedY, 0);
+  assert.equal(trace.reachedY, 0);
+  assert.equal(trace.match, "author_text");
+  assert.equal(result.coverage.discoveredKeys, 1);
+  assert.equal(result.snapshots[0].newCandidateCount, 0);
+  assert.equal(f.y(), 0);
+});
+
+test("D5: a shifted feed is reacquired within the scroll budget", async () => {
+  const f = fixture();
+  await f.seed();
+  const result = await f.follow(y => y === 210 ? [native] : [next]);
+  const trace = result.coverage.linkedInContinuation;
+  assert.equal(trace.reachedY, 210);
+  assert.equal(trace.adjustments, 1);
+  assert.equal(trace.match, "native");
+  assert.ok(result.coverage.performedScrolls + trace.adjustments <= 3);
+  assert.equal(f.y(), 0);
+});
+
+test("D5: a slow feed can settle without a second scroll", async () => {
+  const f = fixture();
+  await f.seed();
+  let calls = 0;
+  const result = await f.follow(() => ++calls < 3 ? [] : [native]);
+  assert.equal(result.coverage.linkedInContinuation.probes, 3);
+  assert.equal(result.coverage.linkedInContinuation.adjustments, 0);
+});
+
+test("D5: a passive match cannot authorize a different post at capture time", async () => {
+  const f = fixture();
+  await f.seed();
+  let calls = 0;
+  await assert.rejects(f.follow(() => ++calls === 1 ? [native] : [next]),
+    e => e.continuation.reason === "identity_mismatch");
+});
+
+for (const [reason, change, blocks, overrides] of [
+  ["checkpoint_missing", null, [native], { captureLeaseId: "different" }],
+  ["unbound_anchor", null, [native], { continuation: { startScrollY: 0, anchorKeys: [next.platformId] } }],
+  ["feed_changed", f => f.setURL("https://www.linkedin.com/feed/?changed"), [native]],
+  ["feed_changed", f => f.setRoot({ isConnected: true }), [native]],
+  ["deadline", null, [native], { adapterDelivery: { seq: 2, remainingKeys: 6, expiresAtMs: 1250 } }],
+  ["identity_mismatch", null, [{ ...fallback, platformId: "different" }]],
+  ["identity_mismatch", null, [fallback, fallback]],
+  ["no_candidates", null, []],
+  ["not_ready", f => { f.context.document.readyState = "loading"; }, [native]],
+]) {
+  test("D5: fail closed and keep only bounded diagnostics: " + reason + " " + JSON.stringify(overrides ?? {}), async () => {
+    const f = fixture();
+    await f.seed();
+    change?.(f);
+    await assert.rejects(f.follow(() => blocks, overrides), error => {
+      assert.equal(error.continuation?.reason, reason);
+      assert.doesNotMatch(JSON.stringify(error.continuation), /Example|linkedin:|https|signature/);
+      return true;
+    });
+    assert.equal(f.y(), 0);
+  });
+}
+
+test("D5: another document cannot use a checkpoint, and a consumed checkpoint cannot be replayed", async () => {
+  const f = fixture();
+  await f.seed();
+  await assert.rejects(fixture().follow(() => [native]), e => e.continuation.reason === "checkpoint_missing");
+  await f.follow(() => [native]);
+  await assert.rejects(f.follow(() => [native]), e => e.continuation.reason === "checkpoint_missing");
+});

@@ -139,6 +139,7 @@
     const prior = new Set(delivery.priorIdentities ?? []);
     const records = [];
     let added = 0;
+    let previous = [];
     function admit(block) {
       const id = linkedInIdentity(block);
       if (id.native && records.some(entry => entry.native === id.native)) return true;
@@ -151,7 +152,10 @@
         matches[0].native = id.native;
         return true;
       }
-      if (!prior.has(id.native)) {
+      const aliases = previous.filter(entry => compatiblePosts(entry, id));
+      const overlap = aliases.length > 0 && new Set(aliases.map(entry => entry.native).filter(Boolean)).size <= 1 &&
+        (!id.native || aliases.every(entry => !entry.native || entry.native === id.native));
+      if (!prior.has(id.native) && !overlap) {
         if (added >= delivery.remainingKeys) return false;
         added++;
       }
@@ -161,6 +165,7 @@
     return {
       deadline: Math.min(delivery.expiresAtMs, grant.deadlineMs),
       full: () => added >= delivery.remainingKeys,
+      seed: history => { previous = history; },
       take: blocks => blocks.filter(admit),
       get discovered() { return added; },
       get observed() { return records.length; },
@@ -606,6 +611,8 @@
     canRevealCandidate,
     readinessScrollDistance,
     normalizeCapturePlan,
+    linkedInIdentity,
+    compatiblePosts,
     deliveryWindow,
     countNewCandidates,
     hasChangedVisibleFeed,

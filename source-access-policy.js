@@ -93,6 +93,7 @@ const SOURCE_ACCESS = Object.freeze({
           "linkedin-promotion-policy.js",
           "linkedin-permalink-policy.js",
           "linkedin-timestamp-policy.js",
+          "linkedin-continuation.js",
           LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT,
           ANCHOR_GEOMETRY_SCRIPT,
           "source-adapter-runtime.js",
