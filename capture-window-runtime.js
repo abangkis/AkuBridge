@@ -1306,7 +1306,7 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
   if (!instagram && isCanonicalFeedUrl(before.tab.url, source)) return refuse("canonical_feed");
   // A window created minimized and later restored may now be under user control.
   if (before.state !== "minimized" && !(allowNormal && before.state === "normal")) return refuse("window_state");
-  if (instagram || before.state === "normal") {
+  if (instagram || before.state === "normal" || typeof pinDocument === "function") {
     if (typeof pinDocument !== "function") return refuse("document_unverified");
     const documentId = await pinDocument(before.tab);
     if (typeof documentId !== "string" || !documentId) return refuse("document_unverified");
@@ -1337,7 +1337,7 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
     // The original timer owns minimization. Never wait for diagnostic messages.
     let open = true;
     const timers = [];
-    if (instagram && observePaint) {
+    if ((instagram || source === "linkedin") && observePaint) {
       const start = Date.now();
       const deadline = start + paintWaitRequestedMs;
       const inWindow = () => open && Date.now() < deadline;

@@ -67,6 +67,18 @@
       } });
       return false;
     }
+    if (message?.type === "AKU_BROWSER_LINKEDIN_PAINT_SAMPLE") {
+      if (!_sender?.id || _sender.id !== chrome.runtime.id || _sender.tab || window.top !== window ||
+          !Number.isFinite(message.deadline) || Date.now() >= message.deadline ||
+          location.href !== message.feedUrl || document.hasFocus() ||
+          !globalThis.AkuSourceFeedRoutes?.matchesManagedFeed("linkedin", location.href)) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const sample = probeSourceReadiness("linkedin");
+      sendResponse({ ok: Date.now() < message.deadline, visible: sample.visibleSelectorCandidateCount > 0 });
+      return false;
+    }
     if (message?.type === "AKU_BROWSER_INSTAGRAM_PAINT_SAMPLE") {
       if (!_sender?.id || _sender.id !== chrome.runtime.id || _sender.tab || window.top !== window ||
           !Number.isFinite(message.deadline) || Date.now() >= message.deadline ||
@@ -913,6 +925,8 @@
         ],
         sourceReadinessState: payload.sourceReadiness?.state ?? null,
         sourceReadinessWaitMs: payload.sourceReadiness?.waitMs ?? 0,
+        ...(source === "linkedin" && payload.sourceReadiness?.linkedInPaint
+          ? { linkedInPaint: payload.sourceReadiness.linkedInPaint } : {}),
         ...(payload.sourceReadiness?.candidateScroll && {
           readinessCandidateScroll: payload.sourceReadiness.candidateScroll,
         }),

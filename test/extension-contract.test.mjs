@@ -343,7 +343,7 @@ test("LinkedIn capture composes readiness with generic freshness recovery", () =
   const readinessLoop = worker.slice(readinessLoopStart, readinessLoopEnd);
   assert.match(readinessLoop, /"challenge_required"/);
   assert.ok(readinessLoop.indexOf('"challenge_required"') < readinessLoop.indexOf("recoverSourceReadiness("));
-  assert.match(worker, /retryAfterActivationMs && readiness\.state !== "feed_ready" &&\s+readiness\.state !== "challenge_required"/);
+  assert.match(worker, /const retryActivation = !isolatedLinkedIn && retryAfterActivationMs &&\s+!\["feed_ready", "login_required", "challenge_required", "source_unavailable", "wrong_page"\]\.includes\(readiness\.state\)/);
   const freshnessProbeStart = worker.indexOf("async function probeSourceFreshness(");
   const freshnessRevealStart = worker.indexOf("async function revealPendingSourceContent(", freshnessProbeStart);
   const focusRestoreStart = worker.indexOf("async function restoreTabFocus(", freshnessRevealStart);

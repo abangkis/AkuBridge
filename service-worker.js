@@ -2063,6 +2063,11 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     readinessPolicy.initialTimeoutMs ?? hydrationTimeoutMs,
     hydrationTimeoutMs,
   );
+  // Only a newly opened isolated LinkedIn feed can be moved. Its first
+  // qualifying hidden sample can arrive after the ordinary activation timeout.
+  const isolatedLinkedIn = source === "linkedin" && opened && !backgroundAtDispatch &&
+    options.ownership === "managed" && typeof options.recoverHiddenFeed === "function";
+  const remaining = () => hydrationTimeoutMs - (Date.now() - startedAt);
   let retryAfterActivationMs = readinessPolicy.retryAfterActivationMs
     ? Math.max(1_000, hydrationTimeoutMs - initialTimeoutMs)
     : 0;
@@ -2084,10 +2089,11 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     readiness = await waitForSourceReady(
       tab.id,
       source,
-      initialTimeoutMs,
+      isolatedLinkedIn ? hydrationTimeoutMs : initialTimeoutMs,
       {
         requireVisualHydration, revealCandidate,
-        detectHiddenFeed: Boolean(options.recoverHiddenFeed) && !instagramRecovery,
+        detectHiddenFeed: isolatedLinkedIn,
+        hiddenMoveReserveMs: 1_000,
         instagramHiddenMs: instagramRecovery?.hiddenShellMs,
       },
     );
@@ -2095,11 +2101,14 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   // Leave time to probe the same document again. Never move just as the budget expires.
   const instagramMove = instagramRecovery && readiness.instagramDOMReadiness?.hiddenThresholdReached &&
     Date.now() - startedAt + 1_000 < initialTimeoutMs;
-  if (instagramMove || (retryAfterActivationMs && readiness.state !== "feed_ready" &&
-      readiness.state !== "challenge_required")) {
+  const linkedInMove = isolatedLinkedIn && remaining() > 1_000 && hiddenFeedNeedsRender(readiness);
+  const retryActivation = !isolatedLinkedIn && retryAfterActivationMs &&
+    !["feed_ready", "login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(readiness.state);
+  const paint = { samples: 0, visible: false };
+  if (instagramMove || linkedInMove || retryActivation) {
     const beforeMove = readiness.instagramDOMReadiness;
     const during = instagramMove ? { attempts: 0, samples: [] } : null;
-    if (instagramMove || (options.recoverHiddenFeed && hiddenFeedNeedsRender(readiness))) {
+    if (instagramMove || linkedInMove) {
       trace.phase = "window_move";
       trace.recovery = "attempted";
       let pinnedBefore;
@@ -2107,7 +2116,8 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         pinnedBefore = await pinFeedDocument(current, source, opened);
         return pinnedBefore.feedDocumentId;
       }, instagramMove ? (start, deadline, inWindow) =>
-        sampleInstagramPaint(pinnedBefore, during, start, deadline, inWindow) : undefined);
+        sampleInstagramPaint(pinnedBefore, during, start, deadline, inWindow) :
+        (_, deadline, inWindow) => sampleLinkedInPaint(pinnedBefore, paint, deadline, inWindow));
       trace.recovery = moved ? "moved" : "declined";
       if (moved) {
         tab = moved;
@@ -2121,7 +2131,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       const budget = instagramMove ? initialTimeoutMs : hydrationTimeoutMs;
       retryAfterActivationMs = Math.max(1, budget - (Date.now() - startedAt));
     }
-    if (!instagramMove) {
+    if (retryActivation && !instagramMove) {
       trace.phase = "activation";
       await activate();
     }
@@ -2130,7 +2140,8 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs, instagramMove ? {
       requireVisualHydration,
       instagramHiddenMs: trace.recovery === "moved" ? instagramRecovery.hiddenAfterMoveMs : undefined,
-    } : undefined);
+    } : { requireVisualHydration });
+    if (linkedInMove) readiness.linkedInPaint = { ...paint };
     if (instagramMove) {
       readiness.instagramDOMReadiness = {
         ...readiness.instagramDOMReadiness,
@@ -2248,6 +2259,18 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   };
 }
 
+// Paint samples are diagnostic only. The subsequent pinned readiness check
+// must independently confirm visibility after the window is minimized.
+async function sampleLinkedInPaint(lease, paint, deadline, inWindow) {
+  if (!lease?.feedDocumentId || !inWindow() || paint.visible) return;
+  const response = await chrome.tabs.sendMessage(lease.tabId, {
+    type: "AKU_BROWSER_LINKEDIN_PAINT_SAMPLE", feedUrl: lease.boundUrl, deadline,
+  }, { documentId: lease.feedDocumentId });
+  if (!inWindow() || !response?.ok || typeof response.visible !== "boolean") return;
+  paint.samples++;
+  paint.visible ||= response.visible;
+}
+
 async function collectStructuredFeedFallback(tabId, source, readiness) {
   if (!shouldUseInstagramStructuredFeedFallback({
     source,
@@ -2328,7 +2351,7 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false, detectHiddenFeed = false, revealCandidate = null, instagramHiddenMs } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null, instagramHiddenMs } = {},
 ) {
   const startedAt = Date.now();
   const instagramDOM = source === "instagram" ? {
@@ -2375,6 +2398,7 @@ async function waitForSourceReady(
       }
     }
     if (detectHiddenFeed && Date.now() - startedAt >= 1_500 &&
+        Date.now() - startedAt + hiddenMoveReserveMs < timeoutMs &&
         hiddenFeedNeedsRender({ ...latest, pageContext: { end: latest.pageSample } })) break;
     if (!inPageRecoveryAttempted && latest.recoveryHint?.inPageAction) {
       inPageRecoveryAttempted = true;
@@ -2382,7 +2406,7 @@ async function waitForSourceReady(
     } else if (!inPageRecoveryAttempted && revealCandidate) {
       await revealCandidate(latest, Date.now() - startedAt, startedAt + timeoutMs);
     }
-    await delay(250);
+    await delay(Math.min(250, Math.max(0, timeoutMs - (Date.now() - startedAt))));
   }
   const { pageSample, instagramDOM: lastDOMSample, ...readiness } = latest;
   if (startSample) readiness.pageContext = { start: startSample, end: pageSample ?? null };

@@ -105,13 +105,98 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
   assert.equal(validateTabLease(first.lease, first.tab).valid, false);
   assert.equal(validateTabLease(first.lease, { ...moved, pendingUrl: moved.url }, "pinned").valid, false);
   assert.equal(validateTabLease(first.lease, { ...moved, url: "https://www.linkedin.com/preload/" }, "pinned").valid, false);
-  assert.equal(waits[0], 3000);
+  assert.equal(waits[0], 18000);
   assert.ok(waits[1] > 0 && waits[1] <= 18000);
   const second = await run(2);
   assert.equal(second.tab, moved);
   assert.equal(second.lease.requireStableFeed, true);
   assert.equal(second.opened, false);
   assert.equal(attempts, 1);
+});
+
+async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true }) {
+  let now = 0, moves = 0, pins = 0, activations = 0;
+  const { pageContext, ...hidden } = suppressedFeed();
+  const context = vm.createContext({
+    sourceDefinition, sourceHydrationTimeout, createTabLease, hiddenFeedNeedsRender,
+    Date: { now: () => now }, delay: async ms => { now += ms; },
+    chrome: { tabs: {
+      query: async () => [feed],
+      update: async () => { activations++; },
+      sendMessage: async (id, message, options) => {
+        assert.equal(id, feed.id);
+        assert.equal(options.documentId, "pinned");
+        assert.equal(message.feedUrl, feed.url);
+        return { ok: true, visible: true };
+      },
+    } },
+    probeSourceReadiness: async () => {
+      if (terminal) return { state: terminal };
+      if (now >= visibleAt || (moves && renderOnMove)) return { ...ready };
+      if (now < hiddenAt) return { state: "page_shell" };
+      return { ...hidden, pageSample: pageContext.end };
+    },
+    pinFeedDocument: async tab => {
+      pins++;
+      return { tabId: tab.id, boundUrl: tab.url, feedDocumentId: "pinned" };
+    },
+    assertTabLease: async () => {},
+    accessChallengeCategory: () => "unknown", accessChallengeMessage: () => "Challenge",
+    sourceLabel: () => "LinkedIn", shouldUseInstagramStructuredFeedFallback: () => false,
+    AkuBridgeError: class extends Error {
+      constructor(code, stage, message, details) { super(message); this.code = code; this.details = details; }
+    },
+  });
+  vm.runInContext(worker.slice(worker.indexOf("async function prepareLoadedSourceTab("),
+    worker.indexOf("async function assertTabLease(")) + worker.slice(worker.indexOf("async function waitForSourceReady("),
+    worker.indexOf("async function recoverSourceReadiness(")), context);
+  let result, failure;
+  try {
+    result = await context.prepareLoadedSourceTab(feed, "linkedin", true, {
+      ownership: "managed", hydrationTimeoutMs: 18000, requireVisualHydration: false,
+      restoreFocus: async () => {},
+      recoverHiddenFeed: async (pin, sample) => {
+        moves++;
+        await pin(feed);
+        if (sample) await sample(now, now + 300, () => true);
+        now += 300;
+        return { ...feed, windowId: 31 };
+      },
+    }, {});
+  } catch (error) {
+    if (!error.code || error.code.startsWith("ERR_")) throw error;
+    failure = error;
+  }
+  return { now, moves, pins, activations, result, failure };
+}
+
+test("late hidden LinkedIn feed can use the original recovery budget once", async () => {
+  const run = await exerciseColdFeed({ hiddenAt: 4250 });
+  assert.equal(run.result?.readiness.state, "feed_ready");
+  assert.equal(run.result.readiness.linkedInPaint.visible, true);
+  assert.equal(run.moves, 1);
+  assert.equal(run.activations, 0);
+  assert.equal(run.pins, 2);
+  assert.ok(run.now <= 5000);
+});
+
+test("paint alone cannot authorize capture and late readiness keeps its remaining time", async () => {
+  const stuck = await exerciseColdFeed({ hiddenAt: 0, renderOnMove: false });
+  assert.equal(stuck.failure?.code, "source_readiness_failed");
+  assert.equal(stuck.moves, 1);
+  assert.equal(stuck.failure.details.readiness.linkedInPaint.visible, true);
+  assert.ok(stuck.now <= 18000);
+  const late = await exerciseColdFeed({ hiddenAt: 17250, visibleAt: 17750 });
+  assert.equal(late.moves, 0);
+  assert.equal(late.result?.readiness.state, "feed_ready");
+});
+
+test("access and navigation failures never trigger LinkedIn activation or a move", async () => {
+  for (const terminal of ["challenge_required", "login_required", "wrong_page", "source_unavailable"]) {
+    const run = await exerciseColdFeed({ terminal });
+    assert.ok(run.failure);
+    assert.equal(run.now + run.activations + run.moves, 0);
+  }
 });
 
 function scenario({ tabs = [feed], probe = () => ready, read = () => feed } = {}) {
