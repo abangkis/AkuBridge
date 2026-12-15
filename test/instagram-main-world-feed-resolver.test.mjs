@@ -264,21 +264,21 @@ test("Instagram keeps JSON fallback and separate diagnostics before, during and 
       if (!moved) return null;
       const tab = { id: 42, windowId: 2, active: true, url: "https://www.instagram.com/" };
       await pin(tab);
-      await observePaint(3000, 3300, () => true);
+      await observePaint(1500, 1800, () => true);
       return tab;
     };
     const sendMessage = async (id, message, target) => {
       assert.equal(id, 42);
       assert.equal(target.documentId, "fixture");
-      assert.equal(message.deadline, 3300);
-      return { ok: true, sampledAt: 3100, readiness: {
+      assert.equal(message.deadline, 1800);
+      return { ok: true, sampledAt: 1600, readiness: {
         ...shell, instagramDOM: { ...shell.instagramDOM, visibility: "visible", articles: 1 },
       } };
     };
     const { coverage } = await feedWorkerFixture(shell, [sizedFeed(610_066)], recover, sendMessage).capture();
     const summary = coverage.instagramDOMReadiness;
     assert.equal(attempts, 1);
-    assert.equal(summary.recovery.before.waitMs, 3000);
+    assert.equal(summary.recovery.before.waitMs, 1500);
     assert.equal(summary.recovery.outcome, moved ? "moved" : "declined");
     assert.equal(summary.recovery.during.attempts, moved ? 1 : 0);
     assert.equal(summary.recovery.during.samples.length, moved ? 1 : 0);
@@ -289,8 +289,8 @@ test("Instagram keeps JSON fallback and separate diagnostics before, during and 
       assert.equal(sample.visibility, "visible");
       assert.equal(summary.last.visibility, "hidden");
     }
-    assert.equal(summary.recovery.totalWaitMs, moved ? 10_000 : 15_000);
-    assert.equal(summary.waitMs, moved ? 7000 : 12_000);
+    assert.equal(summary.recovery.totalWaitMs, moved ? 8_500 : 15_000);
+    assert.equal(summary.waitMs, moved ? 7000 : 13_500);
     assert.equal(coverage.structuredFeedFallback.outcome, "candidates_found");
     assert.equal(coverage.captureQuality.verdict, "usable_degraded");
   }

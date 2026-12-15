@@ -107,6 +107,11 @@ for 1.25 seconds across at least four probes. Missing or inconsistent evidence
 keeps the 3.5-second window. Feed changes and pending signals take precedence.
 The receipt records `stable_new_feed` without storing fingerprint text.
 
+A continuously hidden, verified empty Instagram feed may move once after
+1.5 seconds in a newly opened isolated window. The post-move hidden-shell
+wait stays at seven seconds. A declined move retains the original deadline.
+The same document and feed URL must survive the move.
+
 LinkedIn, Instagram and Facebook structured video evidence converts positive
 finite dimensions to the nearest integer and caps each at 8192. Other values
 become zero. The three adapters currently implement this rule locally.

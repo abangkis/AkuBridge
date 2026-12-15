@@ -2330,10 +2330,10 @@ for (const initial of ["normal", "minimized"]) {
       : { ...instagramShell(), state: "feed_ready", visualHydrationReady: true,
         selectorCandidateCount: 1, visibleSelectorCandidateCount: 1, structuralCandidateCount: 1 });
     const diagnostic = prepared.readiness.instagramDOMReadiness;
-    assert.equal(diagnostic.recovery.before.waitMs, 3000);
+    assert.equal(diagnostic.recovery.before.waitMs, 1500);
     assert.equal(diagnostic.recovery.totalWaitMs, 10_500);
     assert.equal(diagnostic.recovery.outcome, "moved");
-    assert.equal(diagnostic.timeoutMs, 12_000);
+    assert.equal(diagnostic.timeoutMs, 13_500);
     assert.equal(prepared.lease.feedDocumentId, "stable");
     assert.equal(prepared.structuredFeedFallback, null);
     assert.equal(chrome.createdWindowOptionsList.length, 2);
@@ -2345,6 +2345,15 @@ for (const initial of ["normal", "minimized"]) {
     assert.equal((await runtime.releaseSource("instagram", "batch")).released, true);
   });
 }
+
+test("Instagram keeps the original surface if the feed becomes ready at the move threshold", async () => {
+  const chrome = fakeChrome();
+  const prepared = await instagramRound(chrome, ms => ms < 1500 ? instagramShell()
+    : { state: "feed_ready", visualHydrationReady: true });
+  assert.equal(prepared.readiness.waitMs, 1500);
+  assert.equal(chrome.createdWindowOptionsList.length, 1);
+  await createManagedCaptureWindowRuntime(chrome).release("batch");
+});
 
 test("Instagram refuses a changed feed document after moving the tab", async () => {
   const chrome = fakeChrome();
@@ -2382,10 +2391,10 @@ test("Instagram only moves a continuously hidden, verified empty shell", async (
     assert.equal(chrome.createdWindowOptionsList.length, 1);
   }
   const chrome = fakeChrome();
-  const prepared = await instagramRound(chrome, ms => ms >= 5000 ? { state: "feed_ready", visualHydrationReady: true }
-    : ms === 2500 ? { ...instagramShell(), instagramDOM: { visibility: "visible" } } : instagramShell());
+  const prepared = await instagramRound(chrome, ms => ms >= 2750 ? { state: "feed_ready", visualHydrationReady: true }
+    : ms === 1250 ? { ...instagramShell(), instagramDOM: { visibility: "visible" } } : instagramShell());
   assert.equal(chrome.createdWindowOptionsList.length, 1);
-  assert.equal(prepared.readiness.waitMs, 5000);
+  assert.equal(prepared.readiness.waitMs, 2750);
 });
 
 for (const source of ["x", "instagram"]) {

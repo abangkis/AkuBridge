@@ -79,7 +79,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     captureFallback: Object.freeze({ emptyShell: "instagram_structured_feed_v1" }),
     captureRecovery: Object.freeze({
       hiddenFeed: "move_isolated_once",
-      hiddenShellMs: 3_000,
+      hiddenShellMs: 1_500,
       hiddenAfterMoveMs: 7_000,
       managedLoad: "recreate_managed_once",
       managedReadiness: "adapter_directed",
