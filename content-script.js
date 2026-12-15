@@ -629,6 +629,7 @@
     const uniqueCandidates = new Set();
     const scrollDeltas = [];
     let performedScrolls = 0;
+    let linkedInScrollDecision;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
     let restored = false;
@@ -721,17 +722,23 @@
         const adapter = sourceAdapters.get(source);
         const captureTuning = adapter.captureTuning ?? {};
         const scrollStepMultiplier = captureTuning.scrollStepMultiplier ?? 1;
+        const step = Math.max(320, viewportHeight(scrollContext) * plan.scrollFraction * scrollStepMultiplier);
+        if (delivery && payload.adapterDelivery.seq === 1 && index > 0 && index === scrollLimit - 1 &&
+            adapter.assessFinalScroll && captureTuning.scrollStrategy !== "next_candidate") {
+          linkedInScrollDecision = adapter.assessFinalScroll({
+            snapshot, root: scrollContext, step, history: snapshotPlan.recoveryHistory,
+            discover: () => discoverSourceCandidates(source).candidates,
+          });
+          if (linkedInScrollDecision === "same_card") {
+            scrollStopReason = "covered_by_captured_card";
+            break;
+          }
+        }
         reportProgress("scrolling", { source, afterSnapshotIndex: index });
         const advancedToNextCandidate = captureTuning.scrollStrategy === "next_candidate"
           && scrollNextEligibleCandidateIntoView(adapter, scrollContext);
         if (!advancedToNextCandidate) {
-          scrollByContext(
-            scrollContext,
-            Math.max(
-              320,
-              viewportHeight(scrollContext) * plan.scrollFraction * scrollStepMultiplier,
-            ),
-          );
+          scrollByContext(scrollContext, step);
         }
         reportProgress("scroll_settling", {
           source,
@@ -918,6 +925,7 @@
         ...(linkedinAnchorGeometrySamples.length ? { linkedinAnchorGeometrySamples } : {}),
         scrollDeltas,
         scrollStopReason,
+        ...(linkedInScrollDecision ? { linkedInScrollDecision } : {}),
         originalScrollY: Math.round(restorePosition.y),
         finalScrollY,
         restoreAttempted,

@@ -305,3 +305,10 @@ Only the immediately preceding snapshot of this command may supply a verified
 link when the same control has moved above both the window and scroll root.
 The proof is revalidated and never serialized. A reused link does not carry
 old menu diagnostics or seed another reuse.
+
+LinkedIn v2 reports linkedInScrollDecision when checking the final scroll
+of an initial delivery after at least one scroll. Only same_card stops early
+(scrollStopReason = covered_by_captured_card). The measured next strip must
+be covered by an already captured, complete card with a verified identity.
+A new candidate, loading, ambiguous geometry or incomplete evidence keeps
+the planned scroll. Early stops do not advertise a continuation checkpoint.

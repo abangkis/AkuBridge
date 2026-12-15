@@ -47,7 +47,7 @@ function scenario({ block = joel, url = block.permalink, embed = false, onOpen, 
   const dialog = { visible: false, nodes: [code(url)], getAttribute: () => null,
     querySelectorAll(selector) { return selector === 'button, [role="button"]' ? [close] : this.nodes; } };
   const menus = [], dialogs = [];
-  const document = { querySelectorAll(selector) {
+  const document = { readyState: "complete", querySelector: () => null, querySelectorAll(selector) {
     if (selector === '[role="menu"]') return [...menus, ...(state.menuClicks ? [menu] : [])];
     if (selector === '[role="dialog"], [data-test-modal], .artdeco-modal') return [...dialogs, ...(state.embedClicks ? [dialog] : [])];
     return [];
@@ -372,4 +372,17 @@ test("P5b: the same absent menu spends its polling budget only without a verifie
     if (enabled) assert.equal(waited, 0);
     else assert.ok(waited >= 1100 && waited <= 1200);
   }
+});
+
+test("P5c: a recovered URL proves coverage only while its live owner is unchanged", async () => {
+  const s = await adjacentSnapshot();
+  const snapshot = { index: 0, selectorCandidateCount: 1, visibleContainerCount: 1,
+    blocks: [{ permalink: joel.permalink, feedPosition: 1, captureQuality: { verdict: "complete" } }] };
+  const root = { ...s.helpers.scrollRoot, clientHeight: 800, contains: node => node === s.container };
+  s.container.getBoundingClientRect = () => ({ top: 40, bottom: 1400, height: 1360, width: 500 });
+  const decide = () => s.adapter.assessFinalScroll({ snapshot, root, step: 433,
+    discover: () => [s.container], history: s.helpers.recoveryHistory });
+  assert.equal(decide(), "same_card");
+  s.state.text = mixed.text;
+  assert.equal(decide(), "changed");
 });

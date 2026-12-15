@@ -69,6 +69,7 @@
     resolvePostIdentity,
     ownsPostNode,
     isCandidateVisible,
+    assessFinalScroll,
     estimateRelativeTimestamp: (timestampText, capturedAt) =>
       globalThis.AkuLinkedInTimestampPolicy?.estimateFromRelativeText(timestampText, capturedAt) ?? null,
     recoverPermalinks: recoverLinkedInPermalinks,
@@ -374,6 +375,48 @@
     const owner = initial.status === "missing" && recoveryOwner(container);
     return current => Boolean(owner && current === container && resolvePostIdentity(current).status === "missing" &&
       recoveryOwnerMatches(owner, true));
+  }
+
+  // A heuristic based on duplicate counts would lose posts on long feeds.
+  // Require positive evidence that the next strip belongs to a captured card.
+  function assessFinalScroll({ snapshot, root, step, discover, history }) {
+    try {
+      if (document.readyState !== "complete" ||
+          document.querySelector('[aria-busy="true"], .artdeco-loader, [data-test-id*="loading" i]')) return "loading";
+      if (!snapshot.blocks.length || snapshot.blocks.length !== snapshot.visibleContainerCount ||
+          snapshot.blocks.some(block => !block.permalink || block.captureQuality?.verdict !== "complete")) {
+        return "incomplete";
+      }
+      const bottom = root === window ? window.innerHeight
+        : root.getBoundingClientRect().top + root.clientTop + root.clientHeight;
+      if (!(Number.isFinite(step) && step > 0 && bottom > 0 && bottom <= window.innerHeight)) return "unknown";
+      if (snapshot.selectorCandidateCount > 64) return "unknown";
+      const candidates = discover();
+      if (candidates.length !== snapshot.selectorCandidateCount) return "changed";
+      let covered = false;
+      for (const [index, node] of candidates.entries()) {
+        if (!node.isConnected || (root !== window && !root.contains(node))) return "changed";
+        const rect = node.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0 && Number.isFinite(rect.top) && Number.isFinite(rect.bottom))) {
+          return "unknown";
+        }
+        if (rect.bottom <= bottom || rect.top > bottom + Math.ceil(step)) continue;
+        const block = snapshot.blocks.find(item => item.feedPosition === index + 1);
+        if (!block || rect.top >= bottom) return "next_candidate";
+        const identity = resolvePostIdentity(node);
+        const previous = history.get(node);
+        const matches = identity.status === "identified"
+          ? identity.id === block.platformId
+          : identity.status === "missing" && previous?.index === snapshot.index &&
+            previous.result.url === block.permalink && validateLinkedInRecoveredPermalink(node, previous.result);
+        if (!matches) return "changed";
+        if (rect.bottom >= bottom + Math.ceil(step)) covered = true;
+      }
+      return covered ? "same_card" : "unknown";
+    } catch {
+      // Layout uncertainty must never suppress the normal scroll.
+      return "unknown";
+    }
   }
 
   function isCandidateVisible(container, inViewport) {

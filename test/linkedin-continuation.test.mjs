@@ -165,3 +165,70 @@ test("P5: snapshot timing is nested, counts new keys and records actual settling
   assert.equal(limited.coverage.linkedInTiming.settleMs, 0);
   assert.equal(limited.coverage.elapsedMs, 62);
 });
+
+async function projectedScroll({ adaptive = true, incoming = false, loading = false,
+  mismatch = false, unknown = false, complete = true, short = false } = {}) {
+  const f = fixture();
+  const { context, payload } = f;
+  let clock = 0;
+  context.performance = { now: () => clock };
+  context.delay = async ms => { clock += ms; };
+  context.window.innerHeight = 900;
+  context.document.querySelector = () => loading ? {} : null;
+  const scrollRoot = { isConnected: true, clientHeight: 600, clientTop: 0,
+    contains: () => true, getBoundingClientRect: () => ({ top: 50 }) };
+  f.setRoot(scrollRoot);
+  for (const name of ["source-adapter-runtime.js", "linkedin-permalink-policy.js", "adapters/linkedin-adapter.js"]) {
+    vm.runInContext(read(name), context);
+  }
+  if (adaptive) context.sourceAdapters = context.AkuSourceAdapters;
+  const card = { isConnected: true, contains: n => n === card,
+    closest: () => null, matches: () => false, querySelectorAll: () => [],
+    getAttribute: name => name === "data-urn" ? (mismatch ? "urn:li:share:654321" : "urn:li:share:123456") : null,
+    getBoundingClientRect: () => ({ top: -250, bottom: short ? 700 : 1200, width: unknown ? 0 : 450, height: 1450 }) };
+  const cards = [card];
+  if (incoming) cards.push({ isConnected: true,
+    getBoundingClientRect: () => ({ top: 900, bottom: 1300, width: 450, height: 400 }) });
+  context.discoverSourceCandidates = () => ({ candidates: cards });
+  context.captureVisibleSnapshot = async () => {
+    const block = f.y() > 450 && incoming ? next : native;
+    return { scrollY: f.y(), blocks: f.y() === 0 ? [] : [{ ...block, feedPosition: 1,
+      captureQuality: { verdict: complete ? "complete" : "usable_degraded" } }],
+      visibleContainerCount: 1, selectorCandidateCount: cards.length, qualityReports: [] };
+  };
+  const result = await context.collectBoundedObservation({ ...payload, scrolls: 2, scrollFraction: 0.75, scrollSettleMs: 1400 });
+  assert.equal(f.y(), 0);
+  return result.coverage;
+}
+
+test("P5c: skip only the final fully covered strip without creating a continuation", async () => {
+  const before = await projectedScroll({ adaptive: false });
+  const after = await projectedScroll();
+  assert.equal(before.performedScrolls, 2);
+  assert.equal(after.performedScrolls, 1);
+  assert.equal(after.discoveredKeys, 1);
+  assert.equal(before.discoveredKeys, after.discoveredKeys);
+  assert.equal(before.elapsedMs - after.elapsedMs, 1400);
+  assert.equal(after.linkedInScrollDecision, "same_card");
+  assert.equal(after.frontier.hasMoreCandidateSignal, false);
+  assert.equal(after.scrollStopReason, "covered_by_captured_card");
+});
+
+test("P5c: a post entering on scroll two still yields a key and a continuation", async () => {
+  const before = await projectedScroll({ adaptive: false, incoming: true });
+  const after = await projectedScroll({ incoming: true });
+  assert.equal(after.linkedInScrollDecision, "next_candidate");
+  assert.equal(after.performedScrolls, 2);
+  assert.equal(after.discoveredKeys, 2);
+  assert.equal(before.discoveredKeys, after.discoveredKeys);
+  assert.equal(after.frontier.hasMoreCandidateSignal, true);
+  assert.equal(before.elapsedMs, after.elapsedMs);
+});
+
+test("P5c: uncertain coverage, hydration, identity or layout retain the scroll", async () => {
+  for (const options of [{ loading: true }, { mismatch: true }, { unknown: true }, { complete: false }, { short: true }]) {
+    const result = await projectedScroll(options);
+    assert.equal(result.performedScrolls, 2);
+    assert.equal(result.linkedInTiming.settleMs, 2800);
+  }
+});
