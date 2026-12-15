@@ -109,6 +109,31 @@
     });
   }
 
+  // Each command owns its window. Continuation anchors may repeat without
+  // consuming a discovery slot, including when only one new slot remains.
+  function deliveryWindow(payload) {
+    const grant = payload.adapterGrant;
+    const delivery = payload.adapterDelivery;
+    if (payload.source !== "linkedin" || grant?.version !== 2 || grant.source !== payload.source ||
+        !Number.isSafeInteger(delivery?.expiresAtMs) || !Number.isSafeInteger(grant.deadlineMs) ||
+        !Number.isSafeInteger(delivery.remainingKeys)) return null;
+    const known = new Set(delivery.priorIdentities ?? []);
+    let remaining = delivery.remainingKeys;
+    return {
+      deadline: Math.min(delivery.expiresAtMs, grant.deadlineMs),
+      full: () => remaining <= 0,
+      take: blocks => blocks.filter(block => {
+        const key = block.platformId || block.permalink ||
+          [block.author, block.text].map(value => (value ?? "").trim().replace(/\s+/g, " ").toLowerCase()).join("\0");
+        if (known.has(key)) return true;
+        if (remaining <= 0) return false;
+        remaining--;
+        known.add(key);
+        return true;
+      }),
+    };
+  }
+
   function countNewCandidates(blocks, seen) {
     let count = 0;
     for (const block of blocks) {
@@ -548,6 +573,7 @@
     canRevealCandidate,
     readinessScrollDistance,
     normalizeCapturePlan,
+    deliveryWindow,
     countNewCandidates,
     hasChangedVisibleFeed,
     platformIdFromCandidates,

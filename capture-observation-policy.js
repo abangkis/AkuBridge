@@ -18,9 +18,12 @@ export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
 
   const browserMs = delivery.usedMs + elapsedMs;
   const { frontier, performedScrolls } = observation.coverage ?? {};
+  const prior = new Set(delivery.priorIdentities ?? []);
   const keys = new Set((observation.snapshots ?? []).flatMap(snapshot =>
-    (snapshot.blocks ?? []).map(block => block.evidenceKey || block.permalink || block.platformId).filter(Boolean)));
-  const exhausted = nowMs >= grant.deadlineMs || browserMs >= grant.browserMs ||
+    (snapshot.blocks ?? []).map(block => block.platformId || block.permalink || block.evidenceKey)
+      .filter(key => key && !prior.has(key))));
+  const exhausted = observation.coverage?.scrollStopReason === "adapter_exhausted" ||
+    nowMs >= delivery.expiresAtMs || nowMs >= grant.deadlineMs || browserMs >= grant.browserMs ||
     delivery.usedKeys + keys.size >= grant.maxKeys;
   const progress = keys.size > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
     frontier.continuationReady !== false && Array.isArray(frontier.anchorKeys) &&

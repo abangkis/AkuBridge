@@ -376,3 +376,23 @@ test("the policy is loaded before the source content script", () => {
   assert.match(worker, /"source-freshness-runtime\.js"/);
   assert.match(worker, /"media-acquisition-engine\.js"/);
 });
+
+test("LinkedIn admission keeps overlap and caps new identities across snapshots", () => {
+  const policy = loadPolicy();
+  const payload = {
+    source: "linkedin", adapterGrant: { version: 2, source: "linkedin", deadlineMs: 12000 },
+    adapterDelivery: { remainingKeys: 2, expiresAtMs: 9000, priorIdentities: ["prior"] },
+  };
+  assert.equal(policy.deliveryWindow({ source: "linkedin" }), null);
+  assert.equal(policy.deliveryWindow({ ...payload, source: "x" }), null);
+  const window = policy.deliveryWindow(payload);
+  assert.equal(window.deadline, 9000);
+  const blocks = ids => ids.map(platformId => ({ platformId }));
+  assert.deepEqual(window.take(blocks(["prior", "a", "a"])), blocks(["prior", "a", "a"]));
+  assert.equal(window.full(), false);
+  assert.deepEqual(window.take(blocks(["a", "b", "c", "prior"])), blocks(["a", "b", "prior"]));
+  assert.equal(window.full(), true);
+  assert.deepEqual(window.take(blocks(["d"])), []);
+  payload.adapterGrant.deadlineMs = 5000;
+  assert.equal(policy.deliveryWindow(payload).deadline, 5000);
+});

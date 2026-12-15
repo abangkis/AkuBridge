@@ -1206,6 +1206,9 @@ async function captureWithSourceTabRecovery(command) {
   for (let attempt = 0; ; attempt += 1) {
     let prepared = null;
     try {
+      if (Date.now() >= command.payload.adapterDelivery?.expiresAtMs) {
+        throw new AkuBridgeError("capture_budget_exhausted", "capture", "Adapter time allowance expired.");
+      }
       prepared = await findOrOpenSourceTab(
         command.payload.source,
         command.payload.mode,
@@ -1219,6 +1222,9 @@ async function captureWithSourceTabRecovery(command) {
         readinessScroll,
       );
       if (readinessScroll?.evidence) prepared.readiness.candidateScroll = readinessScroll.evidence;
+      if (Date.now() >= command.payload.adapterDelivery?.expiresAtMs) {
+        throw new AkuBridgeError("capture_budget_exhausted", "capture", "Adapter time allowance expired during readiness.");
+      }
       const observation = await capturePreparedSource(command, prepared, attempt);
       if (command.payload.source === "instagram" && prepared.readiness?.instagramDOMReadiness) {
         observation.coverage.instagramDOMReadiness = prepared.readiness.instagramDOMReadiness;
@@ -1269,7 +1275,7 @@ async function captureWithSourceTabRecovery(command) {
       return observation;
     } catch (error) {
       const sourcePolicy = sourceDefinition(command.payload.source);
-      const retry = shouldRetrySourceTab({
+      const retry = !(Date.now() >= command.payload.adapterDelivery?.expiresAtMs) && shouldRetrySourceTab({
         error,
         acquisitionRound: command.payload.acquisitionRound ?? 1,
         attempt,

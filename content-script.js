@@ -558,10 +558,11 @@
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
-    const operationDeadlineAtMs = Date.now() + Math.max(
+    const delivery = capturePolicy.deliveryWindow(payload);
+    const operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
       plan.captureTimeoutMs - CAPTURE_DEADLINE_RESERVE_MS,
-    );
+    ));
     let scrollContext = getScrollContext(source);
     const sourceFreshness = payload.sourceFreshness ?? await recoverActiveTabFreshness(source, plan);
     const currentPosition = readScrollPosition(scrollContext);
@@ -609,6 +610,9 @@
     let continuationAnchorMatched = false;
     try {
       for (let index = 0; index <= plan.scrolls; index += 1) {
+        if (delivery && Date.now() >= delivery.deadline && index === 0) {
+          throw new Error("Adapter time allowance expired before the first snapshot.");
+        }
         if (index > 0 && Date.now() >= operationDeadlineAtMs) {
           scrollStopReason = "deadline";
           break;
@@ -646,6 +650,7 @@
             );
           }
         }
+        if (delivery) snapshot.blocks = delivery.take(snapshot.blocks);
         snapshot.newCandidateCount = capturePolicy.countNewCandidates(
           snapshot.blocks,
           uniqueCandidates,
@@ -661,6 +666,10 @@
           blockCount: snapshot.blocks.length,
         });
 
+        if (delivery?.full() || (delivery && Date.now() + plan.scrollSettleMs >= delivery.deadline)) {
+          scrollStopReason = "adapter_exhausted";
+          break;
+        }
         if (index >= plan.scrolls) break;
         if (performance.now() - startedAt >= plan.captureTimeoutMs) {
           scrollStopReason = "deadline";

@@ -79,3 +79,20 @@ test("LinkedIn offers progress only for a usable frontier under the current gran
   payload.adapterDelivery = { seq: 2, usedMs: 100, usedKeys: 1, final: true };
   assert.deepEqual(frame(), { version: 2, grantId: "g", seq: 2, browserMs: 200, stop: "complete" });
 });
+
+test("a prior anchor costs no extra slot, and the claim deadline wins over batch time", () => {
+  const payload = {
+    source: "linkedin",
+    adapterGrant: { version: 2, source: "linkedin", grantId: "g", deadlineMs: 95000, browserMs: 25000, maxKeys: 3 },
+    adapterDelivery: { seq: 2, usedMs: 15000, usedKeys: 1, final: true, expiresAtMs: 24000, priorIdentities: ["old"] },
+  };
+  const observation = {
+    snapshots: [{ blocks: [{ platformId: "old" }, { platformId: "new" }] }],
+    coverage: {},
+  };
+  const frame = now => linkedInDeliveryFrame(payload, observation, 100, now);
+  assert.equal(frame(23999).stop, "complete");
+  assert.equal(frame(24000).stop, "exhausted");
+  observation.coverage.scrollStopReason = "adapter_exhausted";
+  assert.equal(frame(23000).stop, "exhausted");
+});
