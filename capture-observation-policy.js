@@ -22,10 +22,11 @@ export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   const keys = new Set((observation.snapshots ?? []).flatMap(snapshot =>
     (snapshot.blocks ?? []).map(block => block.platformId || block.permalink || block.evidenceKey)
       .filter(key => key && !prior.has(key))));
+  const discovered = observation.coverage?.discoveredKeys ?? keys.size;
   const exhausted = observation.coverage?.scrollStopReason === "adapter_exhausted" ||
     nowMs >= delivery.expiresAtMs || nowMs >= grant.deadlineMs || browserMs >= grant.browserMs ||
-    delivery.usedKeys + keys.size >= grant.maxKeys;
-  const progress = keys.size > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
+    delivery.usedKeys + discovered >= grant.maxKeys;
+  const progress = discovered > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
     frontier.continuationReady !== false && Array.isArray(frontier.anchorKeys) &&
     frontier.anchorKeys.some(key => typeof key === "string" && key.trim());
   const stop = exhausted ? "exhausted" : delivery.final ? "complete" : progress ? "progress" : "no_gain";

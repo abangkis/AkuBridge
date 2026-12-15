@@ -109,28 +109,61 @@
     });
   }
 
-  // Each command owns its window. Continuation anchors may repeat without
-  // consuming a discovery slot, including when only one new slot remains.
+  const normalized = value => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  function linkedInIdentity(block) {
+    const author = normalized(block.author);
+    const text = normalized(block.text);
+    const native = block.platformId || block.permalink || "";
+    const published = block.presentation?.timestampEstimated ? "" : block.publishedAt || "";
+    return {
+      native, published, kind: block.contentKind || "",
+      fallback: JSON.stringify([author, text]),
+      strong: Boolean(author && text.length >= 80),
+    };
+  }
+
+  function compatiblePosts(a, b) {
+    return a.strong && b.strong && a.fallback === b.fallback &&
+      (!a.kind || !b.kind || a.kind === b.kind) &&
+      (!a.published || !b.published || a.published === b.published);
+  }
+
+  // The command is bounded to a handful of identities. Keep evidence intact
+  // and use the same decision for discovery counts and slot accounting.
   function deliveryWindow(payload) {
     const grant = payload.adapterGrant;
     const delivery = payload.adapterDelivery;
     if (payload.source !== "linkedin" || grant?.version !== 2 || grant.source !== payload.source ||
         !Number.isSafeInteger(delivery?.expiresAtMs) || !Number.isSafeInteger(grant.deadlineMs) ||
         !Number.isSafeInteger(delivery.remainingKeys)) return null;
-    const known = new Set(delivery.priorIdentities ?? []);
-    let remaining = delivery.remainingKeys;
+    const prior = new Set(delivery.priorIdentities ?? []);
+    const records = [];
+    let added = 0;
+    function admit(block) {
+      const id = linkedInIdentity(block);
+      if (id.native && records.some(entry => entry.native === id.native)) return true;
+      const matches = records.filter(entry => compatiblePosts(entry, id));
+      if (!id.native) {
+        if (matches.length === 1) return true;
+        if (records.some(entry => !entry.native && entry.fallback === id.fallback &&
+            entry.kind === id.kind && entry.published === id.published)) return true;
+      } else if (matches.length === 1 && !matches[0].native) {
+        matches[0].native = id.native;
+        return true;
+      }
+      if (!prior.has(id.native)) {
+        if (added >= delivery.remainingKeys) return false;
+        added++;
+      }
+      records.push(id);
+      return true;
+    }
     return {
       deadline: Math.min(delivery.expiresAtMs, grant.deadlineMs),
-      full: () => remaining <= 0,
-      take: blocks => blocks.filter(block => {
-        const key = block.platformId || block.permalink ||
-          [block.author, block.text].map(value => (value ?? "").trim().replace(/\s+/g, " ").toLowerCase()).join("\0");
-        if (known.has(key)) return true;
-        if (remaining <= 0) return false;
-        remaining--;
-        known.add(key);
-        return true;
-      }),
+      full: () => added >= delivery.remainingKeys,
+      take: blocks => blocks.filter(admit),
+      get discovered() { return added; },
+      get observed() { return records.length; },
     };
   }
 

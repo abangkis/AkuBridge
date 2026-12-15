@@ -558,7 +558,7 @@
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
-    const delivery = capturePolicy.deliveryWindow(payload);
+    const delivery = source === "linkedin" ? capturePolicy.deliveryWindow(payload) : null;
     const operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
       plan.captureTimeoutMs - CAPTURE_DEADLINE_RESERVE_MS,
@@ -650,11 +650,13 @@
             );
           }
         }
-        if (delivery) snapshot.blocks = delivery.take(snapshot.blocks);
-        snapshot.newCandidateCount = capturePolicy.countNewCandidates(
-          snapshot.blocks,
-          uniqueCandidates,
-        );
+        if (delivery) {
+          const before = delivery.discovered;
+          snapshot.blocks = delivery.take(snapshot.blocks);
+          snapshot.newCandidateCount = delivery.discovered - before;
+        } else {
+          snapshot.newCandidateCount = capturePolicy.countNewCandidates(snapshot.blocks, uniqueCandidates);
+        }
         snapshots.push(snapshot);
         linkedinRecoveryBlockers.push(...recoveryBlockers.slice(0, 8 - linkedinRecoveryBlockers.length));
         linkedinPermalinkRecoveryFailures.push(...recoveryFailures.slice(0, 8 - linkedinPermalinkRecoveryFailures.length));
@@ -773,7 +775,7 @@
     }
     const xReplyReport = replyReport?.snapshot();
 
-    const candidateCount = uniqueCandidates.size;
+    const candidateCount = delivery?.observed ?? uniqueCandidates.size;
     const observedBlockCount = snapshots.reduce((sum, snapshot) => sum + snapshot.blocks.length, 0);
     const fieldCoverage = summarizeFieldCoverage(snapshots);
     const captureQuality = qualityPolicy.summarize(
@@ -797,6 +799,7 @@
         status: candidateCount > 0 ? "partial" : "unavailable",
         checkedThrough: new Date().toISOString(),
         candidateCount,
+        ...(delivery ? { discoveredKeys: delivery.discovered } : {}),
         observedBlockCount,
         browserAdapter: "aku-bridge",
         captureMethod: "native_dom",
