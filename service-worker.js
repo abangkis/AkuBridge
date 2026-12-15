@@ -50,6 +50,7 @@ import {
   managedSurfaceReleaseAllowsRecreate,
   shouldRecoverManagedSurface,
   hiddenFeedNeedsRender,
+  linkedInStallProbe,
 } from "./managed-load-recovery-policy.js";
 import { navigationReadinessOutcome } from "./navigation-readiness-policy.js";
 import {
@@ -2140,7 +2141,11 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs, instagramMove ? {
       requireVisualHydration,
       instagramHiddenMs: trace.recovery === "moved" ? instagramRecovery.hiddenAfterMoveMs : undefined,
-    } : { requireVisualHydration });
+    } : {
+      requireVisualHydration,
+      stallProbe: linkedInMove && trace.recovery === "moved" && paint.samples > 0 && !paint.visible
+        ? linkedInStallProbe(readiness, startedAt) : null,
+    });
     if (linkedInMove) readiness.linkedInPaint = { ...paint };
     if (instagramMove) {
       readiness.instagramDOMReadiness = {
@@ -2351,7 +2356,7 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null, instagramHiddenMs } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null, instagramHiddenMs, stallProbe } = {},
 ) {
   const startedAt = Date.now();
   const instagramDOM = source === "instagram" ? {
@@ -2384,6 +2389,11 @@ async function waitForSourceReady(
     )) break;
     if (latest.diagnosis === "dom_contract_mismatch" && latest.visualHydrationReady === true) break;
     if (["login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(latest.state)) break;
+    const earlyReturn = stallProbe?.(latest, Date.now());
+    if (earlyReturn) {
+      latest = { ...latest, earlyReturn };
+      break;
+    }
     if (instagramDOM && instagramHiddenMs) {
       if (isHiddenInstagramShell(latest)) {
         hiddenSince ??= Date.now();

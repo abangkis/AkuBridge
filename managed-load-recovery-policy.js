@@ -13,6 +13,54 @@ export function hiddenFeedNeedsRender(readiness) {
     samples.every(sample => sample?.layoutAncestors?.suppressed?.reason === "display_none");
 }
 
+// Only a complete, idle feed with no visible controls or text can be
+// considered stalled. Compare bounded diagnostic counts, never post content.
+function suppressedLinkedInSignature(readiness) {
+  const page = readiness?.pageContext?.end;
+  const viewport = page?.viewport;
+  const counts = viewport?.counts;
+  const layout = readiness?.layout;
+  if (!hiddenFeedNeedsRender(readiness) || readiness.loadingIndicator !== false ||
+      readiness.availability || readiness.recoveryHint || readiness.visibleStructuralCandidateCount !== 0 ||
+      page.complete !== true || page.visibleCandidates !== 0 || viewport?.truncated !== false ||
+      counts?.buttons !== 0 || counts.links !== 0 || counts.frames !== 0 ||
+      counts.progress !== 0 || counts.text !== 0 || layout.complete !== true ||
+      layout.candidateCount !== readiness.selectorCandidateCount ||
+      layout.samples.some(sample => sample.busy !== false || sample.visible !== false)) return null;
+  return JSON.stringify([
+    readiness.selectorCandidateCount, readiness.structuralCandidateCount,
+    readiness.actionAnchoredCandidateCount, readiness.semanticSelectorCandidateCount,
+    viewport.checked, counts.media, page.centerColumn,
+    layout.samples.map(sample => [sample.childElementCount, sample.layoutAncestors.suppressed.depth]),
+  ]);
+}
+
+// A single sign of progress or missing evidence restores the ordinary timeout.
+// Budget starts at the first readiness wait, stability starts after the move.
+export function linkedInStallProbe(before, startedAt) {
+  const signature = suppressedLinkedInSignature(before);
+  if (!signature) return null;
+  let stableSince, previous, samples = 0;
+  let tracking = true;
+  return (current, now) => {
+    if (!tracking) return null;
+    const reading = { ...current, pageContext: { end: current.pageSample } };
+    if (suppressedLinkedInSignature(reading) !== signature) {
+      tracking = false;
+      return null;
+    }
+    if (previous === undefined || now - previous > 1_000 || now < previous) {
+      stableSince = now;
+      samples = 0;
+    }
+    previous = now;
+    samples++;
+    const stableMs = now - stableSince;
+    if (samples < 3 || stableMs < 3_000 || now - startedAt < 7_000) return null;
+    return { reason: "persistent_hidden_feed", stableMs, samples };
+  };
+}
+
 export function shouldRecoverManagedSurface({
   error,
   attempt,

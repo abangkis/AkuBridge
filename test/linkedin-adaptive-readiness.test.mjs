@@ -7,14 +7,19 @@ import { chooseSourceTab, expectedFeedUrl, isCanonicalFeedUrl } from "../source-
 import { planCaptureVisibility } from "../capture-visibility-policy.js";
 import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createTabLease, validateTabLease } from "../bridge-runtime-policy.js";
-import { hiddenFeedNeedsRender } from "../managed-load-recovery-policy.js";
+import { hiddenFeedNeedsRender, linkedInStallProbe } from "../managed-load-recovery-policy.js";
 import { createCaptureSurfaceReporter } from "../capture-surface-reporting.js";
 
 function suppressedFeed() {
-  const end = { route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } };
+  const end = { complete: true, visibleCandidates: 0, centerColumn: ["media", "div", "div"],
+    viewport: { checked: 34, truncated: false, counts: { buttons: 0, links: 0, frames: 0, progress: 0, text: 0, media: 1 } },
+    route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } };
   return { state: "feed_not_visible", documentReadyState: "complete", feedRootPresent: true,
     selectorCandidateCount: 3, visibleSelectorCandidateCount: 0, windowVisibleSelectorCandidateCount: 0,
-    pageContext: { end }, layout: { samples: [{ layoutAncestors: { suppressed: { reason: "display_none" } } }] } };
+    structuralCandidateCount: 3, visibleStructuralCandidateCount: 0, loadingIndicator: false,
+    pageContext: { end }, layout: { complete: true, candidateCount: 3, samples: Array.from({ length: 3 }, () => ({
+      visible: false, busy: false, childElementCount: 7, layoutAncestors: { suppressed: { depth: 18, reason: "display_none" } },
+    })) } };
 }
 
 test("only a loaded but fully suppressed feed redirect qualifies for recovery", () => {
@@ -114,11 +119,11 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
   assert.equal(attempts, 1);
 });
 
-async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true }) {
+async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, paint = true, update = () => ({}) }) {
   let now = 0, moves = 0, pins = 0, activations = 0;
   const { pageContext, ...hidden } = suppressedFeed();
   const context = vm.createContext({
-    sourceDefinition, sourceHydrationTimeout, createTabLease, hiddenFeedNeedsRender,
+    sourceDefinition, sourceHydrationTimeout, createTabLease, hiddenFeedNeedsRender, linkedInStallProbe,
     Date: { now: () => now }, delay: async ms => { now += ms; },
     chrome: { tabs: {
       query: async () => [feed],
@@ -127,14 +132,14 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
         assert.equal(id, feed.id);
         assert.equal(options.documentId, "pinned");
         assert.equal(message.feedUrl, feed.url);
-        return { ok: true, visible: true };
+        return { ok: true, visible: paint };
       },
     } },
     probeSourceReadiness: async () => {
       if (terminal) return { state: terminal };
       if (now >= visibleAt || (moves && renderOnMove)) return { ...ready };
       if (now < hiddenAt) return { state: "page_shell" };
-      return { ...hidden, pageSample: pageContext.end };
+      return { ...hidden, pageSample: pageContext.end, ...update(now) };
     },
     pinFeedDocument: async tab => {
       pins++;
@@ -189,6 +194,56 @@ test("paint alone cannot authorize capture and late readiness keeps its remainin
   const late = await exerciseColdFeed({ hiddenAt: 17250, visibleAt: 17750 });
   assert.equal(late.moves, 0);
   assert.equal(late.result?.readiness.state, "feed_ready");
+});
+
+test("a persistently suppressed feed returns early only after both time floors", async () => {
+  for (const [hiddenAt, earliest] of [[0, 7000], [4250, 7550], [13000, 16300]]) {
+    const run = await exerciseColdFeed({ hiddenAt, renderOnMove: false, paint: false });
+    assert.equal(run.failure?.code, "source_readiness_failed");
+    const r = run.failure.details.readiness;
+    assert.equal(r.state, "feed_not_visible");
+    assert.equal(r.earlyReturn.reason, "persistent_hidden_feed");
+    assert.ok(r.earlyReturn.stableMs >= 3000 && r.earlyReturn.samples >= 3);
+    assert.ok(run.now >= earliest && run.now < earliest + 250);
+    assert.equal(r.waitMs, run.now);
+    assert.equal(run.moves, 1);
+    assert.equal(run.pins, 2);
+    assert.equal(run.activations, 0);
+  }
+});
+
+test("a late move cannot extend the deadline or shorten the minimum post-move wait", async () => {
+  const run = await exerciseColdFeed({ hiddenAt: 16000, renderOnMove: false, paint: false });
+  assert.equal(run.now, 18000);
+  assert.equal(run.failure.details.readiness.earlyReturn, undefined);
+  const slow = await exerciseColdFeed({ hiddenAt: 0, visibleAt: 6000, renderOnMove: false, paint: false });
+  assert.equal(slow.result.readiness.state, "feed_ready");
+});
+
+test("transient progress or missing evidence keeps the normal LinkedIn window", async () => {
+  for (const change of [
+    { loadingIndicator: true }, { pageSample: null }, { state: "page_shell" },
+    { visibleStructuralCandidateCount: 1 }, { structuralCandidateCount: 5 },
+    { layout: { complete: false } }, { recoveryHint: { action: "pending" } },
+  ]) {
+    const run = await exerciseColdFeed({ hiddenAt: 0, renderOnMove: false, paint: false,
+      visibleAt: 10000, update: now => now === 3050 ? change : {} });
+    assert.equal(run.result?.readiness.state, "feed_ready");
+    assert.ok(run.now >= 10000);
+  }
+  for (const paint of [true, null]) {
+    const run = await exerciseColdFeed({ hiddenAt: 0, renderOnMove: false, paint });
+    assert.equal(run.now, 18000);
+    assert.equal(run.failure.details.readiness.earlyReturn, undefined);
+  }
+});
+
+test("a long polling gap is not proof of a persistently hidden feed", () => {
+  const before = suppressedFeed();
+  const sample = { ...before, pageSample: before.pageContext.end };
+  const check = linkedInStallProbe(before, 0);
+  for (const now of [3000, 3250, 3500, 7500, 8500, 9500]) assert.equal(check(sample, now), null);
+  assert.equal(check(sample, 10500).stableMs, 3000);
 });
 
 test("access and navigation failures never trigger LinkedIn activation or a move", async () => {

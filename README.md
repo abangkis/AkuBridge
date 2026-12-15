@@ -537,6 +537,15 @@ proof, wait, activation, and mutation without exposing raw fingerprints.
 
 Gate 0B.3 may perform one additional bounded capture from a round-one frontier supplied by AkuSidecar. The first follow-up snapshot must match a prior permalink or normalized-text anchor; fresh-content activation is disabled and the pre-follow-up position is restored. For LinkedIn's virtualized feed, AkuSidecar resumes from the preceding observed overlap checkpoint before advancing beyond the prior frontier.
 
+After a confirmed move of a new isolated LinkedIn tab, a negative paint
+sample and unchanged, fully suppressed candidates can end the readiness
+wait early. This requires at least 7 seconds total and 3 seconds of stable
+post-move probes. A visible paint, missing evidence or progress keeps the
+ordinary deadline. The result remains `source_readiness_failed` with
+`readiness.earlyReturn.reason` set to `persistent_hidden_feed`. The command
+settles normally and Sidecar can measure the shorter browser interval.
+No extra move, activation or retry is requested.
+
 LinkedIn capture still uses a bounded feed-readiness probe because a completed
 page shell may contain no rendered feed. Freshness is a separate generic stage:
 both X and LinkedIn now wake stale background tabs and support adapter-owned
