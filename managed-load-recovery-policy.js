@@ -33,23 +33,6 @@ export function shouldRecoverManagedSurface({
     recovery?.maxAttempts === 1;
 }
 
-export function shouldRecoverManagedLoad({
-  source,
-  error,
-  attempt,
-  opened,
-  reset,
-  policy,
-}) {
-  return typeof source === "string" && source.length > 0 && shouldRecoverManagedSurface({
-    error,
-    attempt,
-    opened,
-    reset,
-    policy,
-  });
-}
-
 export function managedSurfaceReleaseAllowsRecreate(outcome) {
   if (outcome?.released === true) return true;
   return outcome?.reason === "surface_already_closed" ||

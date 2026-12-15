@@ -4,40 +4,27 @@ import {
   MANAGED_LOAD_RECOVERY_RECREATE_ONCE,
   MANAGED_READINESS_RECOVERY_ADAPTER_DIRECTED,
   managedSurfaceReleaseAllowsRecreate,
-  shouldRecoverManagedLoad,
   shouldRecoverManagedSurface,
 } from "../managed-load-recovery-policy.js";
 
-test("Facebook may recreate one Bridge-owned managed surface after a load timeout", () => {
-  assert.equal(shouldRecoverManagedLoad({
-    source: "facebook",
+test("managed load recovery requires the first timeout on an opened or reset surface with opt-in", () => {
+  const initial = {
     error: { code: "tab_load_timeout" },
     attempt: 0,
     opened: true,
     reset: false,
     policy: MANAGED_LOAD_RECOVERY_RECREATE_ONCE,
-  }), true);
-});
-
-test("managed load recovery is bounded for every opted-in source", () => {
-  for (const value of [
-    { source: "facebook", error: { code: "tab_load_timeout" }, attempt: 1, opened: true, reset: false },
-    { source: "facebook", error: { code: "tab_load_timeout" }, attempt: 0, opened: false, reset: false },
-    { source: "facebook", error: { code: "selector_mismatch" }, attempt: 0, opened: true, reset: false },
+  };
+  assert.equal(shouldRecoverManagedSurface(initial), true);
+  assert.equal(shouldRecoverManagedSurface({ ...initial, opened: false, reset: true }), true);
+  for (const override of [
+    { attempt: 1 },
+    { opened: false },
+    { error: { code: "selector_mismatch" } },
+    { policy: undefined },
   ]) {
-    assert.equal(shouldRecoverManagedLoad({
-      ...value,
-      policy: MANAGED_LOAD_RECOVERY_RECREATE_ONCE,
-    }), false);
+    assert.equal(shouldRecoverManagedSurface({ ...initial, ...override }), false);
   }
-  assert.equal(shouldRecoverManagedLoad({
-    source: "linkedin",
-    error: { code: "tab_load_timeout" },
-    attempt: 0,
-    opened: true,
-    reset: false,
-    policy: MANAGED_LOAD_RECOVERY_RECREATE_ONCE,
-  }), true);
 });
 
 test("managed surface recreation requires a confirmed safe cleanup outcome", () => {
