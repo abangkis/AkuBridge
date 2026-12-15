@@ -43,6 +43,7 @@ import { createManagedCaptureWindowRuntime } from "./capture-window-runtime.js";
 import { captureSurfacePolicyIdentity } from "./capture-surface-policy.js";
 import { createBackgroundLeaseReleaser } from "./background-lease-release.js";
 import { createBackgroundDispatchStore } from "./background-dispatch-store.js";
+import { waitForReaderContent } from "./reader-content.js";
 import { createReaderWindowRuntime } from "./reader-window-runtime.js";
 import { inspectCaptureSurface } from "./capture-surface-telemetry.js";
 import {
@@ -2581,10 +2582,14 @@ async function openNativePostInReaderWindow(source, value, readerIntent = null) 
     excludedWindowIds: await managedCaptureWindow.windowIds(),
     readerIntent,
   });
+  // Foreground activation has its own short ticket. Never wait for content before it.
+  const readerContent = result.foreground === "manual_required" ? null
+    : await waitForReaderContent(chrome, result, url.href, source);
   return {
     source,
     state: "native_post_opened",
-    url: result.url,
+    url: url.href,
+    ...(readerContent ? { readerContent } : {}),
     ...(result.foreground === "manual_required"
       ? { foreground: "manual_required", ...(typeof result.message === "string" ? { message: result.message.slice(0, 512) } : {}) }
       : {}),

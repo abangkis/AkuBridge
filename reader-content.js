@@ -1,0 +1,127 @@
+// Runs in the isolated world of the top document. Return only a classification.
+// A retry is pinned to the same Chrome document, never just the current tab ID.
+export function inspectReaderDocument(expected, source, retryUntil) {
+  if (document.visibilityState !== "visible") return "hidden";
+  const target = new URL(expected);
+  const here = new URL(location.href);
+  const path = url => decodeURIComponent(url.pathname).replace(/\/$/, "");
+  if (here.origin !== target.origin || path(here) !== path(target) ||
+      (source === "facebook" && here.search !== target.search)) return "other";
+  if (!document.body) return "loading";
+
+  const visible = node => {
+    const box = node.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight &&
+      box.right > 0 && box.left < innerWidth &&
+      node.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  };
+  const has = (root, selectors) => [...root.querySelectorAll(selectors)].some(visible);
+  if (has(document, 'input[type="password"], [role="dialog"] form, iframe[src*="captcha"]')) return "restricted";
+  const selectors = {
+    x: 'article[data-testid="tweet"]',
+    linkedin: '[data-view-name="feed-full-update"], .feed-shared-update-v2, main article',
+    facebook: '[role="article"], article, [role="main"] [data-ad-preview="message"]',
+    instagram: 'article, main [role="presentation"] video, main video',
+  };
+  for (const card of document.querySelectorAll(selectors[source])) {
+    if (!visible(card)) continue;
+    if (source === "x") {
+      const id = target.pathname.match(/\/status\/(\d+)/)?.[1];
+      const link = card.querySelector("time")?.closest("a[href]");
+      if (!id || !link || new URL(link.href).pathname.match(/\/status\/(\d+)/)?.[1] !== id) continue;
+    }
+    if (source === "linkedin") {
+      const id = decodeURIComponent(target.pathname).match(/activity[:-](\d+)/)?.[1];
+      const actual = (card.dataset.urn || card.dataset.id || "").match(/activity:(\d+)/)?.[1];
+      if (id && actual && id !== actual) continue;
+    }
+    const text = {
+      x: '[data-testid="tweetText"]',
+      linkedin: '.update-components-text, .feed-shared-update-v2__description, [data-testid="expandable-text-box"]',
+      facebook: '[data-ad-preview="message"], [data-ad-comet-preview="message"]',
+      instagram: "h1, [dir=auto]",
+    };
+    const readable = node => visible(node) && node.innerText?.trim();
+    const media = node => visible(node) && (node.videoWidth > 0 ||
+      (node.naturalWidth > 80 && node.getBoundingClientRect().width >= 100));
+    if ((card.matches(text[source]) && readable(card)) || [...card.querySelectorAll(text[source])].some(readable) ||
+        media(card) || [...card.querySelectorAll('video, img:not([role="presentation"])')].some(media)) return "ready";
+  }
+
+  // Leave slow, interactive, signed-out and nonempty pages alone.
+  if (document.readyState !== "complete" || here.href !== target.href || !document.hasFocus() ||
+      document.body.innerText.trim() || document.querySelector(
+        'input, textarea, [contenteditable], form, iframe, button, a[href], img, video, svg, canvas, [role="progressbar"], [aria-busy="true"]'
+      )) return "loading";
+  if (retryUntil && Date.now() < retryUntil) {
+    location.reload();
+    return "retrying";
+  }
+  return "blank";
+}
+
+export async function waitForReaderContent(api, binding, expected, source, clock = Date.now,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  const start = clock();
+  const prefix = new URL(expected).origin + "/";
+  let unavailable = 0;
+  const deadline = start + 10_000;
+  const { tabId, windowId, readerMode } = binding;
+  let blankSince = 0, blankDocument, attempted = false, last = "loading";
+  const finish = state => ({ state, readerMode, attempted, waitMs: Math.max(0, clock() - start) });
+  // A renderer can hang even when tabs.update returned. Bound each API wait too.
+  async function bounded(promise) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Reader probe timed out")), Math.max(1, Math.min(1000, deadline - clock())));
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  while (clock() < deadline) {
+    let tab;
+    try { tab = await bounded(api.tabs.get(tabId)); }
+    catch { return finish("unverified"); }
+    if (tab.windowId !== windowId || !tab.active) return finish("left");
+    if (tab.pendingUrl && tab.pendingUrl !== expected) return finish("left");
+    // A cold window may still expose the local marker before the post commits.
+    if (clock() - start >= 900 && tab.status === "complete" && !tab.pendingUrl) {
+      if (!tab.url) return finish("unverified");
+      if (!tab.url.startsWith(prefix)) return finish("left");
+    }
+    if (tab.url?.startsWith(prefix) && !tab.pendingUrl) {
+      try {
+        const [frame] = await bounded(api.scripting.executeScript({
+          target: { tabId }, injectImmediately: true, func: inspectReaderDocument, args: [expected, source, 0],
+        }));
+        unavailable = 0;
+        last = frame?.result;
+        if (last === "ready") return finish("ready");
+        if (last === "hidden" || last === "other" || last === "restricted") return finish(last);
+        if (!attempted && last === "blank" && frame.documentId && tab.url === expected &&
+            tab.status === "complete" && (readerMode === "window" || readerMode === "tab")) {
+          if (blankDocument !== frame.documentId) {
+            blankDocument = frame.documentId;
+            blankSince = clock();
+          } else if (clock() - blankSince >= 4000 && deadline - clock() > 2000) {
+            attempted = true;
+            await bounded(api.scripting.executeScript({
+              target: { tabId, documentIds: [blankDocument] }, injectImmediately: true,
+              func: inspectReaderDocument, args: [expected, source, clock() + 500],
+            }));
+          }
+        } else if (!attempted) blankDocument = undefined;
+      } catch {
+        // A document can disappear during a navigation, including our one retry.
+        if (!attempted) blankDocument = undefined;
+        if (++unavailable >= 3 && tab.status === "complete") return finish("unverified");
+        last = "unverified";
+      }
+    } else {
+      last = "loading";
+      if (!attempted) blankDocument = undefined;
+    }
+    await sleep(Math.min(300, Math.max(0, deadline - clock())));
+  }
+  return finish(last === "blank" ? "blank" : "unverified");
+}

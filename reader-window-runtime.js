@@ -8,12 +8,12 @@ export function createReaderWindowRuntime(chromeApi) {
     return result;
   };
   return Object.freeze({
-    currentWindowId: (...args) => serialize(() => currentReaderWindowId(chromeApi, ...args)),
+    currentWindowId: (...args) => serialize(async () => (await currentReaderWindow(chromeApi, ...args))?.id ?? null),
     open: (...args) => serialize(() => openReaderTab(chromeApi, ...args)),
   });
 }
 
-async function currentReaderWindowId(chromeApi, options = {}) {
+async function currentReaderWindow(chromeApi, options = {}) {
   const excludedWindowIds = new Set(
     Array.isArray(options.excludedWindowIds)
       ? options.excludedWindowIds.filter(Number.isInteger)
@@ -34,7 +34,7 @@ async function currentReaderWindowId(chromeApi, options = {}) {
       await chromeApi.storage.local.remove(READER_WINDOW_STORAGE_KEY);
       return null;
     }
-    return windowId;
+    return window;
   } catch {
     await chromeApi.storage.local.remove(READER_WINDOW_STORAGE_KEY);
     return null;
@@ -43,10 +43,11 @@ async function currentReaderWindowId(chromeApi, options = {}) {
 
 async function openReaderTab(chromeApi, url, options = {}) {
   const normalizedUrl = new URL(url).href;
-  const windowId = await currentReaderWindowId(chromeApi, options);
-  let window = null;
+  let window = await currentReaderWindow(chromeApi, options);
+  const windowId = window?.id ?? null;
   let tab = null;
   let created = false;
+  let readerMode = "window";
   const observeTab = options.readerIntent?.observeTab ?? ((_phase, operation) => operation());
   const reuseTrace = options.readerIntent?.reuseTrace;
   // Only the explicit split Open native post handler supplies this handshake.
@@ -65,8 +66,8 @@ async function openReaderTab(chromeApi, url, options = {}) {
     }
   } : null;
   if (windowId !== null) {
-    window = await chromeApi.windows.get(windowId, { populate: true });
     tab = (window.tabs ?? []).find((candidate) => candidate.url === normalizedUrl) ?? null;
+    readerMode = tab ? "reuse" : "tab";
     if (tab) reuseTrace?.bind(chromeApi, windowId, tab.id);
     if (prepareForeground) await prepareForeground(windowId);
     if (tab) {
@@ -121,6 +122,7 @@ async function openReaderTab(chromeApi, url, options = {}) {
     tabId: tab?.id ?? null,
     url: tab?.url ?? normalizedUrl,
     created,
+    readerMode,
     ...(foregroundResult?.foreground === false && foregroundResult?.manualRequired === true
       ? {
           foreground: "manual_required",

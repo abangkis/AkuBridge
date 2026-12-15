@@ -17,6 +17,8 @@ test("native reader creates a dedicated window and reuses it for later posts", a
     excludedWindowIds: [1],
   });
 
+  assert.equal(first.readerMode, "window");
+  assert.equal(second.readerMode, "tab");
   assert.equal(first.created, true);
   assert.equal(second.created, false);
   assert.equal(first.windowId, 2);
@@ -34,8 +36,13 @@ test("native reader activates an existing exact post instead of duplicating it",
   const chrome = fakeChrome();
   const runtime = createReaderWindowRuntime(chrome);
   const first = await runtime.open("https://x.com/aku/status/101");
+  const get = chrome.windows.get;
+  let reads = 0;
+  chrome.windows.get = (...args) => { reads++; return get(...args); };
   const second = await runtime.open("https://x.com/aku/status/101");
+  assert.equal(reads, 1);
 
+  assert.equal(second.readerMode, "reuse");
   assert.equal(second.tabId, first.tabId);
   assert.equal(chrome.createdTabs.length, 0);
   assert.deepEqual(chrome.updatedTabs.at(-1), [first.tabId, { active: true }]);

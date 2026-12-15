@@ -109,6 +109,7 @@
           requestId: message.requestId,
           source: response.source,
           url: response.url,
+          ...(response.readerContent ? { readerContent: response.readerContent } : {}),
           ...(response.foreground === "manual_required"
             ? { foreground: "manual_required", ...(typeof response.message === "string" ? { message: response.message.slice(0, 512) } : {}) }
             : {}),

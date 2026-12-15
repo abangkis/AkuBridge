@@ -5,6 +5,29 @@ import vm from "node:vm";
 
 const manualMessage = "The post opened in your Native Reader tab. Switch to that window manually.";
 
+test("reader content crosses the worker boundary after the reader has opened", async () => {
+  const worker = fs.readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
+  const binding = { tabId: 7, windowId: 8, readerMode: "tab", url: "about:blank" };
+  const readerContent = { state: "ready", readerMode: "tab", waitMs: 320, attempted: false };
+  const calls = [];
+  const context = { URL, chrome: {}, sourceIds: () => ["x"], sourceForUrl: () => "x", isNativePostUrl: () => true,
+    managedCaptureWindow: { windowIds: async () => [] },
+    readerWindow: { open: async () => { calls.push("open"); return binding; } },
+    waitForReaderContent: async (_, target, url, source) => {
+      assert.equal(target, binding);
+      assert.equal(url, "https://x.com/a/status/1");
+      assert.equal(source, "x");
+      calls.push("probe");
+      return readerContent;
+    } };
+  vm.runInNewContext(worker.slice(worker.indexOf("async function openNativePostInReaderWindow("),
+    worker.indexOf("async function probeSourceFreshness(")), context);
+  const result = await context.openNativePostInReaderWindow("x", "https://x.com/a/status/1");
+  assert.deepEqual(calls, ["open", "probe"]);
+  assert.equal(result.readerContent, readerContent);
+  assert.equal(result.url, "https://x.com/a/status/1");
+});
+
 test("service worker preserves manual foreground status from its reader result", async () => {
   const worker = fs.readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const start = worker.indexOf("async function openNativePostInReaderWindow(");
