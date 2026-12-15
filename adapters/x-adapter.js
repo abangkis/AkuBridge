@@ -145,6 +145,7 @@
       ))
     ),
     feedRootPresent: () => Boolean(document.querySelector("main")),
+    readinessRevealViewports: 4,
     assessReadiness: assessXReadiness,
     captureReadinessRejections: xCaptureReadinessRejections,
     inspectPermalinkWrapper: inspectXPermalinkWrapper,

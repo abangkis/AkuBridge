@@ -351,7 +351,7 @@ test("a reveal rechecks live identity, geometry, focus, route and sender before 
     assert.deepEqual(f.moves, []);
   }
   const { probe, moves } = offscreenFeed();
-  assert.equal(probe.reveal({ deadline: 1 }).moved, false);
+  assert.equal(probe.reveal({ deadline: 1 }).reason, "deadline");
   assert.equal(probe.reveal({}, { id: "fixture", tab: { id: 1 } }).moved, false);
   assert.equal(probe.reveal({}, { id: "other" }).moved, false);
   assert.deepEqual(moves, []);
@@ -866,4 +866,32 @@ test("single-post capture attaches the exact parent from the detail document wit
   const reply = observation.snapshots[0].blocks[0].directContext[0];
   assert.equal(reply.target.id, "67890");
   assert.equal(reply.provenance, "observed_response");
+});
+
+test("X extends a single reveal for distant verified articles and still requires a fresh probe", () => {
+  for (const [top, step] of [[3307, 3283], [3709, 3668]]) {
+    const { probe, moves, tops } = offscreenFeed();
+    tops.fill(5800, 3);
+    tops[5] = top;
+    assert.equal(probe().state, "feed_hydrating");
+    assert.deepEqual({ ...probe.reveal() }, { ok: true, moved: true, reason: "requested",
+      targetTopPx: top, viewportHeightPx: 917, distancePx: step });
+    assert.deepEqual(moves, [step]);
+    assert.equal(probe().state, "feed_ready");
+  }
+});
+
+test("X explains rejected reveal geometry and live state without scrolling", () => {
+  const { probe, moves, tops, cards } = offscreenFeed();
+  tops.fill(5000, 3);
+  assert.deepEqual({ ...probe.reveal() }, { ok: true, moved: false, reason: "too_far", targetTopPx: 5000, viewportHeightPx: 917 });
+  for (const { article } of cards.slice(3)) article.checkVisibility = () => false;
+  assert.equal(probe.reveal().reason, "hidden");
+  for (const { article } of cards.slice(3)) article.isConnected = false;
+  assert.equal(probe.reveal().reason, "detached");
+  probe.document.readyState = "loading";
+  assert.equal(probe.reveal().reason, "state_changed");
+  probe.document.hasFocus = () => true;
+  assert.equal(probe.reveal().reason, "guard_failed");
+  assert.deepEqual(moves, []);
 });

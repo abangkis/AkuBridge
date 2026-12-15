@@ -72,8 +72,14 @@ controllers.
   conservatively spends one scroll, as does `requested`. A rejected ownership
   check (`not_authorized`) or no eligible target (`no_target`) spends none.
   Sources opt in through `readiness.revealCandidate`. The first catch-up round
-  may move a single unfocused managed feed by at most two viewport heights
-  within its existing deadline. Subsequent rounds and shared tabs never use
+  may move a single unfocused managed feed once within its existing deadline.
+  The default cap is two viewport heights. X allows four when two cannot
+  expose the nearest eligible target. The result includes a bounded reason
+  (guard, deadline, state change, invalid viewport, detached, hidden, outside
+  the downward path, too far or requested). When available, targetTopPx
+  measures the target top relative to the viewport (capped at 65535),
+  viewportHeightPx gives the reference height, and
+  distancePx records requested movement, not confirmed displacement. Subsequent rounds and shared tabs never use
   this recovery.
 
 The same classic-script files load in isolated content worlds and are imported

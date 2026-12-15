@@ -113,17 +113,20 @@
       return false;
     }
     if (message?.type === "AKU_BROWSER_REVEAL_READY_CANDIDATE") {
-      let moved = false;
+      let reveal = { moved: false, reason: Date.now() < message.deadline ? "guard_failed" : "deadline" };
       if (_sender?.id && _sender.id === chrome.runtime.id && !_sender.tab && Date.now() < message.deadline &&
           window === window.top && !document.hasFocus() && location.href === message.feedUrl &&
           globalThis.AkuSourceFeedRoutes.matchesManagedFeed(message.source, location.href)) {
         // Recompute the filtered set synchronously in the pinned document.
         // A previous probe cannot supply a selector, element or scroll distance.
+        reveal.reason = "state_changed";
         probeSourceReadiness(message.source, false, false, (adapter, context, candidates) => {
-          if (Date.now() < message.deadline) moved = scrollNextEligibleCandidateIntoView(adapter, context, candidates);
+          reveal = Date.now() < message.deadline
+            ? revealVerifiedCandidate(adapter, context, candidates)
+            : { moved: false, reason: "deadline" };
         });
       }
-      sendResponse({ ok: true, moved });
+      sendResponse({ ok: true, ...reveal });
       return false;
     }
     if (message?.type === "AKU_BROWSER_RECOVER_SOURCE_READINESS") {
@@ -2103,24 +2106,46 @@
     scrollContext.scrollTop += top;
   }
 
-  function scrollNextEligibleCandidateIntoView(adapter, scrollContext, verified = null) {
+  function revealVerifiedCandidate(adapter, scrollContext, verified) {
     const viewport = scrollContext === window
       ? { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
       : scrollContext.getBoundingClientRect();
-    if (verified) {
-      let distance = Infinity;
-      for (const candidate of verified) {
-        if (!candidate.isConnected || (scrollContext !== window && !scrollContext.contains(candidate))) continue;
-        if (candidate.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
-        const style = getComputedStyle(candidate);
-        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
-        const step = capturePolicy.readinessScrollDistance(candidate.getBoundingClientRect(), viewport);
-        if (step > 0) distance = Math.min(distance, step);
+    const height = viewport.bottom - viewport.top;
+    if (!(height > 0)) return { moved: false, reason: "invalid_viewport" };
+    let nearest = Infinity, target = Infinity, distance = Infinity;
+    let reason = "detached";
+    for (const candidate of verified) {
+      if (!candidate.isConnected || (scrollContext !== window && !scrollContext.contains(candidate))) continue;
+      if (reason === "detached") reason = "hidden";
+      if (candidate.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
+      const style = getComputedStyle(candidate);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+      const rect = candidate.getBoundingClientRect();
+      reason = "outside_path";
+      if (!(rect.width > 0 && rect.height > 0 && rect.top >= viewport.bottom &&
+            rect.right > viewport.left && rect.left < viewport.right)) continue;
+      const offset = rect.top - viewport.top;
+      nearest = Math.min(nearest, offset);
+      const step = capturePolicy.readinessScrollDistance(rect, viewport, adapter.readinessRevealViewports);
+      if (step > 0 && offset < target) {
+        target = offset;
+        distance = step;
       }
-      if (!Number.isFinite(distance)) return false;
-      scrollByContext(scrollContext, distance);
-      return true;
     }
+    if (!Number.isFinite(nearest)) return { moved: false, reason };
+    const geometry = {
+      targetTopPx: Math.min(65535, Math.round(Number.isFinite(target) ? target : nearest)),
+      viewportHeightPx: Math.round(height),
+    };
+    if (!Number.isFinite(distance)) return { moved: false, reason: "too_far", ...geometry };
+    scrollByContext(scrollContext, distance);
+    return { moved: true, reason: "requested", ...geometry, distancePx: Math.round(distance) };
+  }
+
+  function scrollNextEligibleCandidateIntoView(adapter, scrollContext) {
+    const viewport = scrollContext === window
+      ? { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
+      : scrollContext.getBoundingClientRect();
     const discovery = adapter.discoverCandidates({ uniqueElements });
     const candidates = uniqueElements(discovery.candidates ?? []);
     const target = candidates.find((candidate) => {

@@ -26,11 +26,16 @@
       sample.candidateRejections?.visibleRejected === sample.visibleStructuralCandidateCount;
   }
 
-  function readinessScrollDistance(rect, viewport) {
+  function readinessScrollDistance(rect, viewport, maxViewports = 2) {
     const height = viewport.bottom - viewport.top;
     if (!(height > 0 && rect.width > 0 && rect.height > 0 && rect.top >= viewport.bottom &&
           rect.right > viewport.left && rect.left < viewport.right)) return 0;
-    const distance = Math.min(2 * height, rect.top - viewport.top - 24);
+    // Preserve the ordinary landing point whenever the short step is sufficient.
+    const limit = maxViewports === 4 ? 4 : 2;
+    const offset = rect.top - viewport.top;
+    const reach = height - Math.min(rect.height, height / 4);
+    const steps = offset <= 2 * height + reach ? 2 : limit;
+    const distance = Math.min(steps * height, offset - 24);
     // Do not move at all if the bounded step cannot expose the candidate.
     return Number.isFinite(distance) && distance > 0 &&
       rect.top - distance <= viewport.bottom - Math.min(rect.height, height / 4) ? distance : 0;

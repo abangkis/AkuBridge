@@ -130,3 +130,37 @@ test("readiness scroll cannot force admission or touch shared tabs", async () =>
     assert.equal(calls.length, ownership === "managed" ? 1 : 0);
   }
 });
+
+test("readiness evidence only retains allowlisted reasons and bounded geometry", async () => {
+  for (const moved of [false, true]) {
+    const scroll = createReadinessScroll(payload, config);
+    await scroll.attempt(sample, 2000, Date.now() + 5000, async (_, reserve) => {
+      reserve();
+      return { ok: true, moved, reason: moved ? "requested" : "too_far", targetTopPx: 3709, viewportHeightPx: 917,
+        distancePx: moved ? 3668 : -1, url: "private" };
+    });
+    assert.equal(scroll.evidence.reason, moved ? "requested" : "too_far");
+    assert.equal(scroll.evidence.targetTopPx, 3709);
+    assert.equal(scroll.evidence.viewportHeightPx, 917);
+    assert.equal(scroll.evidence.distancePx, moved ? 3668 : undefined);
+    assert.equal(scroll.evidence.reserved, moved);
+    assert.equal(scroll.evidence.url, undefined);
+  }
+  const scroll = createReadinessScroll(payload, config);
+  await scroll.attempt(sample, 2000, Date.now() + 5000, async (_, reserve) => {
+    reserve();
+    return { ok: true, moved: false, reason: "private", targetTopPx: 999999, distancePx: "private" };
+  });
+  assert.equal(scroll.evidence.reason, undefined);
+  assert.equal(scroll.evidence.targetTopPx, undefined);
+  assert.equal(scroll.evidence.distancePx, undefined);
+});
+
+test("extended reach is opt-in and bounded even with an invalid adapter limit", () => {
+  const viewport = { top: 0, bottom: 917, left: 0, right: 929 };
+  const rect = { top: 3709, height: 96, width: 566, left: 210, right: 776 };
+  assert.equal(readinessScrollDistance(rect, viewport), 0);
+  assert.equal(readinessScrollDistance(rect, viewport, Infinity), 0);
+  assert.equal(readinessScrollDistance(rect, viewport, 4), 3668);
+  assert.equal(readinessScrollDistance({ ...rect, top: 5000 }, viewport, 4), 0);
+});
