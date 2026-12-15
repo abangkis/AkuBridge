@@ -53,6 +53,7 @@ import {
   shouldRecoverManagedSurface,
   hiddenFeedNeedsRender,
   linkedInStallProbe,
+  linkedInMoveProbe,
 } from "./managed-load-recovery-policy.js";
 import { navigationReadinessOutcome } from "./navigation-readiness-policy.js";
 import {
@@ -2133,6 +2134,10 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   const retryActivation = !isolatedLinkedIn && retryAfterActivationMs &&
     !["feed_ready", "login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(readiness.state);
   const paint = { samples: 0, visible: false };
+  const moveEvidence = readiness.linkedInMove;
+  const timedRecovery = source === "linkedin" && (linkedInMove || retryActivation);
+  const beforeRecoveryMs = timedRecovery ? Date.now() - startedAt : 0;
+  let recoveryMs = 0;
   if (instagramMove || linkedInMove || retryActivation) {
     const beforeMove = readiness.instagramDOMReadiness;
     const during = instagramMove ? { attempts: 0, samples: [] } : null;
@@ -2145,7 +2150,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         return pinnedBefore.feedDocumentId;
       }, instagramMove ? (start, deadline, inWindow) =>
         sampleInstagramPaint(pinnedBefore, during, start, deadline, inWindow) :
-        (_, deadline, inWindow) => sampleLinkedInPaint(pinnedBefore, paint, deadline, inWindow));
+        (start, deadline, inWindow) => sampleLinkedInPaint(pinnedBefore, paint, start, deadline, inWindow));
       trace.recovery = moved ? "moved" : "declined";
       if (moved) {
         tab = moved;
@@ -2163,6 +2168,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       trace.phase = "activation";
       await activate();
     }
+    if (timedRecovery) recoveryMs = Date.now() - startedAt - beforeRecoveryMs;
     trace.phase = "retry_readiness";
     const firstSample = readiness.pageContext?.start;
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs, instagramMove ? {
@@ -2186,6 +2192,18 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   if (options.readinessScroll?.evidence) readiness.candidateScroll = options.readinessScroll.evidence;
   delete readiness.pageContext;
   readiness.waitMs = Date.now() - startedAt;
+  if (source === "linkedin") {
+    readiness.linkedInReadiness = {
+      version: 1,
+      path: linkedInMove ? trace.recovery : retryActivation ? "activation" : "direct",
+      beforeMs: timedRecovery ? beforeRecoveryMs : readiness.waitMs,
+      moveMs: linkedInMove ? recoveryMs : 0,
+      activationMs: retryActivation ? recoveryMs : 0,
+      afterMs: timedRecovery ? readiness.waitMs - beforeRecoveryMs - recoveryMs : 0,
+      ...(linkedInMove && moveEvidence),
+      outcome: readiness.earlyReturn?.reason ?? readiness.state,
+    };
+  }
   const captureReady = isSourceCaptureReady(readiness);
   if (lease.feedDocumentId && (captureReady || (instagramMove && readiness.state === "selector_mismatch"))) {
     await assertTabLease(lease, "readiness");
@@ -2293,13 +2311,16 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
 
 // Paint samples are diagnostic only. The subsequent pinned readiness check
 // must independently confirm visibility after the window is minimized.
-async function sampleLinkedInPaint(lease, paint, deadline, inWindow) {
+async function sampleLinkedInPaint(lease, paint, start, deadline, inWindow) {
   if (!lease?.feedDocumentId || !inWindow() || paint.visible) return;
   const response = await chrome.tabs.sendMessage(lease.tabId, {
     type: "AKU_BROWSER_LINKEDIN_PAINT_SAMPLE", feedUrl: lease.boundUrl, deadline,
   }, { documentId: lease.feedDocumentId });
   if (!inWindow() || !response?.ok || typeof response.visible !== "boolean") return;
   paint.samples++;
+  const elapsed = Math.max(0, Date.now() - start);
+  paint.lastSampleMs = elapsed;
+  if (response.visible) paint.firstVisibleMs ??= elapsed;
   paint.visible ||= response.visible;
 }
 
@@ -2390,6 +2411,7 @@ async function waitForSourceReady(
     timeoutMs, samples: 0, visibleSamples: 0, hiddenSamples: 0, focusedSamples: 0,
     firstSeenMs: {}, last: null,
   } : null;
+  const checkMove = detectHiddenFeed && source === "linkedin" ? linkedInMoveProbe() : null;
   let inPageRecoveryAttempted = false;
   let hiddenSince = null;
   let hiddenSamples = 0;
@@ -2434,9 +2456,14 @@ async function waitForSourceReady(
         hiddenSamples = 0;
       }
     }
-    if (detectHiddenFeed && Date.now() - startedAt >= 1_500 &&
-        Date.now() - startedAt + hiddenMoveReserveMs < timeoutMs &&
-        hiddenFeedNeedsRender({ ...latest, pageContext: { end: latest.pageSample } })) break;
+    if (checkMove) {
+      const elapsed = Date.now() - startedAt;
+      const move = checkMove(latest, elapsed);
+      if (move && elapsed + hiddenMoveReserveMs < timeoutMs) {
+        latest = { ...latest, linkedInMove: move };
+        break;
+      }
+    }
     if (!inPageRecoveryAttempted && latest.recoveryHint?.inPageAction) {
       inPageRecoveryAttempted = true;
       await recoverSourceReadiness(tabId, source, latest).catch(() => null);

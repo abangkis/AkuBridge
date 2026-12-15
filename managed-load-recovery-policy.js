@@ -35,6 +35,33 @@ function suppressedLinkedInSignature(readiness) {
   ]);
 }
 
+// The original 1.5 s gate still handles late or less conclusive redirects.
+// An earlier move requires a fresh run of matching, fully idle samples.
+export function linkedInMoveProbe() {
+  let previous, since, signature;
+  let samples = 0;
+  return (sample, elapsed) => {
+    const reading = { ...sample, pageContext: { end: sample.pageSample } };
+    const current = reading.layout?.samples?.length === reading.selectorCandidateCount
+      ? suppressedLinkedInSignature(reading) : null;
+    if (!current || current !== signature || elapsed < previous || elapsed - previous > 500) {
+      since = elapsed;
+      samples = 0;
+    }
+    signature = current;
+    previous = elapsed;
+    if (current) samples++;
+    const stableMs = elapsed - since;
+    if (elapsed >= 1_500 && hiddenFeedNeedsRender(reading)) {
+      return { trigger: "standard", samples, stableMs };
+    }
+    if (elapsed >= 750 && samples >= 3 && stableMs >= 500) {
+      return { trigger: "stable_hidden", samples, stableMs };
+    }
+    return null;
+  };
+}
+
 // A single sign of progress or missing evidence restores the ordinary timeout.
 // Budget starts at the first readiness wait, stability starts after the move.
 export function linkedInStallProbe(before, startedAt) {

@@ -549,6 +549,12 @@ proof, wait, activation, and mutation without exposing raw fingerprints.
 
 Gate 0B.3 may perform one additional bounded capture from a round-one frontier supplied by AkuSidecar. The first follow-up snapshot must match a prior permalink or normalized-text anchor; fresh-content activation is disabled and the pre-follow-up position is restored. For LinkedIn's virtualized feed, AkuSidecar resumes from the preceding observed overlap checkpoint before advancing beyond the prior frontier.
 
+A newly opened isolated LinkedIn feed may move once after 750 ms of
+readiness polling if at least three matching fully suppressed, idle probes
+span 500 ms or more. A gap over 500 ms resets the streak. The existing
+1.5-second gate handles other qualifying hidden redirects. Neither gate
+changes focus policy, the 300 ms paint window or the total readiness budget.
+
 After a confirmed move of a new isolated LinkedIn tab, a negative paint
 sample and unchanged, fully suppressed candidates can end the readiness
 wait early. This requires at least 7 seconds total and 3 seconds of stable

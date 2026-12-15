@@ -312,3 +312,19 @@ of an initial delivery after at least one scroll. Only same_card stops early
 be covered by an already captured, complete card with a verified identity.
 A new candidate, loading, ambiguous geometry or incomplete evidence keeps
 the planned scroll. Early stops do not advertise a continuation checkpoint.
+
+## LinkedIn readiness timing
+
+Read linkedInReadiness version 1 from observation coverage or the readiness
+object of a source_readiness_failed error. beforeMs + moveMs + activationMs
++ afterMs equals sourceReadinessWaitMs (waitMs on failure). Direct paths
+charge the entire wait to beforeMs. The moved and declined paths count
+document checks and the recovery attempt in moveMs. The activation path
+measures the retry activation separately. The trigger is stable_hidden or
+standard. samples and stableMs describe the matching pre-move streak.
+
+linkedInPaint.lastSampleMs and firstVisibleMs are response offsets from
+the start of the paint window, already included in moveMs. Missing samples
+do not prove invisibility. Paint cannot authorize capture. The outcome
+retains the final readiness state or persistent_hidden_feed on early exit.
+No URL, DOM content, signature or tab identifier is added.

@@ -990,6 +990,8 @@
         ],
         sourceReadinessState: payload.sourceReadiness?.state ?? null,
         sourceReadinessWaitMs: payload.sourceReadiness?.waitMs ?? 0,
+        ...(source === "linkedin" && payload.sourceReadiness?.linkedInReadiness
+          ? { linkedInReadiness: payload.sourceReadiness.linkedInReadiness } : {}),
         ...(source === "linkedin" && payload.sourceReadiness?.linkedInPaint
           ? { linkedInPaint: payload.sourceReadiness.linkedInPaint } : {}),
         ...(payload.sourceReadiness?.candidateScroll && {

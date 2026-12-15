@@ -7,7 +7,7 @@ import { chooseSourceTab, expectedFeedUrl, isCanonicalFeedUrl } from "../source-
 import { planCaptureVisibility } from "../capture-visibility-policy.js";
 import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createTabLease, validateTabLease } from "../bridge-runtime-policy.js";
-import { hiddenFeedNeedsRender, linkedInStallProbe } from "../managed-load-recovery-policy.js";
+import { hiddenFeedNeedsRender, linkedInMoveProbe, linkedInStallProbe } from "../managed-load-recovery-policy.js";
 import { createCaptureSurfaceReporter } from "../capture-surface-reporting.js";
 
 function suppressedFeed() {
@@ -43,11 +43,11 @@ const ready = { runtimeRevision: "test", adapterVersion: "test", state: "feed_re
   feedRootPresent: true, visibleSelectorCandidateCount: 2, visualHydrationReady: true };
 
 test("only an eligible isolated feed can end the initial wait early for recovery", async () => {
-  for (const [detectHiddenFeed, appears, expected] of [[true, 0, 1500], [true, 2000, 2000], [false, 0, 3000]]) {
+  for (const [detectHiddenFeed, appears, expected] of [[true, 0, 750], [true, 2000, 2000], [false, 0, 3000]]) {
     let now = 0;
     const { pageContext, ...evidence } = suppressedFeed();
     const context = vm.createContext({
-      hiddenFeedNeedsRender,
+      hiddenFeedNeedsRender, linkedInMoveProbe,
       Date: { now: () => now },
       delay: async ms => { now += ms; },
       probeSourceReadiness: async () => now < appears ? { state: "page_shell" } :
@@ -119,11 +119,11 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
   assert.equal(attempts, 1);
 });
 
-async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, paint = true, update = () => ({}) }) {
+async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, decline = false, paint = true, update = () => ({}) }) {
   let now = 0, moves = 0, pins = 0, activations = 0;
   const { pageContext, ...hidden } = suppressedFeed();
   const context = vm.createContext({
-    sourceDefinition, sourceHydrationTimeout, createTabLease, hiddenFeedNeedsRender, linkedInStallProbe,
+    sourceDefinition, sourceHydrationTimeout, createTabLease, hiddenFeedNeedsRender, linkedInMoveProbe, linkedInStallProbe,
     Date: { now: () => now }, delay: async ms => { now += ms; },
     chrome: { tabs: {
       query: async () => [feed],
@@ -162,6 +162,7 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
       restoreFocus: async () => {},
       recoverHiddenFeed: async (pin, sample) => {
         moves++;
+        if (decline) return null;
         await pin(feed);
         if (sample) await sample(now, now + 300, () => true);
         now += 300;
@@ -318,4 +319,72 @@ test("Hidden, stale or navigated LinkedIn feeds cannot pass the reuse gate", asy
     { status: "loading" }, { pendingUrl: "https://www.linkedin.com/feed/" }]) {
     await assert.rejects(scenario({ read: () => ({ ...feed, ...change }) }).run(), /managed fallback/);
   }
+});
+
+test("P6a: require three consistent probes across 500 ms and a 750 ms minimum", () => {
+  const before = suppressedFeed();
+  const sample = { ...before, pageSample: before.pageContext.end };
+  const check = linkedInMoveProbe();
+  assert.equal(check(sample, 250), null);
+  assert.equal(check(sample, 500), null);
+  assert.deepEqual(check(sample, 750), { trigger: "stable_hidden", samples: 3, stableMs: 500 });
+  for (const change of [
+    { loadingIndicator: true }, { pageSample: null }, { visibleStructuralCandidateCount: 1 },
+    { structuralCandidateCount: 6 }, { layout: { ...before.layout, complete: false } },
+    { layout: { ...before.layout, samples: before.layout.samples.slice(1) } },
+    { layout: { ...before.layout, samples: before.layout.samples.map(s => ({ ...s, busy: true })) } },
+  ]) {
+    const testProbe = linkedInMoveProbe();
+    for (const at of [0, 250, 500, 750, 1000]) {
+      assert.equal(testProbe(at === 750 ? { ...sample, ...change } : sample, at), null);
+    }
+  }
+  const gap = linkedInMoveProbe();
+  for (const at of [0, 250, 900, 1150]) assert.equal(gap(sample, at), null);
+  assert.equal(gap(sample, 1400).trigger, "stable_hidden");
+});
+
+test("P6a: a busy candidate keeps the ordinary threshold and visible content wins", async () => {
+  const layout = suppressedFeed().layout;
+  layout.samples[0].busy = true;
+  const busy = await exerciseColdFeed({ hiddenAt: 0, update: () => ({ layout }) });
+  assert.equal(busy.result.readiness.linkedInReadiness.beforeMs, 1500);
+  assert.equal(busy.result.readiness.linkedInReadiness.trigger, "standard");
+  const visible = await exerciseColdFeed({ hiddenAt: 0, visibleAt: 750 });
+  assert.equal(visible.moves, 0);
+  assert.equal(visible.result.readiness.linkedInReadiness.path, "direct");
+});
+
+test("P6c: readiness spans reconcile on direct, moved, delayed and failed feeds", async () => {
+  for (const [options, path, before, move, after] of [
+    [{ visibleAt: 250 }, "direct", 250, 0, 0],
+    [{}, "moved", 750, 300, 0],
+    [{ renderOnMove: false, visibleAt: 2050 }, "moved", 750, 300, 1000],
+    [{ renderOnMove: false, paint: false }, "moved", 750, 300, 6000],
+  ]) {
+    const run = await exerciseColdFeed({ hiddenAt: 0, ...options });
+    const readiness = run.result?.readiness ?? run.failure.details.readiness;
+    const t = readiness.linkedInReadiness;
+    assert.deepEqual([t.path, t.beforeMs, t.moveMs, t.afterMs], [path, before, move, after]);
+    assert.equal(t.beforeMs + t.moveMs + t.activationMs + t.afterMs, readiness.waitMs);
+    assert.equal(t.outcome, run.failure ? "persistent_hidden_feed" : "feed_ready");
+    if (path === "moved") {
+      assert.equal(t.trigger, "stable_hidden");
+      assert.equal(readiness.linkedInPaint.lastSampleMs, 0);
+      assert.equal(readiness.linkedInPaint.firstVisibleMs, options.paint === false ? undefined : 0);
+    }
+  }
+});
+
+test("P6c: a declined move keeps the original deadline without claiming a render", async () => {
+  const run = await exerciseColdFeed({ hiddenAt: 0, decline: true, renderOnMove: false });
+  const r = run.failure.details.readiness;
+  assert.equal(run.moves, 1);
+  assert.equal(run.now, 18000);
+  assert.equal(r.linkedInReadiness.path, "declined");
+  assert.equal(r.linkedInReadiness.beforeMs, 750);
+  assert.equal(r.linkedInReadiness.afterMs, 17250);
+  assert.equal(r.linkedInPaint.samples, 0);
+  assert.equal(r.linkedInPaint.firstVisibleMs, undefined);
+  assert.equal(r.earlyReturn, undefined);
 });

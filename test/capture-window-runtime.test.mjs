@@ -23,7 +23,7 @@ import { chooseSourceTab, expectedFeedUrl, isCanonicalFeedUrl } from "../source-
 import { planCaptureVisibility } from "../capture-visibility-policy.js";
 import { captureRequiresVisualHydration } from "../capture-readiness-policy.js";
 import { createCaptureSurfaceReporter } from "../capture-surface-reporting.js";
-import { hiddenFeedNeedsRender } from "../managed-load-recovery-policy.js";
+import { hiddenFeedNeedsRender, linkedInMoveProbe } from "../managed-load-recovery-policy.js";
 import { createRetainedOperationFixture } from "./helpers/capture-surface-reporting-fixture.mjs";
 import { captureSurfacePolicyIdentity } from "../capture-surface-policy.js";
 let backgroundFocusViolations = 0;
@@ -2538,7 +2538,7 @@ for (const [context, original] of [["chrome", "normal"], ["external", "minimized
     let probes = 0;
     chrome.scripting = { executeScript: async () => [{ frameId: 0, result: true, documentId: "stable" }] };
     const prepared = await adaptiveRound(chrome, "linkedin", 1, "batch", {
-      hiddenFeedNeedsRender,
+      hiddenFeedNeedsRender, linkedInMoveProbe,
       bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
       waitForTabComplete: async id => {
         const { windowId } = await chrome.tabs.get(id);
@@ -2645,7 +2645,7 @@ test("Adaptive failure reports the move and final hidden state before failure wi
       payload: { browserAdapter: "aku-bridge", source: "linkedin", captureLeaseId: "batch" } }),
     commandGuard: { begin: () => true, finish: () => order.push("finish") },
     captureWithSourceTabRecovery: () => adaptiveRound(chrome, "linkedin", 1, "batch", {
-      ...reporter, hiddenFeedNeedsRender, sourceLabel: () => "LinkedIn",
+      ...reporter, hiddenFeedNeedsRender, linkedInMoveProbe, sourceLabel: () => "LinkedIn",
       bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
       shouldUseInstagramStructuredFeedFallback: () => false,
       waitForTabComplete: async id => {
