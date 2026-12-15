@@ -555,14 +555,14 @@
       : Promise.resolve(null);
 
     const plan = capturePolicy.normalizeCapturePlan(payload);
+    const delivery = source === "linkedin" ? capturePolicy.deliveryWindow(payload) : null;
     const snapshotPlan = source === "x" && ["recapture_media", "capture_single_post"].includes(payload.mode)
       ? { ...plan, recaptureTarget: payload.targetUrl ?? "" }
-      : plan;
+      : delivery ? { ...plan, recoveryHistory: new WeakMap() } : plan;
     const captureVisibilityMode =
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
-    const delivery = source === "linkedin" ? capturePolicy.deliveryWindow(payload) : null;
     const timing = delivery ? linkedInCaptureTiming(startedAt) : null;
     const operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
@@ -1060,15 +1060,17 @@
       endSettle(start) { settleMs += elapsed() - start; },
       beginSnapshot() {
         const start = elapsed();
-        let permalinkStart, permalinkMs = 0, permalinkCandidates = 0;
+        let permalinkStart, permalinkMs = 0, permalinkCandidates = 0, reused = 0;
         return {
           beginPermalinks() { permalinkStart = elapsed(); },
-          endPermalinks(count) {
+          endPermalinks(count, reusedCount = 0) {
+            reused = reusedCount;
             permalinkMs = elapsed() - permalinkStart;
             permalinkCandidates = count;
           },
           finish(newCandidates) {
-            snapshots.push({ snapshotMs: elapsed() - start, permalinkMs, permalinkCandidates, newCandidates });
+            snapshots.push({ snapshotMs: elapsed() - start, permalinkMs, permalinkCandidates, newCandidates,
+              ...(reused ? { reusedPermalinks: reused } : {}) });
           },
         };
       },
@@ -1177,10 +1179,12 @@
       recoveryCandidates,
       operationDeadlineAtMs,
       { findPermalinkDetails, waitForValue, isVisibleInViewport,
+        recoveryHistory: payload.recoveryHistory, snapshotIndex, scrollRoot: scrollContext,
         diagnosticMenuTracker, diagnosticScrollRoot: scrollContext, diagnosticSnapshotIndex: snapshotIndex,
         diagnosticCandidateIndex: container => selectorCandidates.indexOf(container) },
     ) ?? new WeakMap());
-    timingSample?.endPermalinks(recoveryCandidates.length);
+    timingSample?.endPermalinks(recoveryCandidates.length,
+      recoveryCandidates.filter(node => recoveredPermalinks.get(node)?.reused).length);
     reportProgress("permalink_recovery_completed", { source });
 
     const blocks = [];

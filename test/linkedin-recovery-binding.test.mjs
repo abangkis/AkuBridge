@@ -312,3 +312,64 @@ test('Windowed production extraction rejects stale recovery before binding text 
   s.state.author = mixed.author; s.state.text = mixed.text;
   assert.equal(extract(), null);
 });
+
+async function adjacentSnapshot() {
+  const s = scenario({ embed: true });
+  s.helpers.recoveryHistory = new WeakMap();
+  s.helpers.snapshotIndex = 0;
+  s.helpers.scrollRoot = { contains: node => node === s.button, clientTop: 0,
+    getBoundingClientRect: () => ({ top: 45 }) };
+  assert.equal((await s.recover()).url, joel.permalink);
+  s.helpers.snapshotIndex++;
+  s.button.getBoundingClientRect = () => ({ bottom: -5, width: 32, height: 32 });
+  return s;
+}
+
+test("P5b: a verified adjacent owner keeps its link without reopening an offscreen menu", async () => {
+  const s = await adjacentSnapshot();
+  const clicks = s.state.menuClicks;
+  const result = await s.recover();
+  assert.equal(result.reused, true);
+  assert.equal(result.url, joel.permalink);
+  assert.equal(s.adapter.validateRecoveredPermalink(s.container, result), true);
+  assert.equal(s.state.menuClicks, clicks);
+  s.state.text = mixed.text;
+  assert.equal(s.adapter.validateRecoveredPermalink(s.container, result), false);
+});
+
+test("P5b: offscreen reuse requires the same command, owner, route, geometry and identity", async () => {
+  for (const change of [
+    s => { s.helpers.recoveryHistory = new WeakMap(); },
+    s => { s.helpers.snapshotIndex++; },
+    s => { s.state.text = mixed.text; },
+    s => { s.state.author = mixed.author; },
+    s => { s.location.href += "?other"; },
+    s => { s.container.getAttribute = name => name === "data-urn" ? "urn:li:share:7526896755959910400" : null; },
+    s => { s.button.getBoundingClientRect = () => ({ bottom: 1, width: 32, height: 32 }); },
+    s => { s.button.getBoundingClientRect = () => ({ bottom: 1200, width: 32, height: 32 }); },
+    s => { s.helpers.scrollRoot = null; },
+  ]) {
+    const s = await adjacentSnapshot();
+    change(s);
+    const clicks = s.state.menuClicks;
+    assert.equal((await s.recover()).reused, undefined);
+    assert.ok(s.state.menuClicks > clicks);
+  }
+});
+
+test("P5b: the same absent menu spends its polling budget only without a verified binding", async () => {
+  for (const enabled of [false, true]) {
+    const s = await adjacentSnapshot();
+    if (!enabled) delete s.helpers.recoveryHistory;
+    let waited = 0;
+    s.button.click = () => {};
+    s.helpers.waitForValue = async (read, count, ms) => {
+      for (let i = 0; i < count; i++) { const value = read(); if (value) return value; waited += ms; }
+      return null;
+    };
+    const result = await s.recover();
+    assert.equal(result.url, enabled ? joel.permalink : null);
+    if (enabled) assert.equal(waited, 0);
+    else assert.ok(waited >= 1100 && waited <= 1200);
+  }
+});

@@ -711,6 +711,17 @@
     return !nativeID || nativeID === linkedinPlatformIdFromCandidates([proof.url]);
   }
 
+  // Only a control scrolled completely past both upper edges can use an
+  // adjacent snapshot's proof. Unknown geometry keeps ordinary recovery.
+  function aboveRecoveryViewport(button, root) {
+    try {
+      const rect = button.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0 && rect.bottom <= 0)) return false;
+      if (root === window) return true;
+      return root?.contains(button) && rect.bottom <= root.getBoundingClientRect().top + root.clientTop;
+    } catch { return false; }
+  }
+
   async function recoverLinkedInPermalinks(containers, operationDeadlineAtMs, helpers) {
     const recovered = new WeakMap();
     const snapshotDeadlineAtMs = Math.min(Date.now() + 5_000,
@@ -771,6 +782,17 @@
           if (priorRecoveryMenus?.length && result.blockerDiagnostic) result.blockerDiagnostic.priorRecoveryMenus = priorRecoveryMenus;
         }
         catch { /* Diagnostic reads cannot change the independently blocked operation. */ }
+        recovered.set(container, result);
+        continue;
+      }
+      const prior = helpers.recoveryHistory?.get(container);
+      const proof = prior && permalinkRecoveryOwners.get(prior.result);
+      if (proof && prior.index === helpers.snapshotIndex - 1 &&
+          aboveRecoveryViewport(owner.button, helpers.scrollRoot) &&
+          recoveryOwnerMatches(proof.owner) && validateLinkedInRecoveredPermalink(container, prior.result)) {
+        // Do not copy the preceding click's diagnostics or chain reused proofs.
+        const result = { url: proof.url, source: prior.result.source, reason: "", reused: true };
+        permalinkRecoveryOwners.set(result, proof);
         recovered.set(container, result);
         continue;
       }
@@ -874,8 +896,10 @@
         const result = evidence?.url && surfaceEvidence?.url === evidence.url && ownerCurrent()
           ? { url: evidence.url, source: evidence.source, reason: "" }
           : unavailable("No fresh, unambiguous native URN was bound to this post interaction.");
-        if (result.url) permalinkRecoveryOwners.set(result, { owner, url: result.url });
-        else {
+        if (result.url) {
+          permalinkRecoveryOwners.set(result, { owner, url: result.url });
+          helpers.recoveryHistory?.set(container, { index: helpers.snapshotIndex, result });
+        } else {
           if (evidence || observation?.evidence) reject("revalidation", "binding_or_evidence_changed");
           noteFailure(result, container, diagnosticCandidateIndex, stage, reason, visibility);
         }

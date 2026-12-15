@@ -299,3 +299,9 @@ Queueing and Sidecar processing are outside this interval.
   discovered keys before Sidecar continuity filtering. No post data is copied.
 
 Readiness failures before an observation retain the existing failure details.
+
+For LinkedIn v2, a snapshot may report reusedPermalinks within permalinkCandidates.
+Only the immediately preceding snapshot of this command may supply a verified
+link when the same control has moved above both the window and scroll root.
+The proof is revalidated and never serialized. A reused link does not carry
+old menu diagnostics or seed another reuse.
