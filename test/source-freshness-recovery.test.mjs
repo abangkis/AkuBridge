@@ -215,3 +215,27 @@ function fakeClock() {
     delay: async (milliseconds) => { value += milliseconds; },
   };
 }
+
+test("LinkedIn shortens only a stable newly opened managed feed", async () => {
+  const sample = probe("linkedin", { visibility: "hidden" });
+  const feed = { ...sample, visibleCandidateCount: 2, strategy: { ...sample.strategy,
+    version: "linkedin-freshness-v3", stableNewFeedMs: 1500, wakeObservationMs: 4000, probeIntervalMs: 250 } };
+  const check = (samples, options) => checkNewFeed(samples, { source: "linkedin", ...options });
+  const result = await check([feed]);
+  assert.equal(result.evidence, "stable_new_feed");
+  assert.equal(result.waitMs, 1500);
+  assert.equal(result.probeCount, 7);
+  assert.equal(result.feedMutation, false);
+  for (const change of [{ visibleCandidateCount: 1 }, { documentVisibility: "visible" },
+    { scrollY: 20 }, { feedFingerprint: "" }, { pendingContentDetected: undefined }]) {
+    assert.equal((await check([feed, { ...feed, ...change }, feed])).waitMs, 4000);
+  }
+  assert.equal((await check([feed], { managedFeedReady: false })).waitMs, 4000);
+  assert.equal((await check([feed], { opened: false, backgroundAtDispatch: true })).waitMs, 4000);
+  assert.equal((await check([feed], { acquisitionRound: 2 })).outcome, "follow_up_preserved");
+  const before = Array(6).fill(feed);
+  assert.equal((await check([...before, { ...feed, feedFingerprint: "feed-b" }])).outcome,
+    "feed_changed_after_wake");
+  await assert.rejects(check([...before, { ...feed, pendingContentDetected: true }]),
+    { code: "freshness_unavailable" });
+});

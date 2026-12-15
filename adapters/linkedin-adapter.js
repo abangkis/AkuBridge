@@ -106,7 +106,7 @@
       primaryIdentity: linkedinFreshnessPrimaryIdentity,
     }),
     freshness: Object.freeze({
-      version: "linkedin-freshness-v2",
+      version: "linkedin-freshness-v3",
       verification: Object.freeze({
         enabled: true,
         version: "linkedin-worker-freshness-v1",
@@ -114,6 +114,7 @@
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,
       wakeObservationMs: 4_000,
+      stableNewFeedMs: 1_500,
       probeIntervalMs: 250,
       revealSupported: true,
       revealObservationMs: 12_000,

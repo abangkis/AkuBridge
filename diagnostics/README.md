@@ -279,3 +279,23 @@ inside the viewport using character range centers. It excludes controls,
 caps work at 128 text nodes and 4096 code points, and cannot detect
 occluding overlays. Check completeness and truncation before comparing
 samples. No text, selectors, URLs or rectangles are included in the report.
+
+## LinkedIn adapter v2 capture timing
+
+Successful observations carry numeric `coverage.linkedInTiming` version 1 per
+delivery. Use the current command duration, never cumulative adapterFrame.browserMs.
+The command starts before tab preparation and ends before observation submission.
+Queueing and Sidecar processing are outside this interval.
+
+- commandMs = sourceReadinessWaitMs + sourceFreshness.waitMs + elapsedMs + otherWorkerMs.
+  The three existing fields are siblings in coverage. The residual includes tab
+  lifecycle, transport and any earlier recovery work. Missing or inconsistent
+  spans leave otherWorkerMs null.
+- elapsedMs = sum(snapshotMs) + settleMs + otherContentMs. Settle time measures
+  actual delays after scroll requests. The remaining content time includes
+  setup, continuation handling and restoration.
+- snapshots follow capture order. Each snapshotMs **includes** permalinkMs.
+  permalinkCandidates counts recovery inputs. newCandidates counts newly
+  discovered keys before Sidecar continuity filtering. No post data is copied.
+
+Readiness failures before an observation retain the existing failure details.

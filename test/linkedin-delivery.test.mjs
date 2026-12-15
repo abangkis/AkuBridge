@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { linkedInDeliveryFrame } from "../capture-observation-policy.js";
+import { linkedInCommandTiming, linkedInDeliveryFrame } from "../capture-observation-policy.js";
 
 const context = vm.createContext({ URL });
 vm.runInContext(readFileSync(new URL("../bounded-capture-policy.js", import.meta.url), "utf8"), context);
@@ -49,4 +49,12 @@ test("D4: a duplicate leaves the last slot available for new evidence", () => {
   assert.deepEqual(ledger.take([post, plain, other, { platformId: "third" }]), [post, plain, other]);
   assert.equal(ledger.discovered, 2);
   assert.equal(ledger.full(), true);
+});
+
+test("P5: worker timing uses command-local spans and leaves unknown residuals unset", () => {
+  const coverage = { sourceReadinessWaitMs: 2400, sourceFreshness: { waitMs: 1550 }, elapsedMs: 6500,
+    adapterFrame: { browserMs: 26100 }, linkedInTiming: { settleMs: 2800 } };
+  assert.deepEqual(linkedInCommandTiming(coverage, 12000), { commandMs: 12000, otherWorkerMs: 1550 });
+  assert.equal(linkedInCommandTiming(coverage, 10000).otherWorkerMs, null);
+  assert.equal(linkedInCommandTiming({ ...coverage, sourceFreshness: {} }, 12000).otherWorkerMs, null);
 });

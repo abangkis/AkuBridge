@@ -134,3 +134,34 @@ test("D5: another document cannot use a checkpoint, and a consumed checkpoint ca
   await f.follow(() => [native]);
   await assert.rejects(f.follow(() => [native]), e => e.continuation.reason === "checkpoint_missing");
 });
+
+test("P5: snapshot timing is nested, counts new keys and records actual settling", async () => {
+  const { context, payload } = fixture();
+  let clock = 0;
+  context.performance = { now: () => clock };
+  context.delay = async ms => { clock += ms + 3; };
+  context.restoreScrollContext = async () => { clock += 12; return true; };
+  context.captureVisibleSnapshot = async (...args) => {
+    const sample = args.at(-1);
+    clock += 10;
+    sample.beginPermalinks();
+    clock += 25;
+    sample.endPermalinks(1);
+    clock += 15;
+    return { blocks: [native], qualityReports: [], scrollY: 0 };
+  };
+  const { coverage } = await context.collectBoundedObservation(payload);
+  const t = coverage.linkedInTiming;
+  assert.equal(coverage.elapsedMs, 265);
+  assert.deepEqual(JSON.parse(JSON.stringify(t)), {
+    version: 1, settleMs: 153, otherContentMs: 12, snapshots: [
+      { snapshotMs: 50, permalinkMs: 25, permalinkCandidates: 1, newCandidates: 1 },
+      { snapshotMs: 50, permalinkMs: 25, permalinkCandidates: 1, newCandidates: 0 },
+    ],
+  });
+  const limited = await context.collectBoundedObservation({ ...payload,
+    adapterDelivery: { ...payload.adapterDelivery, remainingKeys: 1 } });
+  assert.equal(limited.coverage.linkedInTiming.snapshots.length, 1);
+  assert.equal(limited.coverage.linkedInTiming.settleMs, 0);
+  assert.equal(limited.coverage.elapsedMs, 62);
+});

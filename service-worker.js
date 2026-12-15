@@ -23,6 +23,7 @@ import { shouldRetrySourceTab } from "./tab-recovery-policy.js";
 import {
   emptyCaptureDiagnostics,
   linkedInDeliveryFrame,
+  linkedInCommandTiming,
   observationEvidenceBlockCount,
 } from "./capture-observation-policy.js";
 import {
@@ -821,8 +822,15 @@ async function dispatchRun(message) {
     const observation = await captureWithSourceTabRecovery(command);
     if (command.payload.adapterGrant) {
       const now = Date.now();
-      const frame = linkedInDeliveryFrame(command.payload, observation, Math.max(0, now - captureStarted), now);
-      if (frame) observation.coverage.adapterFrame = frame;
+      const commandMs = Math.max(0, now - captureStarted);
+      const frame = linkedInDeliveryFrame(command.payload, observation, commandMs, now);
+      if (frame) {
+        const { coverage } = observation;
+        coverage.adapterFrame = frame;
+        if (coverage.linkedInTiming?.version === 1) {
+          Object.assign(coverage.linkedInTiming, linkedInCommandTiming(coverage, commandMs));
+        }
+      }
     }
     submitting = true;
     await postBridgeResult(

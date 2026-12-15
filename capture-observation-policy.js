@@ -33,6 +33,18 @@ export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   return { version: 2, grantId: grant.grantId, seq: delivery.seq, browserMs, stop };
 }
 
+// Each command has its own clock. The frame's browserMs also includes prior deliveries.
+export function linkedInCommandTiming(coverage, commandMs) {
+  const readinessMs = coverage.sourceReadinessWaitMs;
+  const freshnessMs = coverage.sourceFreshness?.waitMs;
+  const contentMs = coverage.elapsedMs;
+  if (![commandMs, readinessMs, freshnessMs, contentMs].every(ms => Number.isSafeInteger(ms) && ms >= 0)) {
+    return { commandMs, otherWorkerMs: null };
+  }
+  const residual = commandMs - readinessMs - freshnessMs - contentMs;
+  return { commandMs, otherWorkerMs: residual >= 0 ? residual : null };
+}
+
 export function emptyCaptureDiagnostics(observation) {
   const coverage = observation?.coverage ?? {};
   const latestSnapshot = (observation?.snapshots ?? []).at(-1) ?? {};

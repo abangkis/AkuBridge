@@ -563,6 +563,7 @@
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
     const delivery = source === "linkedin" ? capturePolicy.deliveryWindow(payload) : null;
+    const timing = delivery ? linkedInCaptureTiming(startedAt) : null;
     const operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
       plan.captureTimeoutMs - CAPTURE_DEADLINE_RESERVE_MS,
@@ -649,6 +650,7 @@
         }
         recovery?.guard();
         assertNoXAccessChallenge(source);
+        const sample = timing?.beginSnapshot();
         reportProgress("snapshot_started", { source, snapshotIndex: index });
         const {
           xRecaptureSelection: selection,
@@ -667,6 +669,7 @@
           reportProgress,
           index,
           diagnosticMenuTracker,
+          sample,
         );
         if (selection) xRecaptureSelection = selection;
         snapshot.index = index;
@@ -691,6 +694,7 @@
         } else {
           snapshot.newCandidateCount = capturePolicy.countNewCandidates(snapshot.blocks, uniqueCandidates);
         }
+        sample?.finish(snapshot.newCandidateCount);
         snapshots.push(snapshot);
         linkedinRecoveryBlockers.push(...recoveryBlockers.slice(0, 8 - linkedinRecoveryBlockers.length));
         linkedinPermalinkRecoveryFailures.push(...recoveryFailures.slice(0, 8 - linkedinPermalinkRecoveryFailures.length));
@@ -735,7 +739,9 @@
           milliseconds: plan.scrollSettleMs,
           strategy: advancedToNextCandidate ? "next_candidate" : "viewport",
         });
+        const settling = timing?.elapsed();
         await delay(plan.scrollSettleMs);
+        timing?.endSettle(settling);
         const delta = Math.round(readScrollPosition(scrollContext).y - beforeScrollY);
         if (Math.abs(delta) < 2) {
           scrollStopReason = "no_movement";
@@ -916,7 +922,7 @@
         finalScrollY,
         restoreAttempted,
         restored,
-        elapsedMs: Math.round(performance.now() - startedAt),
+        ...(timing ? timing.finish() : { elapsedMs: Math.round(performance.now() - startedAt) }),
         notes: [
           `${snapshots.length} visible viewport snapshot(s).`,
           "No claim of full-feed coverage.",
@@ -1044,6 +1050,36 @@
     };
   }
 
+  // Round boundaries on one monotonic clock so nested spans cannot double count.
+  function linkedInCaptureTiming(startedAt) {
+    const elapsed = () => Math.round(performance.now() - startedAt);
+    const snapshots = [];
+    let settleMs = 0;
+    return {
+      elapsed,
+      endSettle(start) { settleMs += elapsed() - start; },
+      beginSnapshot() {
+        const start = elapsed();
+        let permalinkStart, permalinkMs = 0, permalinkCandidates = 0;
+        return {
+          beginPermalinks() { permalinkStart = elapsed(); },
+          endPermalinks(count) {
+            permalinkMs = elapsed() - permalinkStart;
+            permalinkCandidates = count;
+          },
+          finish(newCandidates) {
+            snapshots.push({ snapshotMs: elapsed() - start, permalinkMs, permalinkCandidates, newCandidates });
+          },
+        };
+      },
+      finish() {
+        const elapsedMs = elapsed();
+        const otherContentMs = elapsedMs - settleMs - snapshots.reduce((sum, s) => sum + s.snapshotMs, 0);
+        return { elapsedMs, linkedInTiming: { version: 1, snapshots, settleMs, otherContentMs } };
+      },
+    };
+  }
+
   async function hydratePersistentAvatarEvidence(
     containers,
     operationDeadlineAtMs,
@@ -1088,6 +1124,7 @@
     reportProgress = updateCaptureProgress,
     snapshotIndex = null,
     diagnosticMenuTracker = null,
+    timingSample = null,
   ) {
     assertNoXAccessChallenge(source);
     const capturedAt = new Date().toISOString();
@@ -1131,6 +1168,7 @@
       );
     }
 
+    timingSample?.beginPermalinks();
     reportProgress("permalink_recovery_started", { source });
     const recoveryCandidates = adapter.resolvePostIdentity
       ? boundedContainers.filter(container => adapter.resolvePostIdentity(container).status === "missing")
@@ -1142,6 +1180,7 @@
         diagnosticMenuTracker, diagnosticScrollRoot: scrollContext, diagnosticSnapshotIndex: snapshotIndex,
         diagnosticCandidateIndex: container => selectorCandidates.indexOf(container) },
     ) ?? new WeakMap());
+    timingSample?.endPermalinks(recoveryCandidates.length);
     reportProgress("permalink_recovery_completed", { source });
 
     const blocks = [];
