@@ -25,8 +25,23 @@ function fixture(sample, mode = "window") {
       return [{ result: state, documentId: id }];
     } },
   };
-  return { retries, api, run: () => waitForReaderContent(api, binding, url, "x", () => now, async ms => { now += ms; }) };
+  return { retries, api, run: current => waitForReaderContent(api, binding, url, "x", {
+    clock: () => now, sleep: async ms => { now += ms; }, current,
+  }) };
 }
+
+test("a newer click during the last blank probe prevents recovery even for the same document", async () => {
+  const f = fixture(() => ({ state: "blank" }));
+  let current = true, probes = 0;
+  const inspect = f.api.scripting.executeScript;
+  f.api.scripting.executeScript = async request => {
+    const result = await inspect(request);
+    if (++probes === 15) current = false;
+    return result;
+  };
+  assert.equal((await f.run(() => current)).state, "left");
+  assert.deepEqual(f.retries, []);
+});
 
 test("foreground alone does not confirm content, including on reused tabs", async () => {
   for (const mode of ["reuse", "window", "tab"]) {

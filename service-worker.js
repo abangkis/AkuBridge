@@ -2666,13 +2666,16 @@ async function openNativePostInReaderWindow(source, value, readerIntent = null) 
   if (sourceForUrl(url.href) !== source || !isNativePostUrl(url.href, source)) {
     throw new Error("Native reader URL is not an allowlisted post for this source.");
   }
+  const observation = latestReaderObservation = {};
   const result = await readerWindow.open(url.href, {
     excludedWindowIds: await managedCaptureWindow.windowIds(),
     readerIntent,
   });
   // Foreground activation has its own short ticket. Never wait for content before it.
   const readerContent = result.foreground === "manual_required" ? null
-    : await waitForReaderContent(chrome, result, url.href, source);
+    : await waitForReaderContent(chrome, result, url.href, source, {
+        current: () => latestReaderObservation === observation,
+      });
   return {
     source,
     state: "native_post_opened",
@@ -2683,6 +2686,8 @@ async function openNativePostInReaderWindow(source, value, readerIntent = null) 
       : {}),
   };
 }
+
+let latestReaderObservation;
 
 async function probeSourceFreshness(tabId, source) {
   let response;

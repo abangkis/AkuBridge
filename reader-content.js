@@ -81,8 +81,9 @@ export function inspectReaderDocument(expected, source, retryUntil) {
   return "blank";
 }
 
-export async function waitForReaderContent(api, binding, expected, source, clock = Date.now,
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+export async function waitForReaderContent(api, binding, expected, source, {
+  clock = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), current = () => true,
+} = {}) {
   const start = clock();
   const prefix = new URL(expected).origin + "/";
   let unavailable = 0;
@@ -116,10 +117,11 @@ export async function waitForReaderContent(api, binding, expected, source, clock
     return finish("hidden");
   }
   while (clock() < deadline) {
+    if (!current()) return finish("left");
     let tab;
     try { tab = await bounded(api.tabs.get(tabId)); }
     catch { return finish("unverified", "tab_unavailable"); }
-    if (tab.windowId !== windowId || !tab.active) return finish("left");
+    if (!current() || tab.windowId !== windowId || !tab.active) return finish("left");
     if (tab.pendingUrl && tab.pendingUrl !== expected) return finish("left");
     // A cold window may still expose the local marker before the post commits.
     if (clock() - start >= 900 && tab.status === "complete" && !tab.pendingUrl) {
@@ -131,6 +133,8 @@ export async function waitForReaderContent(api, binding, expected, source, clock
         const [frame] = await bounded(api.scripting.executeScript({
           target: { tabId }, injectImmediately: true, func: inspectReaderDocument, args: [expected, source, 0],
         }));
+        // A newer click can reuse the exact tab and document during this probe.
+        if (!current()) return finish("left");
         unavailable = 0;
         last = frame?.result ?? "probe_failed";
         if (retry === "none" && last === "blank" && frame.documentId && tab.url === expected &&
