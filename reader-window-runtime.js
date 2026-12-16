@@ -72,15 +72,21 @@ async function openReaderTab(chromeApi, url, options = {}) {
     }
     return selected;
   };
+  const verifyActivePost = async (post) => {
+    const current = await chromeApi.windows.get(windowId, { populate: true });
+    const active = current.tabs?.find(t => t.active);
+    if (active?.id !== post.id || !matchesPost(active)) {
+      throw new Error("Native reader tab changed during focus handoff.");
+    }
+  };
   const prepareExistingReader = async (post) => {
     const marker = await chromeApi.tabs.create({ windowId, url: options.readerIntent.url, active: true });
     reuseTrace?.mark("marker_created");
     try {
       await options.readerIntent.prepare();
       if (!post) return null;
-      // Removing the active marker can implicitly activate a background post.
-      // Select explicitly while the marker is still present and clean it up last.
-      await focusReader();
+      // Bind the window using the marker, but never request focus on it.
+      // Select explicitly before cleanup so Chrome need not choose a fallback tab.
       const current = await chromeApi.windows.get(windowId, { populate: true });
       const target = current.tabs?.find(t => t.id === post.id);
       if (!current.tabs?.some(t => t.id === marker.id && t.active) || !matchesPost(target)) {
@@ -107,7 +113,13 @@ async function openReaderTab(chromeApi, url, options = {}) {
         active: true,
       }));
       await focusReader();
-    } else if (!options.readerIntent) {
+    } else if (options.readerIntent) {
+      // Restore with the post already active. Do not override a user tab switch
+      // during marker removal or pass a stale target to the foreground broker.
+      await verifyActivePost(tab);
+      await focusReader();
+      await verifyActivePost(tab);
+    } else {
       tab = await selectPost(tab);
       await focusReader();
     }

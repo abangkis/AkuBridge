@@ -61,7 +61,7 @@ test("native reader discards a binding that collides with a managed capture wind
   assert.deepEqual(chrome.removedStorageKeys, [READER_WINDOW_STORAGE_KEY]);
 });
 
-test("reuse selects the post in the focused reader before removing the inactive marker", async () => {
+test("reuse selects the post and removes the marker before restoring and focusing the reader", async () => {
   const chrome = fakeChrome();
   const reader = createReaderWindowRuntime(chrome);
   const url = "https://www.linkedin.com/feed/update/urn:li:activity:123/";
@@ -81,7 +81,7 @@ test("reuse selects the post in the focused reader before removing the inactive 
   const update = chrome.tabs.update;
   chrome.tabs.update = async (id, changes) => {
     const before = await chrome.windows.get(post.windowId);
-    assert.equal(before.focused, true);
+    assert.equal(before.focused, false);
     assert.equal(before.tabs.find(t => t.active).url, "http://local/marker");
     assert.equal(id, post.tabId);
     assert.deepEqual(changes, { active: true });
@@ -92,6 +92,12 @@ test("reuse selects the post in the focused reader before removing the inactive 
     }
     return selected;
   };
+  const updateWindow = chrome.windows.update;
+  chrome.windows.update = async (id, changes) => {
+    const current = await chrome.windows.get(id);
+    assert.deepEqual(current.tabs.map(t => [t.id, t.active]), [[post.tabId, true]]);
+    return updateWindow(id, changes);
+  };
   const reuseTrace = createReaderReuseTrace();
   const result = await reader.open(url, { readerIntent: {
     url: "http://local/marker", prepare: async () => {}, foreground: async () => {}, reuseTrace,
@@ -101,12 +107,43 @@ test("reuse selects the post in the focused reader before removing the inactive 
   assert.equal(listeners.size, 0);
   assert.ok(Number.isSafeInteger(startedAtMs));
   assert.deepEqual(samples.map(s => s.phase), [
-    "marker_create_started", "marker_created", "window_normal_returned", "window_focus_returned",
+    "marker_create_started", "marker_created",
     "post_select_started", "post_activated_event", "post_select_returned", "marker_remove_started",
-    "marker_removed", "foreground_request_started", "foreground_request_returned",
+    "marker_removed", "window_normal_returned", "window_focus_returned",
+    "foreground_request_started", "foreground_request_returned",
   ]);
   assert.ok(samples.every((s, i) => s.offsetMs >= (samples[i - 1]?.offsetMs ?? 0)));
 });
+
+for (const phase of ["cleanup", "focus"]) {
+  test(`reuse stops if the selected post changes during ${phase}`, async () => {
+    const chrome = fakeChrome();
+    const reader = createReaderWindowRuntime(chrome);
+    const url = "https://x.com/aku/status/101";
+    const post = await reader.open(url);
+    const other = await reader.open("https://x.com/aku/status/102");
+    chrome.updatedWindows.length = 0;
+    const remove = chrome.tabs.remove;
+    const update = chrome.windows.update;
+    chrome.tabs.remove = async id => {
+      await remove(id);
+      if (phase === "cleanup") await chrome.tabs.update(other.tabId, { active: true });
+    };
+    chrome.windows.update = async (id, changes) => {
+      const result = await update(id, changes);
+      if (phase === "focus" && changes.focused) {
+        await chrome.tabs.update(post.tabId, { pendingUrl: "https://x.com/home" });
+      }
+      return result;
+    };
+    await assert.rejects(reader.open(url, { readerIntent: {
+      url: "http://local/marker", prepare: async () => {},
+      foreground: async () => assert.fail("stale selection reached the broker"),
+    } }), /changed/);
+    assert.deepEqual(chrome.removedTabs, [other.tabId + 1]);
+    if (phase === "cleanup") assert.deepEqual(chrome.updatedWindows, []);
+  });
+}
 
 function fakeChrome() {
   const storageState = {};
