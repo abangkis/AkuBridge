@@ -213,7 +213,7 @@
       const attributionText = afterAuthor.find((line) =>
         /\b(?:Promoted|Partnership with)\b/i.test(line) || /^with\s+.+?\s*[\u2022\u00b7]/i.test(line),
       ) ?? "";
-      const adEvidence = extractLinkedInAdEvidence(container);
+      const adEvidence = extractLinkedInAdEvidence(container, afterAuthor);
       const socialAvatar = socialContext
         ? [...container.querySelectorAll('a[href*="/in/"] img')]
             .find((image) => {
@@ -235,6 +235,7 @@
             : "unavailable",
         edited: /\bEdited\b/i.test(timestampText),
         promoted: Boolean(adEvidence),
+        adLabelVersion: 2,
         ...(adEvidence ? { adEvidence } : {}),
         originSignals: registry.extractOriginSignals(container, {
           source: "linkedin",
@@ -288,7 +289,7 @@
   const adLabelText = /^(?:Promoted|Sponsored|Dipromosikan)$/i;
   const adActorLinkSelector = 'a[href*="/in/"], a[href*="/company/"], a[href*="/school/"], a[href*="/showcase/"]';
 
-  function extractLinkedInAdEvidence(container) {
+  function extractLinkedInAdEvidence(container, afterAuthor) {
     function ownedByCandidate(node) {
       const boundary = node.closest(adOwnerBoundarySelector);
       return !boundary || boundary === container || !container.contains(boundary);
@@ -306,6 +307,24 @@
       if (!actor || !container.contains(actor)) continue;
       const evidence = visibleLabel(node.querySelector('[aria-hidden="true"]')) ?? visibleLabel(node);
       if (evidence) return evidence;
+    }
+
+    // Company headers can separate the menu from the disclosure. Text only
+    // narrows the search. Require a visible, owned label before the post body.
+    const [followers, disclosureLine] = afterAuthor.slice(0, 4)
+      .filter(line => !/^(?:Follow|Connect)$/i.test(line));
+    if (/^\d[\d,. \u00a0\u202f]*\s+(?:followers?|pengikut)$/i.test(followers) &&
+        adLabelText.test(disclosureLine)) {
+      const body = primaryBody(container);
+      if (body) {
+        for (const node of container.querySelectorAll("p, span, small, div")) {
+          if (node.textContent?.trim() !== disclosureLine ||
+              node.compareDocumentPosition(body) !== Node.DOCUMENT_POSITION_FOLLOWING ||
+              node.closest('a, button, [role="link"], [role="button"]')) continue;
+          const evidence = visibleLabel(node);
+          if (evidence) return evidence;
+        }
+      }
     }
 
     // The feed can render the actor header without named actor classes. In

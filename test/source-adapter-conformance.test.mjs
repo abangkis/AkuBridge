@@ -267,6 +267,41 @@ test("LinkedIn classifies owned ad labels and ignores body text or another owner
   }
 });
 
+test("LinkedIn company disclosures without actor classes or adjacent menu require owned header evidence", () => {
+  const context = vm.createContext({ Node: { DOCUMENT_POSITION_FOLLOWING: 4 } });
+  run(context, "source-adapter-runtime.js");
+  run(context, "adapters/linkedin-adapter.js");
+  const adapter = context.AkuSourceAdapters.get("linkedin");
+  function extract({ label = "Promoted", position = 4, nested, hidden, linked, timed } = {}) {
+    const card = syntheticCandidate("linkedin");
+    const body = card.querySelector('[data-testid="expandable-text-box"]');
+    card.innerText = ["Dr. Semi Yulianto", "70,371 followers", "Follow", timed && "2h", label, body.innerText]
+      .filter(Boolean).join("\n");
+    const node = {
+      innerText: label, textContent: label,
+      compareDocumentPosition: target => target === body ? position : 0,
+      closest: selector => (selector.includes("feed-full-update") ? nested : linked) ? body : null,
+      getClientRects: () => hidden ? [] : [{}],
+    };
+    const query = card.querySelectorAll.bind(card);
+    card.querySelectorAll = selector => selector === "p, span, small, div" ? [node] : query(selector);
+    const contains = card.contains.bind(card);
+    card.contains = child => child === body || contains(child);
+    return adapter.extractPresentation(card, { compactText, normalizeHttpUrl });
+  }
+  for (const label of ["Promoted", "Sponsored", "Dipromosikan"]) {
+    const result = extract({ label });
+    assert.equal(result.adEvidence?.label, label);
+    assert.equal(result.timestampAvailability, "not_exposed_promoted");
+  }
+  for (const options of [{ position: 2 }, { position: 20 }, { nested: true }, { hidden: true },
+    { linked: true }, { timed: true }, { label: "Partnership with LinkedIn" }, { label: "Promoted to VP" }]) {
+    const result = extract(options);
+    assert.equal(result.adLabelVersion, 2);
+    assert.equal(result.adEvidence, undefined);
+  }
+});
+
 function syntheticCandidate(source, adText = null, { foreignBoundary = false, visible = true } = {}) {
   const attributes = source === "linkedin" ? { "data-view-name": "feed-full-update" } : {};
   const mainAvatar = source === "x"
