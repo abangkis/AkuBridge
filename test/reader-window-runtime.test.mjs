@@ -61,7 +61,7 @@ test("native reader discards a binding that collides with a managed capture wind
   assert.deepEqual(chrome.removedStorageKeys, [READER_WINDOW_STORAGE_KEY]);
 });
 
-test("reuse trace distinguishes a post activated during marker removal from explicit selection", async () => {
+test("reuse selects the post in the focused reader before removing the inactive marker", async () => {
   const chrome = fakeChrome();
   const reader = createReaderWindowRuntime(chrome);
   const url = "https://www.linkedin.com/feed/update/urn:li:activity:123/";
@@ -70,13 +70,27 @@ test("reuse trace distinguishes a post activated during marker removal from expl
   chrome.tabs.onActivated = {
     addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn),
   };
+  await chrome.windows.update(post.windowId, { focused: false });
   const remove = chrome.tabs.remove;
   chrome.tabs.remove = async id => {
+    const before = await chrome.windows.get(post.windowId);
+    assert.equal(before.tabs.find(t => t.id === id).active, false);
+    assert.equal(before.tabs.find(t => t.id === post.tabId).active, true);
     await remove(id);
+  };
+  const update = chrome.tabs.update;
+  chrome.tabs.update = async (id, changes) => {
+    const before = await chrome.windows.get(post.windowId);
+    assert.equal(before.focused, true);
+    assert.equal(before.tabs.find(t => t.active).url, "http://local/marker");
+    assert.equal(id, post.tabId);
+    assert.deepEqual(changes, { active: true });
+    const selected = await update(id, changes);
     for (const fn of listeners) {
-      fn({ windowId: post.windowId + 1, tabId: post.tabId });
-      fn({ windowId: post.windowId, tabId: post.tabId });
+      fn({ windowId: post.windowId + 1, tabId: id });
+      fn({ windowId: post.windowId, tabId: id });
     }
+    return selected;
   };
   const reuseTrace = createReaderReuseTrace();
   const result = await reader.open(url, { readerIntent: {
@@ -87,9 +101,9 @@ test("reuse trace distinguishes a post activated during marker removal from expl
   assert.equal(listeners.size, 0);
   assert.ok(Number.isSafeInteger(startedAtMs));
   assert.deepEqual(samples.map(s => s.phase), [
-    "marker_create_started", "marker_created", "marker_remove_started", "post_activated_event",
-    "marker_removed", "post_select_started", "post_select_returned", "window_normal_returned",
-    "window_focus_returned", "foreground_request_started", "foreground_request_returned",
+    "marker_create_started", "marker_created", "window_normal_returned", "window_focus_returned",
+    "post_select_started", "post_activated_event", "post_select_returned", "marker_remove_started",
+    "marker_removed", "foreground_request_started", "foreground_request_returned",
   ]);
   assert.ok(samples.every((s, i) => s.offsetMs >= (samples[i - 1]?.offsetMs ?? 0)));
 });
@@ -154,6 +168,7 @@ function fakeChrome() {
       },
       async create(options) {
         chrome.createdTabs.push(options);
+        if (options.active) for (const tab of windows.get(options.windowId).tabs) tab.active = false;
         const tab = { id: nextTabId++, ...options };
         tabs.set(tab.id, tab);
         windows.get(options.windowId).tabs.push(tab);
@@ -163,6 +178,7 @@ function fakeChrome() {
         chrome.updatedTabs.push([id, changes]);
         const tab = tabs.get(id);
         if (!tab) throw new Error("tab not found");
+        if (changes.active) for (const other of windows.get(tab.windowId).tabs) other.active = false;
         Object.assign(tab, changes);
         return { ...tab };
       },
@@ -170,6 +186,75 @@ function fakeChrome() {
   };
   return chrome;
 }
+
+for (const change of ["navigated", "pending", "moved", "switched"]) {
+  test(`reuse aborts if the target or marker changed during preparation: ${change}`, async () => {
+    const chrome = fakeChrome();
+    const reader = createReaderWindowRuntime(chrome);
+    const url = "https://x.com/aku/status/101";
+    const first = await reader.open(url);
+    const other = await reader.open("https://x.com/aku/status/102");
+    const intent = {
+      url: "http://local/marker",
+      async prepare() {
+        if (change === "switched") await chrome.tabs.update(other.tabId, { active: true });
+        else await chrome.tabs.update(first.tabId, {
+          navigated: { url: "https://x.com/home" },
+          pending: { pendingUrl: "https://x.com/home" },
+          moved: { windowId: 1 },
+        }[change]);
+      },
+      foreground: async () => assert.fail("stale target reached the broker"),
+    };
+    await assert.rejects(reader.open(url, { readerIntent: intent }), /changed/);
+    assert.deepEqual(chrome.removedTabs, [other.tabId + 1]);
+    assert.equal(chrome.updatedTabs.some(([id, c]) => id === first.tabId && c.active), false);
+  });
+}
+
+test("failed explicit selection removes only its marker and the next click can reuse the post", async () => {
+  const chrome = fakeChrome();
+  const reader = createReaderWindowRuntime(chrome);
+  const url = "https://x.com/aku/status/101";
+  const first = await reader.open(url);
+  const update = chrome.tabs.update;
+  let confirmed = 0;
+  const readerIntent = { url: "http://local/marker", prepare: async () => {}, foreground: async () => { confirmed++; } };
+  chrome.tabs.update = async () => { throw new Error("selection rejected"); };
+  await assert.rejects(reader.open(url, { readerIntent }), /selection rejected/);
+  assert.equal(confirmed, 0);
+  assert.deepEqual(chrome.removedTabs, [first.tabId + 1]);
+  chrome.tabs.update = update;
+  const second = await reader.open(url, { readerIntent });
+  assert.equal(second.tabId, first.tabId);
+  assert.equal(confirmed, 1);
+  assert.equal((await chrome.windows.get(first.windowId)).tabs.length, 1);
+});
+
+test("a stale selection reply cannot confirm foreground or block a queued reopen", async () => {
+  const chrome = fakeChrome();
+  const reader = createReaderWindowRuntime(chrome);
+  const url = "https://x.com/aku/status/101";
+  const first = await reader.open(url);
+  const update = chrome.tabs.update;
+  const calls = [];
+  chrome.tabs.update = async (id, changes) => {
+    const selected = await update(id, changes);
+    chrome.tabs.update = update;
+    return { ...selected, pendingUrl: "https://x.com/home" };
+  };
+  const open = name => reader.open(url, { readerIntent: {
+    url: "http://local/marker/" + name,
+    prepare: async () => { calls.push("prepare " + name); },
+    foreground: async () => { calls.push("foreground " + name); },
+  } });
+  const stale = open("first");
+  const next = open("next");
+  await assert.rejects(stale, /changed during selection/);
+  assert.equal((await next).tabId, first.tabId);
+  assert.deepEqual(calls, ["prepare first", "prepare next", "foreground next"]);
+  assert.deepEqual(chrome.removedTabs, [first.tabId + 1, first.tabId + 2]);
+});
 
 test("split reused minimized reader restores normal before requesting focus", async () => {
   const chrome = fakeChrome();

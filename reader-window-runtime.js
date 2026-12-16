@@ -53,47 +53,71 @@ async function openReaderTab(chromeApi, url, options = {}) {
   // Only the explicit split Open native post handler supplies this handshake.
   // Register its exact HWND before asking Chrome to foreground it, so native
   // background containment can never race that foreground request.
-  const prepareForeground = options.readerIntent ? async (readerId) => {
-    const marker = await chromeApi.tabs.create({ windowId: readerId, url: options.readerIntent.url, active: true });
+  const focusReader = async () => {
+    if (options.readerIntent) {
+      await chromeApi.windows.update(windowId, { state: "normal" });
+      reuseTrace?.mark("window_normal_returned");
+    }
+    await chromeApi.windows.update(windowId, { focused: true });
+    reuseTrace?.mark("window_focus_returned");
+  };
+  const matchesPost = candidate => candidate?.windowId === windowId && candidate.url === normalizedUrl &&
+    (!candidate.pendingUrl || candidate.pendingUrl === normalizedUrl);
+  const selectPost = async (target) => {
+    reuseTrace?.mark("post_select_started");
+    const selected = await observeTab("reuse_post_tab", () => chromeApi.tabs.update(target.id, { active: true }));
+    reuseTrace?.mark("post_select_returned");
+    if (options.readerIntent && (selected?.id !== target.id || !matchesPost(selected) || !selected.active)) {
+      throw new Error("Native reader tab changed during selection.");
+    }
+    return selected;
+  };
+  const prepareExistingReader = async (post) => {
+    const marker = await chromeApi.tabs.create({ windowId, url: options.readerIntent.url, active: true });
     reuseTrace?.mark("marker_created");
-    try { await options.readerIntent.prepare(); }
-    finally {
+    try {
+      await options.readerIntent.prepare();
+      if (!post) return null;
+      // Removing the active marker can implicitly activate a background post.
+      // Select explicitly while the marker is still present and clean it up last.
+      await focusReader();
+      const current = await chromeApi.windows.get(windowId, { populate: true });
+      const target = current.tabs?.find(t => t.id === post.id);
+      if (!current.tabs?.some(t => t.id === marker.id && t.active) || !matchesPost(target)) {
+        throw new Error("Native reader tab changed during preparation.");
+      }
+      return await selectPost(target);
+    } finally {
       if (Number.isInteger(marker?.id)) {
         reuseTrace?.mark("marker_remove_started");
         await chromeApi.tabs.remove(marker.id);
         reuseTrace?.mark("marker_removed");
       }
     }
-  } : null;
+  };
   if (windowId !== null) {
     tab = (window.tabs ?? []).find((candidate) => candidate.url === normalizedUrl) ?? null;
     readerMode = tab ? "reuse" : "tab";
     if (tab) reuseTrace?.bind(chromeApi, windowId, tab.id);
-    if (prepareForeground) await prepareForeground(windowId);
-    if (tab) {
-      reuseTrace?.mark("post_select_started");
-      tab = await observeTab("reuse_post_tab", () => chromeApi.tabs.update(tab.id, { active: true }));
-      reuseTrace?.mark("post_select_returned");
-    } else {
+    if (options.readerIntent) tab = await prepareExistingReader(tab);
+    if (!tab) {
       tab = await observeTab("create_post_tab", () => chromeApi.tabs.create({
         windowId,
         url: normalizedUrl,
         active: true,
       }));
+      await focusReader();
+    } else if (!options.readerIntent) {
+      tab = await selectPost(tab);
+      await focusReader();
     }
-    if (prepareForeground) {
-      await chromeApi.windows.update(windowId, { state: "normal" });
-      reuseTrace?.mark("window_normal_returned");
-    }
-    await chromeApi.windows.update(windowId, { focused: true });
-    reuseTrace?.mark("window_focus_returned");
   } else {
     window = await chromeApi.windows.create({
       // A cold window starts on the marker itself. Creating a remote post
       // first and immediately adding another active tab can race Chromium's
       // initial tab selection/title initialization and can hide the marker.
-      url: prepareForeground ? options.readerIntent.url : normalizedUrl,
-      focused: !prepareForeground,
+      url: options.readerIntent ? options.readerIntent.url : normalizedUrl,
+      focused: !options.readerIntent,
       type: "normal",
       width: 960,
       height: 900,
@@ -106,7 +130,7 @@ async function openReaderTab(chromeApi, url, options = {}) {
     await chromeApi.storage.local.set({
       [READER_WINDOW_STORAGE_KEY]: { windowId: window.id },
     });
-    if (prepareForeground) {
+    if (options.readerIntent) {
       await options.readerIntent.prepare();
       // Reuse the bound marker tab: never close the only tab in a new window.
       tab = await observeTab("navigate_marker_tab", () => chromeApi.tabs.update(tab.id, { url: normalizedUrl, active: true }));
