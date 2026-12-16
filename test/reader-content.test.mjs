@@ -71,6 +71,66 @@ test("do not disturb a switched tab, new destination, login, disappearing tab or
   assert.equal((await closed.run()).state, "unverified");
 });
 
+test("transient hidden can recover without a reload or window mutation", async () => {
+  const f = fixture(ms => ({ state: ms < 600 ? "hidden" : "ready" }));
+  const result = await f.run();
+  assert.equal(result.state, "ready");
+  assert.deepEqual(result.visibility, { firstHiddenMs: 0, hiddenSamples: 2, recovered: true });
+  assert.equal(result.waitMs, 600);
+  assert.deepEqual(f.retries, []);
+});
+
+test("persistent hidden only reports minimization on exact Chrome window evidence", async () => {
+  for (const [window, reason] of [[{ id: 3, state: "minimized" }, "minimized"],
+    [{ id: 4, state: "minimized" }, "hidden"], [{ id: 3, state: "normal" }, "hidden"], [null, "hidden"]]) {
+    const f = fixture(() => ({ state: "hidden" }), "reuse");
+    let reads = 0;
+    f.api.windows = { get: async id => {
+      assert.equal(id, 3);
+      reads++;
+      if (!window) throw Error("missing");
+      return window;
+    } };
+    const result = await f.run();
+    assert.equal(result.state, "hidden");
+    assert.equal(result.reason, reason);
+    assert.equal(reads, 1);
+    assert.equal(result.waitMs, 900);
+    assert.deepEqual(result.visibility, { firstHiddenMs: 0, hiddenSamples: 4, recovered: false });
+    assert.deepEqual(f.retries, []);
+  }
+});
+
+test("a focus change, navigation or interrupted sample cannot confirm continuous hidden", async () => {
+  const switched = fixture(ms => ({ state: "hidden", tab: { active: ms < 600 } }));
+  assert.equal((await switched.run()).state, "left");
+  const moved = fixture(ms => ({ state: "hidden", tab: ms < 300 ? {} : { pendingUrl: "https://x.com/home" } }));
+  assert.equal((await moved.run()).state, "left");
+  const interrupted = fixture(ms => ({ state: ms === 600 ? "loading" : "hidden" }));
+  assert.equal((await interrupted.run()).waitMs, 1800);
+  const changed = fixture(ms => ({ state: "hidden", id: ms < 900 ? "marker" : "post" }));
+  assert.equal((await changed.run()).waitMs, 1800);
+  const recheck = fixture(() => ({ state: "hidden" }));
+  recheck.api.windows = { get: async () => ({ id: 3, state: "minimized" }) };
+  const before = recheck.api.tabs.get;
+  let checks = 0;
+  recheck.api.tabs.get = async id => ({ ...await before(id), active: ++checks < 5 });
+  assert.equal((await recheck.run()).state, "left");
+  const late = fixture(ms => ({ state: ms < 9800 ? "loading" : "hidden" }));
+  assert.equal((await late.run()).waitMs, 10000);
+});
+
+test("hidden on the final blank recheck skips reload and allows recovery", async () => {
+  const f = fixture(ms => ({ state: ms <= 4200 ? "blank" : "ready" }));
+  const probe = f.api.scripting.executeScript;
+  f.api.scripting.executeScript = async options => options.args[2] ? [{ result: "hidden" }] : probe(options);
+  const result = await f.run();
+  assert.equal(result.state, "ready");
+  assert.equal(result.retry, "skipped");
+  assert.deepEqual(result.visibility, { firstHiddenMs: 4200, hiddenSamples: 1, recovered: true });
+  assert.deepEqual(f.retries, []);
+});
+
 test("a cold reader may briefly expose the marker before the post commits", async () => {
   const f = fixture(ms => ms < 600 ? { tab: { url: "http://127.0.0.1:11122/split-reader-intent" } } : { state: "ready" });
   assert.equal((await f.run()).state, "ready");

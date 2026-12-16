@@ -88,18 +88,32 @@ export async function waitForReaderContent(api, binding, expected, source, clock
   let unavailable = 0;
   const deadline = start + 10_000;
   const { tabId, windowId, readerMode } = binding;
+  // A new document can briefly lag window activation. Observe it without
+  // restoring the window, stealing focus or extending the original deadline.
+  let hiddenSince, hiddenDocument, firstHiddenMs, hiddenSamples = 0, recovered = false;
   let blankSince = 0, blankDocument, retry = "none", last = "loading";
   const finish = (state, reason = state) => ({
     state, readerMode, reason, retry, attempted: retry === "issued", waitMs: Math.max(0, clock() - start),
+    ...(hiddenSamples ? { visibility: { firstHiddenMs, hiddenSamples, recovered } } : {}),
   });
   // A renderer can hang even when tabs.update returned. Bound each API wait too.
-  async function bounded(promise) {
+  async function bounded(promise, limit = 1000) {
     let timer;
     try {
       return await Promise.race([promise, new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Reader probe timed out")), Math.max(1, Math.min(1000, deadline - clock())));
+        timer = setTimeout(() => reject(new Error("Reader probe timed out")), Math.max(1, Math.min(limit, deadline - clock())));
       })]);
     } finally { clearTimeout(timer); }
+  }
+  async function hiddenResult() {
+    if (!api.windows?.get || clock() >= deadline) return finish("hidden");
+    try {
+      const [current, tab] = await bounded(Promise.all([api.windows.get(windowId), api.tabs.get(tabId)]), 200);
+      if (tab.windowId !== windowId || !tab.active || (tab.pendingUrl && tab.pendingUrl !== expected) ||
+          (tab.url && tab.url !== expected)) return finish("left");
+      if (current?.id === windowId && current.state === "minimized") return finish("hidden", "minimized");
+    } catch { /* Missing evidence cannot establish minimization. */ }
+    return finish("hidden");
   }
   while (clock() < deadline) {
     let tab;
@@ -119,8 +133,6 @@ export async function waitForReaderContent(api, binding, expected, source, clock
         }));
         unavailable = 0;
         last = frame?.result ?? "probe_failed";
-        if (last === "ready") return finish("ready");
-        if (last === "hidden" || last === "other" || last === "restricted") return finish(last);
         if (retry === "none" && last === "blank" && frame.documentId && tab.url === expected &&
             tab.status === "complete" && (readerMode === "window" || readerMode === "tab")) {
           if (blankDocument !== frame.documentId) {
@@ -137,11 +149,24 @@ export async function waitForReaderContent(api, binding, expected, source, clock
             else if (check?.result) {
               retry = "skipped";
               last = check.result;
-              if (["ready", "hidden", "other", "restricted"].includes(last)) return finish(last);
             }
           }
         } else blankDocument = undefined;
+        if (last === "hidden") {
+          if (hiddenSince === undefined || hiddenDocument !== frame.documentId) {
+            hiddenDocument = frame.documentId;
+            hiddenSince = clock();
+          }
+          firstHiddenMs ??= hiddenSince - start;
+          hiddenSamples++;
+          if (clock() - hiddenSince >= 900) return hiddenResult();
+        } else {
+          if (hiddenSamples && ["ready", "loading", "blank", "card_only", "unmatched_text"].includes(last)) recovered = true;
+          hiddenSince = undefined;
+          if (["ready", "other", "restricted"].includes(last)) return finish(last);
+        }
       } catch {
+        hiddenSince = undefined;
         // A document can disappear during a navigation, including our one retry.
         blankDocument = undefined;
         if (++unavailable >= 3 && tab.status === "complete") return finish("unverified", "probe_failed");
@@ -149,9 +174,11 @@ export async function waitForReaderContent(api, binding, expected, source, clock
       }
     } else {
       last = "navigation";
+      hiddenSince = undefined;
       blankDocument = undefined;
     }
     await sleep(Math.min(300, Math.max(0, deadline - clock())));
   }
+  if (last === "hidden") return finish("hidden");
   return finish(last === "blank" ? "blank" : "unverified", last);
 }
