@@ -23,6 +23,11 @@ export function inspectReaderDocument(expected, source, retryUntil) {
     facebook: '[role="article"], article, [role="main"] [data-ad-preview="message"]',
     instagram: 'article, main [role="presentation"] video, main video',
   };
+  const postKey = url => source === "instagram"
+    ? url.pathname.match(/^\/(?:p|reel|tv)\/([^/]+)/)?.[1]
+    : url.searchParams.get("story_fbid") || url.searchParams.get("fbid") ||
+      url.pathname.match(/\/(?:posts|videos|reel|permalink)\/([^/]+)/)?.[1];
+  let matched = false;
   for (const card of document.querySelectorAll(selectors[source])) {
     if (!visible(card)) continue;
     if (source === "x") {
@@ -35,22 +40,38 @@ export function inspectReaderDocument(expected, source, retryUntil) {
       const actual = (card.dataset.urn || card.dataset.id || "").match(/activity:(\d+)/)?.[1];
       if (id && actual && id !== actual) continue;
     }
+    if (source === "instagram" || source === "facebook") {
+      // A nested video or message can also be a standalone selector match.
+      // Check its owning article's timestamp before accepting either form.
+      const article = card.closest("article, [role='article']") ?? card;
+      const link = article.querySelector("time")?.closest("a[href]");
+      const id = postKey(target);
+      const actual = link?.href && postKey(new URL(link.href, here));
+      if (id && actual && id !== actual) continue;
+    }
+    matched = true;
     const text = {
       x: '[data-testid="tweetText"]',
       linkedin: '.update-components-text, .feed-shared-update-v2__description, [data-testid="expandable-text-box"]',
       facebook: '[data-ad-preview="message"], [data-ad-comet-preview="message"]',
-      instagram: "h1, [dir=auto]",
+      instagram: "h1, [data-testid='post-caption']",
     };
-    const readable = node => visible(node) && node.innerText?.trim();
-    const media = node => visible(node) && (node.videoWidth > 0 ||
+    const owned = node => !node.closest("header, nav, [role='banner'], [data-testid='UserAvatar-Container'], [data-comment-id], [data-commentid]") &&
+      (node === card || node.closest(selectors[source]) === card);
+    const readable = node => owned(node) && visible(node) && node.innerText?.trim() &&
+      (source !== "instagram" || !node.closest("a, time, button, [role='button']"));
+    const media = node => owned(node) && visible(node) && (node.videoWidth > 0 ||
       (node.naturalWidth > 80 && node.getBoundingClientRect().width >= 100));
     if ((card.matches(text[source]) && readable(card)) || [...card.querySelectorAll(text[source])].some(readable) ||
         media(card) || [...card.querySelectorAll('video, img:not([role="presentation"])')].some(media)) return "ready";
   }
 
   // Leave slow, interactive, signed-out and nonempty pages alone.
+  if (document.readyState === "loading" || document.querySelector('[role="progressbar"], [aria-busy="true"]')) return "loading";
+  if (matched) return "card_only";
+  if (document.body.innerText.trim()) return "unmatched_text";
   if (document.readyState !== "complete" || here.href !== target.href || !document.hasFocus() ||
-      document.body.innerText.trim() || document.querySelector(
+      document.querySelector(
         'input, textarea, [contenteditable], form, iframe, button, a[href], img, video, svg, canvas, [role="progressbar"], [aria-busy="true"]'
       )) return "loading";
   if (retryUntil && Date.now() < retryUntil) {
@@ -67,8 +88,10 @@ export async function waitForReaderContent(api, binding, expected, source, clock
   let unavailable = 0;
   const deadline = start + 10_000;
   const { tabId, windowId, readerMode } = binding;
-  let blankSince = 0, blankDocument, attempted = false, last = "loading";
-  const finish = state => ({ state, readerMode, attempted, waitMs: Math.max(0, clock() - start) });
+  let blankSince = 0, blankDocument, retry = "none", last = "loading";
+  const finish = (state, reason = state) => ({
+    state, readerMode, reason, retry, attempted: retry === "issued", waitMs: Math.max(0, clock() - start),
+  });
   // A renderer can hang even when tabs.update returned. Bound each API wait too.
   async function bounded(promise) {
     let timer;
@@ -81,12 +104,12 @@ export async function waitForReaderContent(api, binding, expected, source, clock
   while (clock() < deadline) {
     let tab;
     try { tab = await bounded(api.tabs.get(tabId)); }
-    catch { return finish("unverified"); }
+    catch { return finish("unverified", "tab_unavailable"); }
     if (tab.windowId !== windowId || !tab.active) return finish("left");
     if (tab.pendingUrl && tab.pendingUrl !== expected) return finish("left");
     // A cold window may still expose the local marker before the post commits.
     if (clock() - start >= 900 && tab.status === "complete" && !tab.pendingUrl) {
-      if (!tab.url) return finish("unverified");
+      if (!tab.url) return finish("unverified", "url_unavailable");
       if (!tab.url.startsWith(prefix)) return finish("left");
     }
     if (tab.url?.startsWith(prefix) && !tab.pendingUrl) {
@@ -95,33 +118,40 @@ export async function waitForReaderContent(api, binding, expected, source, clock
           target: { tabId }, injectImmediately: true, func: inspectReaderDocument, args: [expected, source, 0],
         }));
         unavailable = 0;
-        last = frame?.result;
+        last = frame?.result ?? "probe_failed";
         if (last === "ready") return finish("ready");
         if (last === "hidden" || last === "other" || last === "restricted") return finish(last);
-        if (!attempted && last === "blank" && frame.documentId && tab.url === expected &&
+        if (retry === "none" && last === "blank" && frame.documentId && tab.url === expected &&
             tab.status === "complete" && (readerMode === "window" || readerMode === "tab")) {
           if (blankDocument !== frame.documentId) {
             blankDocument = frame.documentId;
             blankSince = clock();
           } else if (clock() - blankSince >= 4000 && deadline - clock() > 2000) {
-            attempted = true;
-            await bounded(api.scripting.executeScript({
+            // An interrupted injection may have reloaded. Never retry it again.
+            retry = "unknown";
+            const [check] = await bounded(api.scripting.executeScript({
               target: { tabId, documentIds: [blankDocument] }, injectImmediately: true,
               func: inspectReaderDocument, args: [expected, source, clock() + 500],
             }));
+            if (check?.result === "retrying") retry = "issued";
+            else if (check?.result) {
+              retry = "skipped";
+              last = check.result;
+              if (["ready", "hidden", "other", "restricted"].includes(last)) return finish(last);
+            }
           }
-        } else if (!attempted) blankDocument = undefined;
+        } else blankDocument = undefined;
       } catch {
         // A document can disappear during a navigation, including our one retry.
-        if (!attempted) blankDocument = undefined;
-        if (++unavailable >= 3 && tab.status === "complete") return finish("unverified");
-        last = "unverified";
+        blankDocument = undefined;
+        if (++unavailable >= 3 && tab.status === "complete") return finish("unverified", "probe_failed");
+        last = "probe_failed";
       }
     } else {
-      last = "loading";
-      if (!attempted) blankDocument = undefined;
+      last = "navigation";
+      blankDocument = undefined;
     }
     await sleep(Math.min(300, Math.max(0, deadline - clock())));
   }
-  return finish(last === "blank" ? "blank" : "unverified");
+  return finish(last === "blank" ? "blank" : "unverified", last);
 }

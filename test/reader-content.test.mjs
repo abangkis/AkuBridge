@@ -31,7 +31,7 @@ function fixture(sample, mode = "window") {
 test("foreground alone does not confirm content, including on reused tabs", async () => {
   for (const mode of ["reuse", "window", "tab"]) {
     const f = fixture(ms => ({ state: ms < 600 ? "loading" : "ready" }), mode);
-    assert.deepEqual(await f.run(), { state: "ready", waitMs: 600, attempted: false, readerMode: mode });
+    assert.deepEqual(await f.run(), { state: "ready", reason: "ready", retry: "none", waitMs: 600, attempted: false, readerMode: mode });
     assert.deepEqual(f.retries, []);
   }
 });
@@ -39,7 +39,7 @@ test("foreground alone does not confirm content, including on reused tabs", asyn
 test("recovery targets only a continuously blank new document and waits for replacement content", async () => {
   for (const mode of ["window", "tab"]) {
     const f = fixture(ms => ms < 4500 ? { state: "blank" } : { state: "ready", id: "next" }, mode);
-    assert.deepEqual(await f.run(), { state: "ready", readerMode: mode, attempted: true, waitMs: 4500 });
+    assert.deepEqual(await f.run(), { state: "ready", reason: "ready", retry: "issued", readerMode: mode, attempted: true, waitMs: 4500 });
     assert.deepEqual(f.retries, [4200]);
   }
 });
@@ -75,6 +75,76 @@ test("a cold reader may briefly expose the marker before the post commits", asyn
   const f = fixture(ms => ms < 600 ? { tab: { url: "http://127.0.0.1:11122/split-reader-intent" } } : { state: "ready" });
   assert.equal((await f.run()).state, "ready");
   assert.deepEqual(f.retries, []);
+});
+
+test("a recheck can skip or lose confirmation without reporting a reload", async () => {
+  for (const retry of ["skipped", "unknown"]) {
+    const f = fixture(() => ({ state: "blank" }));
+    const probe = f.api.scripting.executeScript;
+    let calls = 0;
+    f.api.scripting.executeScript = async options => {
+      if (!options.args[2]) return probe(options);
+      calls++;
+      if (retry === "unknown") throw Error("document replaced");
+      return [{ result: "loading" }];
+    };
+    const result = await f.run();
+    assert.equal(result.attempted, false);
+    assert.equal(result.retry, retry);
+    assert.equal(calls, 1);
+  }
+});
+
+test("nonempty unmatched pages stay distinct from blanks and never authorize recovery", async () => {
+  for (const reason of ["unmatched_text", "card_only", "loading"]) {
+    const f = fixture(() => ({ state: reason }));
+    const result = await f.run();
+    assert.equal(result.state, "unverified");
+    assert.equal(result.reason, reason);
+    assert.equal(result.waitMs, 10000);
+    assert.deepEqual(f.retries, []);
+  }
+});
+
+test("isolated source probes distinguish post content, headers and unmatched text", () => {
+  for (const [source, path, selector, content] of [
+    ["x", "/a/status/42", "article", "tweetText"],
+    ["linkedin", "/feed/update/urn:li:activity:42", "[data-view-name", "update-components-text"],
+    ["instagram", "/p/ABC/", "article", "h1"],
+    ["facebook", "/a/posts/42", "[role=", "data-ad-preview"],
+  ]) {
+    const href = "https://example.test" + path;
+    let variant = "text";
+    const box = { checkVisibility: () => true, getBoundingClientRect: () =>
+      ({ width: 200, height: 100, top: 0, bottom: 100, left: 0, right: 200 }) };
+    const child = { ...box, innerText: "caption", closest: s => {
+      if (s.startsWith("header")) return variant === "header" ? {} : null;
+      if (s.startsWith("a,")) return null;
+      return variant === "nested" ? {} : card;
+    } };
+    const card = { ...box, dataset: { urn: "urn:li:activity:42" }, matches: () => false, closest: () => null,
+      querySelector: () => ({ closest: () => ({ href: variant === "wrong" ?
+        href.replace("42", "99").replace("ABC", "XYZ") : href }) }),
+      querySelectorAll: s => {
+        if (variant === "busy") return [];
+        if (variant === "author") return s.includes("dir=auto") ? [child] : [];
+        if (variant === "media") return s.startsWith("video,") ? [{ ...child, videoWidth: 320 }] : [];
+        return s.includes(content) ? [child] : [];
+      } };
+    const document = { visibilityState: "visible", body: { innerText: "sample" }, readyState: "complete",
+      querySelector: () => variant === "busy" ? {} : null,
+      querySelectorAll: s => variant !== "missing" && s.startsWith(selector) ? [card] : [] };
+    const inspect = vm.runInNewContext("(" + inspectReaderDocument.toString() + ")",
+      { document, location: { href }, URL, innerHeight: 700, innerWidth: 800 });
+    for (const [name, expected] of Object.entries({ text: "ready", media: "ready", header: "card_only",
+      nested: "card_only", author: "card_only", busy: "loading", missing: "unmatched_text" })) {
+      variant = name;
+      assert.equal(inspect(href, source, 0), expected, source + " " + name);
+    }
+    variant = "wrong";
+    card.dataset.urn = "urn:li:activity:99";
+    assert.equal(inspect(href, source, 0), "unmatched_text", source);
+  }
 });
 
 test("pending navigation and access failures cannot authorize a retry", async () => {
