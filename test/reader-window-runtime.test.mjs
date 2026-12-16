@@ -256,6 +256,21 @@ test("a stale selection reply cannot confirm foreground or block a queued reopen
   assert.deepEqual(chrome.removedTabs, [first.tabId + 1, first.tabId + 2]);
 });
 
+test("only an acknowledged foreground reuse enables read-only observation", async () => {
+  const reader = createReaderWindowRuntime(fakeChrome());
+  const url = "https://x.com/aku/status/101";
+  const modes = [];
+  const open = ack => reader.open(url, { readerIntent: {
+    url: "http://local/marker", prepare: async () => {},
+    foreground: async mode => { modes.push(mode); return ack; },
+  } });
+  const accepted = { foreground: true, observeReuse: true };
+  assert.equal((await open(accepted)).observeReuse, undefined);
+  assert.equal((await open({ foreground: true })).observeReuse, undefined);
+  assert.equal((await open(accepted)).observeReuse, true);
+  assert.deepEqual(modes, ["window", "reuse", "reuse"]);
+});
+
 test("split reused minimized reader restores normal before requesting focus", async () => {
   const chrome = fakeChrome();
   const reader = createReaderWindowRuntime(chrome);

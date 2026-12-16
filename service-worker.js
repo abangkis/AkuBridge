@@ -2674,7 +2674,7 @@ async function openNativePostInReaderWindow(source, value, readerIntent = null) 
   // Foreground activation has its own short ticket. Never wait for content before it.
   const readerContent = result.foreground === "manual_required" ? null
     : await waitForReaderContent(chrome, result, url.href, source, {
-        current: () => latestReaderObservation === observation,
+        current: () => latestReaderObservation === observation && readerIntent?.current?.() !== false,
       });
   return {
     source,

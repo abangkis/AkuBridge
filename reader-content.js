@@ -89,12 +89,17 @@ export async function waitForReaderContent(api, binding, expected, source, {
   let unavailable = 0;
   const deadline = start + 10_000;
   const { tabId, windowId, readerMode } = binding;
+  // Only Sidecar's verified lease-release acknowledgement enables extended
+  // reuse observation. Older hosts and ordinary opens keep the short path.
+  const observing = readerMode === "reuse" && binding.observeReuse === true;
+  let observedDocument, firstVisibleMs = -1, firstReadyMs = -1;
   // A new document can briefly lag window activation. Observe it without
   // restoring the window, stealing focus or extending the original deadline.
   let hiddenSince, hiddenDocument, firstHiddenMs, hiddenSamples = 0, recovered = false;
   let blankSince = 0, blankDocument, retry = "none", last = "loading";
-  const finish = (state, reason = state) => ({
+  const finish = (state, reason = state, stop = state) => ({
     state, readerMode, reason, retry, attempted: retry === "issued", waitMs: Math.max(0, clock() - start),
+    ...(observing ? { timing: { firstVisibleMs, firstReadyMs, stop } } : {}),
     ...(hiddenSamples ? { visibility: { firstHiddenMs, hiddenSamples, recovered } } : {}),
   });
   // A renderer can hang even when tabs.update returned. Bound each API wait too.
@@ -117,12 +122,21 @@ export async function waitForReaderContent(api, binding, expected, source, {
     return finish("hidden");
   }
   while (clock() < deadline) {
-    if (!current()) return finish("left");
-    let tab;
-    try { tab = await bounded(api.tabs.get(tabId)); }
-    catch { return finish("unverified", "tab_unavailable"); }
-    if (!current() || tab.windowId !== windowId || !tab.active) return finish("left");
+    if (!current()) return finish("left", "left", "superseded");
+    let tab, reader;
+    try {
+      [tab, reader] = await bounded(Promise.all([
+        api.tabs.get(tabId), observing ? api.windows.get(windowId) : null,
+      ]));
+    } catch { return finish("unverified", "tab_unavailable"); }
+    if (!current()) return finish("left", "left", "superseded");
+    if (tab.windowId !== windowId || !tab.active) return finish("left");
     if (tab.pendingUrl && tab.pendingUrl !== expected) return finish("left");
+    if (observing) {
+      if (reader?.id !== windowId || tab.url !== expected || tab.pendingUrl) return finish("left");
+      if (reader.state === "minimized") return finish("hidden", "minimized", "minimized");
+      if (clock() >= deadline) break;
+    }
     // A cold window may still expose the local marker before the post commits.
     if (clock() - start >= 900 && tab.status === "complete" && !tab.pendingUrl) {
       if (!tab.url) return finish("unverified", "url_unavailable");
@@ -134,7 +148,13 @@ export async function waitForReaderContent(api, binding, expected, source, {
           target: { tabId }, injectImmediately: true, func: inspectReaderDocument, args: [expected, source, 0],
         }));
         // A newer click can reuse the exact tab and document during this probe.
-        if (!current()) return finish("left");
+        if (!current()) return finish("left", "left", "superseded");
+        if (observing) {
+          if (!frame?.documentId) return finish("unverified", "probe_failed");
+          observedDocument ??= frame.documentId;
+          if (frame.documentId !== observedDocument) return finish("left", "left", "document_changed");
+          if (clock() >= deadline) break;
+        }
         unavailable = 0;
         last = frame?.result ?? "probe_failed";
         if (retry === "none" && last === "blank" && frame.documentId && tab.url === expected &&
@@ -163,8 +183,13 @@ export async function waitForReaderContent(api, binding, expected, source, {
           }
           firstHiddenMs ??= hiddenSince - start;
           hiddenSamples++;
-          if (clock() - hiddenSince >= 900) return hiddenResult();
+          if (!observing && clock() - hiddenSince >= 900) return hiddenResult();
         } else {
+          if (observing && ["ready", "loading", "blank", "card_only", "unmatched_text", "restricted"].includes(last)) {
+            const elapsed = Math.max(0, clock() - start);
+            if (firstVisibleMs < 0) firstVisibleMs = elapsed;
+            if (last === "ready") firstReadyMs = elapsed;
+          }
           if (hiddenSamples && ["ready", "loading", "blank", "card_only", "unmatched_text"].includes(last)) recovered = true;
           hiddenSince = undefined;
           if (["ready", "other", "restricted"].includes(last)) return finish(last);
@@ -183,6 +208,6 @@ export async function waitForReaderContent(api, binding, expected, source, {
     }
     await sleep(Math.min(300, Math.max(0, deadline - clock())));
   }
-  if (last === "hidden") return finish("hidden");
-  return finish(last === "blank" ? "blank" : "unverified", last);
+  if (last === "hidden") return finish("hidden", last, "deadline");
+  return finish(last === "blank" ? "blank" : "unverified", last, "deadline");
 }

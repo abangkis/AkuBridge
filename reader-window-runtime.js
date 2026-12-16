@@ -139,7 +139,7 @@ async function openReaderTab(chromeApi, url, options = {}) {
     }
   }
   reuseTrace?.mark("foreground_request_started");
-  const foregroundResult = options.readerIntent ? await options.readerIntent.foreground() : null;
+  const foregroundResult = options.readerIntent ? await options.readerIntent.foreground(readerMode) : null;
   reuseTrace?.mark("foreground_request_returned");
   return {
     windowId: window?.id ?? windowId,
@@ -147,6 +147,8 @@ async function openReaderTab(chromeApi, url, options = {}) {
     url: tab?.url ?? normalizedUrl,
     created,
     readerMode,
+    ...(readerMode === "reuse" && foregroundResult?.foreground === true && foregroundResult.observeReuse === true
+      ? { observeReuse: true } : {}),
     ...(foregroundResult?.foreground === false && foregroundResult?.manualRequired === true
       ? {
           foreground: "manual_required",

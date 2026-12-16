@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { waitForReaderContent, inspectReaderDocument } from "../reader-content.js";
 
 const url = "https://x.com/user/status/42";
-function fixture(sample, mode = "window") {
+function fixture(sample, mode = "window", observeReuse = false) {
   let now = 0;
   const retries = [];
-  const binding = { windowId: 3, tabId: 7, readerMode: mode };
+  const binding = { windowId: 3, tabId: 7, readerMode: mode, observeReuse };
   const api = {
+    windows: { get: async id => ({ id, state: sample(now).windowState ?? "normal" }) },
     tabs: { get: async id => {
       assert.equal(id, 7);
       return { windowId: 3, active: true, status: "complete", url, ...sample(now).tab };
@@ -29,6 +30,46 @@ function fixture(sample, mode = "window") {
     clock: () => now, sleep: async ms => { now += ms; }, current,
   }) };
 }
+
+test("verified reuse distinguishes delayed visibility from content readiness", async () => {
+  const f = fixture(ms => ({ state: ms < 1200 ? "hidden" : ms < 4200 ? "loading" : "ready" }), "reuse", true);
+  const result = await f.run();
+  assert.equal(result.state, "ready");
+  assert.deepEqual(result.timing, { firstVisibleMs: 1200, firstReadyMs: 4200, stop: "ready" });
+  assert.deepEqual(result.visibility, { firstHiddenMs: 0, hiddenSamples: 4, recovered: true });
+  assert.deepEqual(f.retries, []);
+});
+
+test("reuse keeps the original deadline without promoting visibility to ready or reloading", async () => {
+  for (const state of ["hidden", "loading", "blank", "card_only"]) {
+    const f = fixture(() => ({ state }), "reuse", true);
+    const result = await f.run();
+    assert.equal(result.waitMs, 10000);
+    assert.deepEqual(result.timing, { firstVisibleMs: state === "hidden" ? -1 : 0, firstReadyMs: -1, stop: "deadline" });
+    assert.deepEqual(f.retries, []);
+  }
+  const first = fixture(() => ({ state: "hidden" }), "window", true);
+  assert.equal((await first.run()).waitMs, 900);
+});
+
+test("read-only observation stops on minimize, navigation, inactivity, replacement and supersession", async () => {
+  for (const [change, stop] of [
+    [{ windowState: "minimized" }, "minimized"],
+    [{ tab: { pendingUrl: url } }, "left"],
+    [{ tab: { active: false } }, "left"],
+    [{ tab: { windowId: 99 } }, "left"],
+    [{ id: "replacement", state: "ready" }, "document_changed"],
+  ]) {
+    const f = fixture(ms => ({ state: "hidden", ...(ms >= 1500 ? change : {}) }), "reuse", true);
+    const result = await f.run();
+    assert.equal(result.waitMs, 1500);
+    assert.deepEqual(result.timing, { firstVisibleMs: -1, firstReadyMs: -1, stop });
+    assert.deepEqual(f.retries, []);
+  }
+  let current = true;
+  const f = fixture(ms => { current = ms < 1500; return { state: "hidden" }; }, "reuse", true);
+  assert.equal((await f.run(() => current)).timing.stop, "superseded");
+});
 
 test("a newer click during the last blank probe prevents recovery even for the same document", async () => {
   const f = fixture(() => ({ state: "blank" }));
