@@ -6,6 +6,27 @@ import {
   createReaderWindowRuntime,
 } from "../reader-window-runtime.js";
 
+for (const failure of ["switch", "rejection", "superseded"]) {
+  test("pending broker handoff respects " + failure, async () => {
+    const chrome = fakeChrome();
+    const reader = createReaderWindowRuntime(chrome);
+    const url = "https://x.com/aku/status/101";
+    const post = await reader.open(url);
+    const other = await reader.open("https://x.com/aku/status/102");
+    let current = true;
+    await assert.rejects(reader.open(url, { readerIntent: {
+      url: "http://local/marker", prepare: async () => {}, current: () => current,
+      foreground: async () => {
+        if (failure === "switch") await chrome.tabs.update(other.tabId, { active: true });
+        if (failure === "superseded") current = false;
+        return { foreground: failure !== "rejection", selectionPending: true };
+      },
+      selected: async () => assert.fail("invalid selection"),
+    } }), /changed|not confirmed/);
+    assert.deepEqual(chrome.removedTabs, [other.tabId + 1]);
+    assert.equal(chrome.updatedTabs.some(([id, c]) => id === post.tabId && c.active), false);
+  });
+}
 test("native reader creates a dedicated window and reuses it for later posts", async () => {
   const chrome = fakeChrome();
   const runtime = createReaderWindowRuntime(chrome);
@@ -61,7 +82,7 @@ test("native reader discards a binding that collides with a managed capture wind
   assert.deepEqual(chrome.removedStorageKeys, [READER_WINDOW_STORAGE_KEY]);
 });
 
-test("reuse selects the post and removes the marker before restoring and focusing the reader", async () => {
+test("reuse waits for Windows foreground with the marker active and releases after cleanup", async () => {
   const chrome = fakeChrome();
   const reader = createReaderWindowRuntime(chrome);
   const url = "https://www.linkedin.com/feed/update/urn:li:activity:123/";
@@ -81,7 +102,7 @@ test("reuse selects the post and removes the marker before restoring and focusin
   const update = chrome.tabs.update;
   chrome.tabs.update = async (id, changes) => {
     const before = await chrome.windows.get(post.windowId);
-    assert.equal(before.focused, false);
+    assert.equal(before.focused, true);
     assert.equal(before.tabs.find(t => t.active).url, "http://local/marker");
     assert.equal(id, post.tabId);
     assert.deepEqual(changes, { active: true });
@@ -95,22 +116,30 @@ test("reuse selects the post and removes the marker before restoring and focusin
   const updateWindow = chrome.windows.update;
   chrome.windows.update = async (id, changes) => {
     const current = await chrome.windows.get(id);
-    assert.deepEqual(current.tabs.map(t => [t.id, t.active]), [[post.tabId, true]]);
+    assert.equal(current.tabs.find(t => t.active).url, "http://local/marker");
     return updateWindow(id, changes);
   };
   const reuseTrace = createReaderReuseTrace();
   const result = await reader.open(url, { readerIntent: {
-    url: "http://local/marker", prepare: async () => {}, foreground: async () => {}, reuseTrace,
+    url: "http://local/marker", prepare: async () => {}, reuseTrace,
+    foreground: async () => {
+      assert.equal((await chrome.windows.get(post.windowId)).tabs.find(t => t.active).url, "http://local/marker");
+      return { foreground: true, selectionPending: true };
+    },
+    selected: async () => {
+      assert.equal((await chrome.windows.get(post.windowId)).tabs.length, 1);
+      return { foreground: true, observeReuse: true };
+    },
   } });
   const { startedAtMs, samples } = reuseTrace.finish();
   assert.equal(result.tabId, post.tabId);
   assert.equal(listeners.size, 0);
   assert.ok(Number.isSafeInteger(startedAtMs));
   assert.deepEqual(samples.map(s => s.phase), [
-    "marker_create_started", "marker_created",
-    "post_select_started", "post_activated_event", "post_select_returned", "marker_remove_started",
-    "marker_removed", "window_normal_returned", "window_focus_returned",
+    "marker_create_started", "marker_created", "window_normal_returned", "window_focus_returned",
     "foreground_request_started", "foreground_request_returned",
+    "post_select_started", "post_activated_event", "post_select_returned",
+    "marker_remove_started", "marker_removed",
   ]);
   assert.ok(samples.every((s, i) => s.offsetMs >= (samples[i - 1]?.offsetMs ?? 0)));
 });
@@ -138,10 +167,14 @@ for (const phase of ["cleanup", "focus"]) {
     };
     await assert.rejects(reader.open(url, { readerIntent: {
       url: "http://local/marker", prepare: async () => {},
-      foreground: async () => assert.fail("stale selection reached the broker"),
+      foreground: async () => {
+        assert.equal(phase, "cleanup");
+        return { foreground: true, selectionPending: true };
+      },
+      selected: async () => assert.fail("stale selection acknowledged"),
     } }), /changed/);
     assert.deepEqual(chrome.removedTabs, [other.tabId + 1]);
-    if (phase === "cleanup") assert.deepEqual(chrome.updatedWindows, []);
+    assert.equal(chrome.updatedWindows.length, 2);
   });
 }
 
@@ -256,7 +289,7 @@ test("failed explicit selection removes only its marker and the next click can r
   const first = await reader.open(url);
   const update = chrome.tabs.update;
   let confirmed = 0;
-  const readerIntent = { url: "http://local/marker", prepare: async () => {}, foreground: async () => { confirmed++; } };
+  const readerIntent = { url: "http://local/marker", prepare: async () => {}, foreground: async () => ({ foreground: true, selectionPending: true }), selected: async () => { confirmed++; return { foreground: true, observeReuse: true }; } };
   chrome.tabs.update = async () => { throw new Error("selection rejected"); };
   await assert.rejects(reader.open(url, { readerIntent }), /selection rejected/);
   assert.equal(confirmed, 0);
@@ -268,7 +301,7 @@ test("failed explicit selection removes only its marker and the next click can r
   assert.equal((await chrome.windows.get(first.windowId)).tabs.length, 1);
 });
 
-test("a stale selection reply cannot confirm foreground or block a queued reopen", async () => {
+test("a stale selection reply cannot complete the handoff or block a queued reopen", async () => {
   const chrome = fakeChrome();
   const reader = createReaderWindowRuntime(chrome);
   const url = "https://x.com/aku/status/101";
@@ -283,13 +316,13 @@ test("a stale selection reply cannot confirm foreground or block a queued reopen
   const open = name => reader.open(url, { readerIntent: {
     url: "http://local/marker/" + name,
     prepare: async () => { calls.push("prepare " + name); },
-    foreground: async () => { calls.push("foreground " + name); },
+    foreground: async () => { calls.push("foreground " + name); return { foreground: true }; },
   } });
   const stale = open("first");
   const next = open("next");
   await assert.rejects(stale, /changed during selection/);
   assert.equal((await next).tabId, first.tabId);
-  assert.deepEqual(calls, ["prepare first", "prepare next", "foreground next"]);
+  assert.deepEqual(calls, ["prepare first", "foreground first", "prepare next", "foreground next"]);
   assert.deepEqual(chrome.removedTabs, [first.tabId + 1, first.tabId + 2]);
 });
 
@@ -315,7 +348,7 @@ test("split reused minimized reader restores normal before requesting focus", as
   await chrome.windows.update(first.windowId, { state: "minimized" });
   await reader.open("https://x.com/aku/status/101", { readerIntent: {
     url: "http://127.0.0.1:11122/split-reader-intent?id=split_one",
-    prepare: async () => {}, foreground: async () => {},
+    prepare: async () => {}, foreground: async () => ({ foreground: true }),
   } });
   assert.deepEqual(chrome.updatedWindows.slice(-2), [[first.windowId, { state: "normal" }], [first.windowId, { focused: true }]]);
 });
@@ -433,7 +466,7 @@ test("split reader observes only the post tab operation on each click", async ()
   const readerIntent = {
     url: "http://local/marker",
     prepare: async () => {},
-    foreground: async () => {},
+    foreground: async () => ({ foreground: true }),
     observeTab: (phase, operation) => {
       phases.push(phase);
       return operation();

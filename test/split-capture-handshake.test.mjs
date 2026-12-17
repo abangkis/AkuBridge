@@ -168,7 +168,8 @@ test("split reader requests observation only for reuse and honors the host ackno
       open_native_post: async (action, { readerIntent }) => {
         current = readerIntent.current;
         await readerIntent.prepare();
-        const ack = await readerIntent.foreground(action.mode);
+        let ack = await readerIntent.foreground(action.mode);
+        if (ack?.selectionPending) ack = await readerIntent.selected();
         return { observing: ack?.observeReuse === true };
       },
     },
@@ -177,7 +178,7 @@ test("split reader requests observation only for reuse and honors the host ackno
       if (path.endsWith("/next")) return new Promise(resolve => { next = resolve; });
       if (path.includes("/results/")) results.push(JSON.parse(options.body));
       else sent.push(JSON.parse(options.body));
-      return { ok: true, json: async () => ({ foreground: true, observeReuse: path.endsWith("/split_new") }) };
+      return { ok: true, json: async () => ({ foreground: true, selectionPending: path.endsWith("/foreground/split_new"), observeReuse: path.endsWith("/selected/split_new") }) };
     },
     setInterval: () => 1, clearInterval() {}, diagnostic() {},
   });
@@ -188,7 +189,7 @@ test("split reader requests observation only for reuse and honors the host ackno
   }
   next({ status: 410 });
   await new Promise(setImmediate);
-  assert.deepEqual(sent, [{}, {}, {}, {observeReuse: true}, {}, {observeReuse: true}]);
+  assert.deepEqual(sent, [{}, {}, {}, {selectAfterForeground: true}, {}, {selectAfterForeground: true}, {}]);
   assert.deepEqual(results.map(r => r.result.observing), [false,false,true]);
   assert.equal(current(), false);
 });
@@ -339,10 +340,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Store bootstrap removal selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.46.0");
-  assert.equal(manifest.version_name, "0.9.46");
+  assert.equal(manifest.version, "0.9.47.0");
+  assert.equal(manifest.version_name, "0.9.47");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v46.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v47.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);

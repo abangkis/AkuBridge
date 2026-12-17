@@ -79,20 +79,38 @@ async function openReaderTab(chromeApi, url, options = {}) {
       throw new Error("Native reader tab changed during focus handoff.");
     }
   };
+  let foregroundResult;
+  const requestForeground = async () => {
+    reuseTrace?.mark("foreground_request_started");
+    foregroundResult = await options.readerIntent.foreground(readerMode);
+    reuseTrace?.mark("foreground_request_returned");
+  };
   const prepareExistingReader = async (post) => {
     const marker = await chromeApi.tabs.create({ windowId, url: options.readerIntent.url, active: true });
     reuseTrace?.mark("marker_created");
     try {
       await options.readerIntent.prepare();
       if (!post) return null;
-      // Bind the window using the marker, but never request focus on it.
-      // Select explicitly before cleanup so Chrome need not choose a fallback tab.
-      const current = await chromeApi.windows.get(windowId, { populate: true });
-      const target = current.tabs?.find(t => t.id === post.id);
-      if (!current.tabs?.some(t => t.id === marker.id && t.active) || !matchesPost(target)) {
-        throw new Error("Native reader tab changed during preparation.");
+      // Keep the marker active until the Windows broker confirms foreground.
+      // Revalidate both tabs after each handoff before changing the selection.
+      const check = async () => {
+        const current = await chromeApi.windows.get(windowId, { populate: true });
+        const target = current.tabs?.find(t => t.id === post.id);
+        const active = current.tabs?.find(t => t.active);
+        if (options.readerIntent.current?.() === false || active?.id !== marker.id ||
+            (active.pendingUrl || active.url) !== options.readerIntent.url || !matchesPost(target)) {
+          throw new Error("Native reader tab changed during preparation.");
+        }
+        return target;
+      };
+      await check();
+      await focusReader();
+      await check();
+      await requestForeground();
+      if (foregroundResult?.foreground !== true) {
+        throw new Error("Native reader foreground was not confirmed.");
       }
-      return await selectPost(target);
+      return await selectPost(await check());
     } finally {
       if (Number.isInteger(marker?.id)) {
         reuseTrace?.mark("marker_remove_started");
@@ -114,11 +132,13 @@ async function openReaderTab(chromeApi, url, options = {}) {
       }));
       await focusReader();
     } else if (options.readerIntent) {
-      // Restore with the post already active. Do not override a user tab switch
-      // during marker removal or pass a stale target to the foreground broker.
       await verifyActivePost(tab);
-      await focusReader();
-      await verifyActivePost(tab);
+      if (foregroundResult.selectionPending) {
+        foregroundResult = await options.readerIntent.selected();
+        if (!foregroundResult?.foreground || !foregroundResult.observeReuse) {
+          throw new Error("Native reader selection was not acknowledged.");
+        }
+      }
     } else {
       tab = await selectPost(tab);
       await focusReader();
@@ -150,9 +170,7 @@ async function openReaderTab(chromeApi, url, options = {}) {
       await chromeApi.windows.update(window.id, { focused: true });
     }
   }
-  reuseTrace?.mark("foreground_request_started");
-  const foregroundResult = options.readerIntent ? await options.readerIntent.foreground(readerMode) : null;
-  reuseTrace?.mark("foreground_request_returned");
+  if (options.readerIntent && readerMode !== "reuse") await requestForeground();
   return {
     windowId: window?.id ?? windowId,
     tabId: tab?.id ?? null,

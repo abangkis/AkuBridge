@@ -1,3 +1,5 @@
+import { createReuseProbe } from "./reader-reuse-probe.js";
+
 // Runs in the isolated world of the top document. Return only a classification.
 // A retry is pinned to the same Chrome document, never just the current tab ID.
 export function inspectReaderDocument(expected, source, retryUntil) {
@@ -82,7 +84,7 @@ export function inspectReaderDocument(expected, source, retryUntil) {
 }
 
 export async function waitForReaderContent(api, binding, expected, source, {
-  clock = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), current = () => true,
+  clock = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), current = () => true, reuseTrace,
 } = {}) {
   const start = clock();
   const prefix = new URL(expected).origin + "/";
@@ -92,6 +94,7 @@ export async function waitForReaderContent(api, binding, expected, source, {
   // Only Sidecar's verified lease-release acknowledgement enables extended
   // reuse observation. Older hosts and ordinary opens keep the short path.
   const observing = readerMode === "reuse" && binding.observeReuse === true;
+  const sampleReuse = createReuseProbe(api, binding, reuseTrace, current, clock);
   let observedDocument, firstVisibleMs = -1, firstReadyMs = -1;
   // A new document can briefly lag window activation. Observe it without
   // restoring the window, stealing focus or extending the original deadline.
@@ -153,6 +156,8 @@ export async function waitForReaderContent(api, binding, expected, source, {
           if (!frame?.documentId) return finish("unverified", "probe_failed");
           observedDocument ??= frame.documentId;
           if (frame.documentId !== observedDocument) return finish("left", "left", "document_changed");
+          if (sampleReuse) await sampleReuse(frame, reader, bounded, deadline);
+          if (!current()) return finish("left", "left", "superseded");
           if (clock() >= deadline) break;
         }
         unavailable = 0;
