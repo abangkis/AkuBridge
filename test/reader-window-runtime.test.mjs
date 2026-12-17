@@ -5,7 +5,6 @@ import {
   READER_WINDOW_STORAGE_KEY,
   createReaderWindowRuntime,
 } from "../reader-window-runtime.js";
-
 for (const failure of ["switch", "rejection", "superseded"]) {
   test("pending broker handoff respects " + failure, async () => {
     const chrome = fakeChrome();
@@ -388,15 +387,25 @@ for (const reuse of [false, true]) test(`split reader binds exact window before 
     },
     foreground: async () => {
       assert.equal(prepared, true);
-      assert.equal(chrome.removedTabs.length, reuse ? 1 : 0);
+      assert.equal(chrome.removedTabs.length, 0);
       const window = await chrome.windows.get(2);
-      assert.equal(window.tabs.some((tab) => tab.url === markerURL), false);
-      assert.equal(window.tabs.at(-1).url, "https://x.com/aku/status/102");
+      assert.equal(window.tabs.find(tab => tab.active).url, markerURL);
+      assert.equal(window.tabs.some(tab => tab.url === "https://x.com/aku/status/102"), false);
       assert.deepEqual(chrome.updatedWindows.slice(-2), [[2, { state: "normal" }], [2, { focused: true }]]);
       foregrounded = true;
+      return { foreground: true, selectionPending: true };
+    },
+    selected: async () => {
+      assert.equal(foregrounded, true);
+      assert.equal(chrome.removedTabs.length, 1);
+      const current = await chrome.windows.get(2);
+      assert.equal(current.tabs.find(t => t.active).url, "https://x.com/aku/status/102");
+      assert.equal(current.tabs.some(t => t.url === markerURL), false);
+      return { foreground: true, observeFirst: true };
     },
   } });
   assert.equal(foregrounded, true);
+  assert.equal(result.observeFirst, true);
   assert.equal(result.windowId, 2);
   if (!reuse) assert.equal(chrome.createdWindows[0].focused, false);
 });
@@ -435,6 +444,8 @@ test("native reader carries only manual-required foreground feedback to its call
   } });
   assert.equal(result.foreground, "manual_required");
   assert.equal(result.message, message);
+  const reader = await chrome.windows.get(result.windowId, { populate: true });
+  assert.deepEqual(reader.tabs.map(t => t.url), ["https://x.com/aku/status/101"]);
 
   const ordinary = await createReaderWindowRuntime(fakeChrome()).open("https://x.com/aku/status/101", { readerIntent: {
     url: "http://127.0.0.1:11122/split-reader-intent?id=split_normal",
@@ -475,5 +486,23 @@ test("split reader observes only the post tab operation on each click", async ()
   for (const post of ["101", "102", "101"]) {
     await reader.open("https://x.com/aku/status/" + post, { readerIntent });
   }
-  assert.deepEqual(phases, ["navigate_marker_tab", "create_post_tab", "reuse_post_tab"]);
+  assert.deepEqual(phases, ["create_post_tab", "create_post_tab", "reuse_post_tab"]);
+});
+
+for (const mode of ["window", "tab"]) test("first " + mode + " never opens a post after the user switches tabs", async () => {
+  const chrome = fakeChrome();
+  const reader = createReaderWindowRuntime(chrome);
+  if (mode === "tab") await reader.open("https://x.com/aku/status/10");
+  const url = "https://x.com/aku/status/42";
+  await assert.rejects(reader.open(url, { readerIntent: {
+    url: "http://local/marker", prepare: async () => {},
+    foreground: async () => {
+      await chrome.tabs.create({ windowId: 2, url: "https://x.com/home", active: true });
+      return { foreground: true, selectionPending: true };
+    },
+    selected: async () => assert.fail("unexpected selection"),
+  } }), /changed/);
+  const win = await chrome.windows.get(2);
+  assert.equal(win.tabs.find(t => t.active).url, "https://x.com/home");
+  assert.equal(win.tabs.some(t => t.url === url), false);
 });

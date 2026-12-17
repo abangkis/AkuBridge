@@ -94,6 +94,7 @@ export async function waitForReaderContent(api, binding, expected, source, {
   // Only Sidecar's verified lease-release acknowledgement enables extended
   // reuse observation. Older hosts and ordinary opens keep the short path.
   const observing = readerMode === "reuse" && binding.observeReuse === true;
+  const timed = observing || (binding.observeFirst === true && (readerMode === "window" || readerMode === "tab"));
   const sampleReuse = createReuseProbe(api, binding, reuseTrace, current, clock);
   let observedDocument, firstVisibleMs = -1, firstReadyMs = -1;
   // A new document can briefly lag window activation. Observe it without
@@ -102,7 +103,7 @@ export async function waitForReaderContent(api, binding, expected, source, {
   let blankSince = 0, blankDocument, retry = "none", last = "loading";
   const finish = (state, reason = state, stop = state) => ({
     state, readerMode, reason, retry, attempted: retry === "issued", waitMs: Math.max(0, clock() - start),
-    ...(observing ? { timing: { firstVisibleMs, firstReadyMs, stop } } : {}),
+    ...(timed ? { timing: { firstVisibleMs, firstReadyMs, stop } } : {}),
     ...(hiddenSamples ? { visibility: { firstHiddenMs, hiddenSamples, recovered } } : {}),
   });
   // A renderer can hang even when tabs.update returned. Bound each API wait too.
@@ -120,7 +121,7 @@ export async function waitForReaderContent(api, binding, expected, source, {
       const [current, tab] = await bounded(Promise.all([api.windows.get(windowId), api.tabs.get(tabId)]), 200);
       if (tab.windowId !== windowId || !tab.active || (tab.pendingUrl && tab.pendingUrl !== expected) ||
           (tab.url && tab.url !== expected)) return finish("left");
-      if (current?.id === windowId && current.state === "minimized") return finish("hidden", "minimized");
+      if (current?.id === windowId && current.state === "minimized") return finish("hidden", "minimized", "minimized");
     } catch { /* Missing evidence cannot establish minimization. */ }
     return finish("hidden");
   }
@@ -190,7 +191,7 @@ export async function waitForReaderContent(api, binding, expected, source, {
           hiddenSamples++;
           if (!observing && clock() - hiddenSince >= 900) return hiddenResult();
         } else {
-          if (observing && ["ready", "loading", "blank", "card_only", "unmatched_text", "restricted"].includes(last)) {
+          if (timed && ["ready", "loading", "blank", "card_only", "unmatched_text", "restricted"].includes(last)) {
             const elapsed = Math.max(0, clock() - start);
             if (firstVisibleMs < 0) firstVisibleMs = elapsed;
             if (last === "ready") firstReadyMs = elapsed;

@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import { waitForReaderContent, inspectReaderDocument } from "../reader-content.js";
 
 const url = "https://x.com/user/status/42";
-function fixture(sample, mode = "window", observeReuse = false) {
+function fixture(sample, mode = "window", observeReuse = false, observeFirst = false) {
   let now = 0;
   const retries = [];
-  const binding = { windowId: 3, tabId: 7, readerMode: mode, observeReuse };
+  const binding = { windowId: 3, tabId: 7, readerMode: mode, observeReuse, observeFirst };
   const api = {
     windows: { get: async id => ({ id, state: sample(now).windowState ?? "normal" }) },
     tabs: { get: async id => {
@@ -296,4 +296,11 @@ test("blank checks are repeated inside the exact document immediately before rec
   assert.equal(reloads, 0);
   assert.equal(probe(url, "x", Date.now() + 500), "retrying");
   assert.equal(reloads, 1);
+});
+
+for (const mode of ["window", "tab"]) test("first " + mode + " records visibility separately from readiness", async () => {
+  const f = fixture(ms => ({ state: ms < 300 ? "hidden" : ms < 600 ? "loading" : "ready" }), mode, false, true);
+  assert.deepEqual((await f.run()).timing, { firstVisibleMs: 300, firstReadyMs: 600, stop: "ready" });
+  const hidden = fixture(() => ({ state: "hidden" }), mode, false, true);
+  assert.deepEqual((await hidden.run()).timing, { firstVisibleMs: -1, firstReadyMs: -1, stop: "hidden" });
 });

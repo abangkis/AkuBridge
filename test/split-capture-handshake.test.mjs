@@ -156,7 +156,7 @@ test("dispatch hints require the live epoch and exact host and leave the fallbac
   resolvePoll({ status: 410 });
 });
 
-test("split reader requests observation only for reuse and honors the host acknowledgement", async () => {
+test("split reader distinguishes first-open selection from reuse and honors host acknowledgement", async () => {
   const key = "a".repeat(64), url = `http://localhost:11122/split-capture-host#${key}`;
   const tab = { id: 4, url };
   const sent = [], results = [];
@@ -189,7 +189,7 @@ test("split reader requests observation only for reuse and honors the host ackno
   }
   next({ status: 410 });
   await new Promise(setImmediate);
-  assert.deepEqual(sent, [{}, {}, {}, {selectAfterForeground: true}, {}, {selectAfterForeground: true}, {}]);
+  assert.deepEqual(sent, [{}, {selectAfterForeground: true, firstOpen: true}, {}, {selectAfterForeground: true}, {}, {selectAfterForeground: true}, {}]);
   assert.deepEqual(results.map(r => r.result.observing), [false,false,true]);
   assert.equal(current(), false);
 });
@@ -340,10 +340,10 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Store bootstrap removal selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.47.0");
-  assert.equal(manifest.version_name, "0.9.47");
+  assert.equal(manifest.version, "0.9.48.0");
+  assert.equal(manifest.version_name, "0.9.48");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
-  assert.equal(manifest.background.service_worker, "service-worker-entry-v47.js");
+  assert.equal(manifest.background.service_worker, "service-worker-entry-v48.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);

@@ -119,8 +119,8 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
           },
           url: `${c.endpoint}/split-reader-intent?id=${encodeURIComponent(action.id)}`,
           prepare: () => readerRequest("prepare", action, c),
-          foreground: mode => readerRequest("foreground", action, c, mode === "reuse"),
-          selected: () => readerRequest("selected", action, c, true),
+          foreground: mode => readerRequest("foreground", action, c, mode),
+          selected: () => readerRequest("selected", action, c),
         },
       } : action.type === "open_source" && capabilities.sourceWindowLifetime === true ? {
         ...c,
@@ -186,16 +186,18 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
       await reload.complete(action.actionId);
     }
   }
-  async function readerRequest(phase, action, c, reuse = false) {
+  async function readerRequest(phase, action, c, mode) {
     if (config !== c || action.type !== "open_native_post") throw new Error("Reader foreground intent expired.");
     const response = await measureBridge("reader_request", () => request(`${c.endpoint}/api/bridge/split-capture/reader/${phase}/${encodeURIComponent(action.id)}`, {
-      method: "POST", headers: bridgeHeaders(c), body: reuse && phase === "foreground" ? '{"selectAfterForeground":true}' : "{}", signal: AbortSignal.timeout(5000),
+      method: "POST", headers: bridgeHeaders(c), body: phase === "foreground"
+        ? JSON.stringify({ selectAfterForeground: true, ...(mode !== "reuse" ? { firstOpen: true } : {}) })
+        : "{}", signal: AbortSignal.timeout(5000),
     }));
     if (!response.ok) {
       const result = await measureBridge("error_body", () => response.json()).catch(() => null);
       throw new Error(result?.error?.message ?? result?.message ?? "Native reader foreground request was rejected.");
     }
-    if (reuse && config === c) {
+    if (phase !== "prepare" && config === c) {
       const reply = await response.json().catch(() => null);
       if (config === c) return reply;
     }
