@@ -17,6 +17,16 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
       .slice(0, maxCandidates),
   );
   const candidates = new Map();
+  // Keep the original numeric token for conflict checks. A rounded number
+  // alone must never become a provider ID, even on older Chrome versions.
+  const numericTokens = new WeakMap();
+  function rememberID(key, value, context) {
+    if ((key === "id" || key === "pk") && typeof value === "number" && !Number.isSafeInteger(value)) {
+      if (!numericTokens.has(this)) numericTokens.set(this, {});
+      numericTokens.get(this)[key] = context?.source ?? "";
+    }
+    return value;
+  }
   let inspectedScriptCount = 0;
   let parsedScriptCount = 0;
   let rejectedScriptCount = 0;
@@ -45,7 +55,7 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     inspectedBytes += text.length;
     let root;
     try {
-      root = JSON.parse(text);
+      root = JSON.parse(text, rememberID);
       parsedScriptCount += 1;
     } catch {
       rejectedScriptCount += 1;
@@ -116,7 +126,29 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     if (merged.length > 0) candidates.set(candidateId, { candidateId, media: merged });
   }
 
+  function canonicalInstagramPostUrl(value, shortcode) {
+    if (typeof value !== "string") return null;
+    try {
+      const url = new URL(value, "https://www.instagram.com/");
+      const match = url.pathname.match(/^\/(p|reel|tv)\/([A-Za-z0-9_-]{3,80})\/?$/i);
+      if (
+        url.protocol !== "https:" || url.port || url.username || url.password ||
+        !["instagram.com", "www.instagram.com"].includes(url.hostname.toLowerCase()) ||
+        match?.[2] !== shortcode
+      ) return null;
+      return `https://www.instagram.com/${match[1].toLowerCase()}/${shortcode}/`;
+    } catch { return null; }
+  }
+
   function mediaFromObject(value) {
+    // The DOM supplies the locator. Do not bind a structured record whose
+    // explicit post link disagrees with its own identity.
+    const link = dataProperty(value, "link");
+    if (link) {
+      const linked = canonicalInstagramPostUrl(link, shortcodeFromObject(value));
+      const type = dataProperty(value, "product_type");
+      if (!linked || (type && linked.split("/")[3] !== (String(type).trim().toLowerCase() === "clips" ? "reel" : "p"))) return [];
+    }
     const carousel = dataProperty(value, "carousel_media");
     const result = [];
     for (const item of Array.isArray(carousel) ? carousel.slice(0, maxMediaPerCandidate) : []) {
@@ -156,16 +188,18 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     posterCandidates.sort((left, right) => mediaScore(right) - mediaScore(left));
     const poster = posterCandidates[0];
     if (!poster) return null;
-    return playback
+    const binding = videoBinding(post, value, shortcodeFromObject(post));
+    const posterOnly = !playback && binding.videoBinding && dataProperty(value, "media_type") === 2;
+    return playback || posterOnly
       ? {
           kind: "video",
           url: poster.url,
           posterUrl: poster.url,
-          ...videoBinding(post, value, shortcodeFromObject(post)),
-          playbackUrl: playback.url,
-          playbackMode: "inline",
-          width: playback.width || poster.width,
-          height: playback.height || poster.height,
+          ...binding,
+          playbackUrl: playback?.url ?? null,
+          playbackMode: playback ? "inline" : "native",
+          width: playback?.width || poster.width,
+          height: playback?.height || poster.height,
           provenance: "instagram_structured_json",
         }
       : {
@@ -261,11 +295,19 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
       const second = decimal(raw);
       const parts = account ? /^([1-9]\d{0,29})(?:_([1-9]\d{0,29}))?$/.exec(second) : null;
       const other = parts?.[1] ?? second;
+      const tokens = numericTokens.get(item);
+      if (tokens && Object.values(tokens).some(token => !token || token !== (first || other))) return "";
+      if (pk != null && !first && tokens?.pk === undefined) return "";
+      if (raw != null && !second && tokens?.id === undefined) return "";
       if (first && other && first !== other) return "";
       if (parts?.[2] && parts[2] !== account) return "";
       return /^[1-9]\d{0,29}$/.test(first || other) ? first || other : "";
     }
+    const alternate = dataProperty(post, "shortcode");
+    if (alternate != null && alternate !== code) return {};
     const owner = id(dataProperty(post, "user"));
+    const childUser = dataProperty(child, "user");
+    if (childUser != null && id(childUser) !== owner) return {};
     const parent = id(post, owner), asset = id(child, owner);
     if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
     return { videoBinding: ["ig1", code, owner, parent, asset].join(":") };

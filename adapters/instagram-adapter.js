@@ -345,13 +345,15 @@
       });
     }
     const playbackUrl = safeInstagramMediaUrl(value.playbackUrl, "video");
-    if (!playbackUrl) return null;
+    const posterOnly = value.playbackMode === "native" && value.playbackUrl == null
+      && typeof value.videoBinding === "string" && /^ig1:[A-Za-z0-9_-]{3,80}(?::[1-9]\d{0,29}){3}$/.test(value.videoBinding);
+    if (!playbackUrl && !posterOnly) return null;
     return Object.freeze({
       kind: "video",
       url: posterUrl,
       posterUrl,
       playbackUrl,
-      playbackMode: "inline",
+      playbackMode: playbackUrl ? "inline" : "native",
       ...(typeof value.videoBinding === "string" && /^ig1:[A-Za-z0-9_-]{3,80}(?::[1-9]\d{0,29}){3}$/.test(value.videoBinding)
         ? { videoBinding: value.videoBinding } : {}),
       width: positiveMediaDimension(value.width),

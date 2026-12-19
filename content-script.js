@@ -1745,6 +1745,9 @@
     });
     const quotedPost = normalizeQuotedPost(quoteEvidence);
     presentation.permalinkSource = sharedIdentity?.source ?? directPermalink?.source ?? usableRecovery?.source ?? "unavailable";
+    if (source === "instagram" && ["native_post_anchor", "time_anchor"].includes(presentation.permalinkSource)) {
+      presentation.instagramRouteSource = "dom_anchor";
+    }
     presentation.permalinkReason = permalink
       ? ""
       : recoveredPermalink?.reason ?? "No stable native post permalink was exposed by this source.";

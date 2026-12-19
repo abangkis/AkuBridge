@@ -13,6 +13,16 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   const maxDepth = clamp(request.maxDepth, 8, 48, 40);
   const maxCaptionCharacters = clamp(request.maxCaptionCharacters, 200, 4_000, 4_000);
   const candidates = new Map();
+  // Keep the original numeric token for conflict checks. A rounded number
+  // alone must never become a provider ID, even on older Chrome versions.
+  const numericTokens = new WeakMap();
+  function rememberID(key, value, context) {
+    if ((key === "id" || key === "pk") && typeof value === "number" && !Number.isSafeInteger(value)) {
+      if (!numericTokens.has(this)) numericTokens.set(this, {});
+      numericTokens.get(this)[key] = context?.source ?? "";
+    }
+    return value;
+  }
   let otherOwnerCount = 0;
   const timedOut = () => request.deadline !== undefined && Date.now() >= request.deadline;
   let inspectedScriptCount = 0;
@@ -56,7 +66,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     inspectedBytes += text.length;
     let root;
     try {
-      root = JSON.parse(text);
+      root = JSON.parse(text, rememberID);
       parsedScriptCount += 1;
     } catch {
       rejectedScriptCount += 1;
@@ -133,11 +143,17 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     if (!caption && media.length === 0) return rejectCandidate("missing_caption_and_media");
     const takenAt = positiveInteger(dataProperty(value, "taken_at"));
     const nativeKind = productType === "clips" ? "reel" : "p";
-    const permalink = canonicalInstagramPostUrl(dataProperty(value, "link"), shortcode) ??
-      `https://www.instagram.com/${nativeKind}/${shortcode}/`;
+    const link = dataProperty(value, "link");
+    const linked = canonicalInstagramPostUrl(link, shortcode);
+    if (link && !linked) return rejectCandidate("invalid_post_link");
+    const linkedKind = linked?.split("/")[3];
+    if (linkedKind && productType && linkedKind !== nativeKind) return rejectCandidate("route_conflict");
+    const route = linkedKind ?? nativeKind;
+    const permalink = linked ?? `https://www.instagram.com/${route}/${shortcode}/`;
     return {
       candidateId: `instagram:post:${shortcode}`,
-      platformId: `instagram:${nativeKind}:${shortcode}`,
+      platformId: `instagram:${route}:${shortcode}`,
+      routeSource: linked ? "structured_link" : productType ? "product_type" : "default_p",
       permalink,
       author: username,
       avatarUrl: safeInstagramImageUrl(dataProperty(user, "profile_pic_url")),
@@ -168,16 +184,18 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     for (const root of roots) {
       const image = bestMedia(dataProperty(dataProperty(root, "image_versions2"), "candidates"), "image");
       const video = bestMedia(dataProperty(root, "video_versions"), "video");
-      const entry = video && image
+      const binding = videoBinding(value, root, normalizeShortcode(dataProperty(value, "code")));
+      const posterOnly = !video && binding.videoBinding && dataProperty(root, "media_type") === 2;
+      const entry = (video || posterOnly) && image
         ? {
             kind: "video",
             url: image.url,
             posterUrl: image.url,
-            ...videoBinding(value, root, normalizeShortcode(dataProperty(value, "code"))),
-            playbackUrl: video.url,
-            playbackMode: "inline",
-            width: video.width || image.width,
-            height: video.height || image.height,
+            ...binding,
+            playbackUrl: video?.url ?? null,
+            playbackMode: video ? "inline" : "native",
+            width: video?.width || image.width,
+            height: video?.height || image.height,
             provenance: "instagram_structured_feed_json",
           }
         : image
@@ -231,7 +249,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       const url = new URL(value, "https://www.instagram.com/");
       const match = url.pathname.match(/^\/(p|reel|tv)\/([A-Za-z0-9_-]{3,80})\/?$/i);
       if (
-        url.protocol !== "https:" ||
+        url.protocol !== "https:" || url.port || url.username || url.password ||
         !["instagram.com", "www.instagram.com"].includes(url.hostname.toLowerCase()) ||
         match?.[2] !== shortcode
       ) return null;
@@ -297,11 +315,19 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       const second = decimal(raw);
       const parts = account ? /^([1-9]\d{0,29})(?:_([1-9]\d{0,29}))?$/.exec(second) : null;
       const other = parts?.[1] ?? second;
+      const tokens = numericTokens.get(item);
+      if (tokens && Object.values(tokens).some(token => !token || token !== (first || other))) return "";
+      if (pk != null && !first && tokens?.pk === undefined) return "";
+      if (raw != null && !second && tokens?.id === undefined) return "";
       if (first && other && first !== other) return "";
       if (parts?.[2] && parts[2] !== account) return "";
       return /^[1-9]\d{0,29}$/.test(first || other) ? first || other : "";
     }
+    const alternate = dataProperty(post, "shortcode");
+    if (alternate != null && alternate !== code) return {};
     const owner = id(dataProperty(post, "user"));
+    const childUser = dataProperty(child, "user");
+    if (childUser != null && id(childUser) !== owner) return {};
     const parent = id(post, owner), asset = id(child, owner);
     if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
     return { videoBinding: ["ig1", code, owner, parent, asset].join(":") };
@@ -343,6 +369,7 @@ export function instagramStructuredFeedObservation(evidence, { capturedAt = new 
     presentation: {
       promoted: false,
       permalinkSource: "instagram_structured_feed_json",
+      instagramRouteSource: candidate.routeSource,
       timestampSource: candidate.publishedAt ? "native_datetime" : "unavailable",
       timestampEstimated: false,
       timestampPrecision: candidate.publishedAt ? "exact" : "unknown",

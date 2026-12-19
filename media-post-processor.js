@@ -144,6 +144,11 @@
         continue;
       }
       unusedPrimary.delete(match);
+      if (source === "instagram" && match.playbackMode === "inline" && structuredValue.playbackMode === "native") {
+        // A bound poster cannot confer its identity on an unverified DOM stream.
+        combined.push(match);
+        continue;
+      }
       if (source === "x" && match.kind === "video" &&
           (structuredValue.kind !== "video" || capturePolicy.xPlaybackRank(match) > capturePolicy.xPlaybackRank(structuredValue))) {
         combined.push(match);

@@ -361,6 +361,27 @@ test("Instagram keeps mixed, empty and total-budget cases distinct from per-scri
   assert.deepEqual(limited.structuredFeedDiagnostics.boundedReasons, ["max_total_bytes"]);
 });
 
+test("route provenance distinguishes provider links from inferred routes and rejects conflicts", () => {
+  function resolve(overrides) {
+    const item = { ...instagramItem({ code: "Route_123", username: "aku.example" }), ...overrides };
+    return withScripts([JSON.stringify(item)], () => resolveInstagramStructuredFeedInMainWorld());
+  }
+  for (const [fields, source, route] of [
+    [{ link: "/reel/Route_123/" }, "structured_link", "reel"],
+    [{}, "product_type", "reel"],
+    [{ product_type: "feed" }, "product_type", "p"],
+    [{ product_type: undefined }, "default_p", "p"],
+  ]) {
+    const block = instagramStructuredFeedObservation(resolve(fields)).snapshots[0].blocks[0];
+    assert.equal(block.presentation.instagramRouteSource, source);
+    assert.equal(block.platformId, "instagram:" + route + ":Route_123");
+    assert.equal(block.permalink, "https://www.instagram.com/" + route + "/Route_123/");
+  }
+  for (const link of ["/p/Route_123/", "/reel/route_123/", "https://evil.invalid/reel/Route_123/", "https://www.instagram.com:444/reel/Route_123/"]) {
+    assert.equal(resolve({ link }).candidates.length, 0);
+  }
+});
+
 test("targeted Instagram lookup finds the requested post after five other owners just once", async () => {
   const readiness = { state: "feed_ready", documentReadyState: "complete", loadingIndicator: false };
   const scripts = Array.from({ length: 6 }, (_, i) => JSON.stringify(instagramItem({ code: "Post_" + i, username: "aku.example" })));
@@ -401,6 +422,7 @@ test("Instagram structured feed resolver returns bounded native post evidence", 
   assert.deepEqual(result.candidates[0], {
     candidateId: "instagram:post:ColdStart_123",
     platformId: "instagram:reel:ColdStart_123",
+    routeSource: "product_type",
     permalink: "https://www.instagram.com/reel/ColdStart_123/",
     author: "aku.example",
     avatarUrl: "https://instagram.example.fbcdn.net/avatar.jpg?token=avatar",
