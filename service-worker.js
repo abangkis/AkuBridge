@@ -1198,6 +1198,9 @@ async function dispatchMediaRecapture(message) {
 }
 
 async function captureWithSourceTabRecovery(command) {
+  const videoLookup = command.type === "recapture_media" && command.payload.source === "instagram" && command.payload.videoTarget
+    ? { url: command.payload.targetUrl, used: false, deadline: Date.now() + Math.min(30_000, command.payload.captureTimeoutMs ?? 30_000) }
+    : null;
   const readinessScroll = command.type === "collect_visible"
     ? createReadinessScroll(command.payload, sourceDefinition(command.payload.source)?.readiness) : null;
   const diagnoseNavigation = command.payload.source === "x" && !command.payload.targetUrl &&
@@ -1228,13 +1231,24 @@ async function captureWithSourceTabRecovery(command) {
         command.payload.foregroundAuthorized === true,
         command.payload.sourceHydrationTimeoutMs,
         command.payload.acquisitionRound,
-        readinessScroll,
+        readinessScroll, videoLookup,
       );
       if (readinessScroll?.evidence) prepared.readiness.candidateScroll = readinessScroll.evidence;
       if (Date.now() >= command.payload.adapterDelivery?.expiresAtMs) {
         throw new AkuBridgeError("capture_budget_exhausted", "capture", "Adapter time allowance expired during readiness.");
       }
-      const observation = await capturePreparedSource(command, prepared, attempt);
+      let observation = await capturePreparedSource(command, prepared, attempt);
+      if (videoLookup && !videoLookup.used && observationEvidenceBlockCount(observation) === 0) {
+        const fallback = await collectStructuredFeedFallback(prepared.tab.id, "instagram", prepared.readiness, videoLookup, prepared.lease);
+        if (fallback?.observation) {
+          observation = fallback.observation;
+          observation.coverage.structuredFeedFallback = fallback.diagnostics;
+        } else if (fallback?.diagnostics?.bounded) {
+          throw new AkuBridgeError("recapture_scan_limit", "capture", "Instagram lookup reached its scan limit.");
+        } else if (fallback?.diagnostics?.otherOwnerCount > 0) {
+          throw new AkuBridgeError("recapture_target_mismatch", "capture", "Instagram lookup returned other posts.");
+        }
+      }
       if (command.payload.source === "instagram" && prepared.readiness?.instagramDOMReadiness) {
         observation.coverage.instagramDOMReadiness = prepared.readiness.instagramDOMReadiness;
       }
@@ -1565,6 +1579,7 @@ async function findOrOpenSourceTab(
   requestedHydrationTimeoutMs = null,
   acquisitionRound = 1,
   readinessScroll = null,
+  videoLookup = null,
 ) {
   const visibilityPlan = planCaptureVisibility({
     policy: requestedVisibilityPolicy,
@@ -1722,6 +1737,7 @@ async function findOrOpenSourceTab(
         captureTab = await chrome.tabs.get(captureTab.id);
       }
       const prepared = await prepareSourceTab(captureTab, source, captureTabOpened, {
+        videoLookup,
         ownership: "managed",
         captureVisibilityPolicy: visibilityPlan.policy,
         captureVisibilityMode,
@@ -2223,7 +2239,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     await assertTabLease(lease, "readiness");
   }
   const structuredFeedResult = !captureReady
-    ? await collectStructuredFeedFallback(tab.id, source, readiness)
+    ? await collectStructuredFeedFallback(tab.id, source, readiness, options.videoLookup, lease)
     : null;
   const structuredFeedFallback = structuredFeedResult?.observation ?? null;
   if (!captureReady && !structuredFeedFallback) {
@@ -2338,18 +2354,33 @@ async function sampleLinkedInPaint(lease, paint, start, deadline, inWindow) {
   paint.visible ||= response.visible;
 }
 
-async function collectStructuredFeedFallback(tabId, source, readiness) {
-  if (!shouldUseInstagramStructuredFeedFallback({
+async function collectStructuredFeedFallback(tabId, source, readiness, lookup, lease) {
+  const emptyVideo = lookup && readiness?.state === "feed_ready" && source === "instagram"
+    && sourceDefinition(source)?.captureFallback?.emptyShell === "instagram_structured_feed_v1";
+  if (!emptyVideo && !shouldUseInstagramStructuredFeedFallback({
     source,
     configuredFallback: sourceDefinition(source)?.captureFallback?.emptyShell,
     readiness,
   })) return null;
+  let targetCode, documentId;
+  if (lookup) {
+    if (lookup.used || Date.now() >= lookup.deadline || readiness.documentReadyState !== "complete"
+      || readiness.loadingIndicator !== false || !lease || lease.tabId !== tabId) return null;
+    const postCode = url => /^https:\/\/(?:www\.)?instagram\.com\/(?:p|reel|tv)\/([\w-]{3,80})\/?(?:[?#].*)?$/.exec(url)?.[1];
+    targetCode = postCode(lookup.url);
+    if (!targetCode || postCode(lease.boundUrl) !== targetCode) return null;
+    lookup.used = true;
+    await assertTabLease(lease, "before_video_lookup");
+    documentId = await completeFeedDocumentId(lease);
+    if (Date.now() >= lookup.deadline) return null;
+  }
   try {
     const results = await chrome.scripting.executeScript({
-      target: { tabId },
+      target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
       world: "MAIN",
       func: resolveInstagramStructuredFeedInMainWorld,
       args: [{
+        ...(lookup && { targetCode, deadline: lookup.deadline }),
         maxCandidates: 5,
         maxMediaPerCandidate: 20,
         maxScripts: 48,
@@ -2361,6 +2392,10 @@ async function collectStructuredFeedFallback(tabId, source, readiness) {
         maxCaptionCharacters: 4_000,
       }],
     });
+    if (lookup) {
+      await assertTabLease(lease, "after_video_lookup");
+      if (Date.now() >= lookup.deadline || await completeFeedDocumentId(lease) !== documentId) return null;
+    }
     const evidence = results?.[0]?.result ?? null;
     const diagnostics = evidence?.diagnostics && typeof evidence.diagnostics === "object"
       ? { ...evidence.diagnostics, attempted: true }
@@ -2378,7 +2413,8 @@ async function collectStructuredFeedFallback(tabId, source, readiness) {
       observation: instagramStructuredFeedObservation(evidence),
       diagnostics: { ...diagnostics, outcome: "candidates_found" },
     };
-  } catch {
+  } catch (error) {
+    if (lookup) throw error;
     return {
       observation: null,
       diagnostics: { attempted: true, outcome: "execution_failed" },

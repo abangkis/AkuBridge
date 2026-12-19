@@ -462,6 +462,10 @@
     if (role === "article") score += 5;
     if (element.querySelector?.("time")) score += 3;
     if (element.querySelector?.("img, video")) score += 2;
+    // Rank only already identified ancestors. Avatars and navigation thumbnails
+    // are not evidence that this wrapper contains the post's media.
+    const author = instagramAuthor(element, { compactText: value => String(value ?? "").trim() });
+    if (author && instagramMediaRoots(element, { uniqueElements: values => [...new Set(values)] }).length) score += 10;
     if (element.querySelector?.('span[dir="auto"]')) score += 1;
     if (String(element.innerText ?? element.textContent ?? "").trim().length >= 40) score += 1;
     return score;

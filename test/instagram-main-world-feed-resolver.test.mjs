@@ -159,7 +159,7 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
     probeSourceReadiness: async () => typeof readiness === "function" ? readiness(now) : { ...readiness },
     sourceAccessGranted: async () => true, shouldRetrySourceTab: () => false,
     shouldCloseOpenedSourceTab: () => false, observationEvidenceBlockCount: () => 1,
-    assertTabLease: async () => {},
+    assertTabLease: async () => {}, completeFeedDocumentId: async () => "doc",
     pinFeedDocument: async tab => ({ tabId: tab.id, feedDocumentId: "fixture", boundUrl: tab.url }),
     sourceDefinition, shouldUseInstagramStructuredFeedFallback,
     resolveInstagramStructuredFeedInMainWorld, instagramStructuredFeedObservation,
@@ -185,6 +185,11 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
   );
   context.findOrOpenSourceTab = () => prepare();
   return {
+    async lookup(request, lease, guard = {}) {
+      Object.assign(context, guard);
+      const result = await context.collectStructuredFeedFallback(42, "instagram", readiness, request, lease);
+      return { result, executions };
+    },
     async collect() {
       const result = await context.collectStructuredFeedFallback(42, "instagram", readiness);
       return { result, executions };
@@ -354,6 +359,34 @@ test("Instagram keeps mixed, empty and total-budget cases distinct from per-scri
   const limited = await prepare([sizedFeed(1_024_000), sizedFeed(976_001)]);
   assert.equal(limited.structuredFeedDiagnostics.inspectedScriptCount, 1);
   assert.deepEqual(limited.structuredFeedDiagnostics.boundedReasons, ["max_total_bytes"]);
+});
+
+test("targeted Instagram lookup finds the requested post after five other owners just once", async () => {
+  const readiness = { state: "feed_ready", documentReadyState: "complete", loadingIndicator: false };
+  const scripts = Array.from({ length: 6 }, (_, i) => JSON.stringify(instagramItem({ code: "Post_" + i, username: "aku.example" })));
+  const fixture = feedWorkerFixture(readiness, scripts);
+  const lookup = { url: "https://www.instagram.com/p/Post_5/", deadline: Date.now() + 30000 };
+  const lease = { tabId: 42, boundUrl: lookup.url };
+  const { result } = await fixture.lookup(lookup, lease);
+  assert.equal(result.diagnostics.otherOwnerCount, 5);
+  assert.equal(result.observation.snapshots[0].blocks.length, 1);
+  assert.match(result.observation.snapshots[0].blocks[0].platformId, /:Post_5$/);
+  assert.equal((await fixture.lookup(lookup, lease)).executions, 1);
+});
+
+test("targeted lookup stops on unsafe readiness, changed owner, deadline and lost lease", async () => {
+  const url = "https://www.instagram.com/p/Post_5/";
+  const lease = { tabId: 42, boundUrl: url };
+  const ready = { state: "feed_ready", documentReadyState: "complete", loadingIndicator: false };
+  for (const change of [{ state: "login_required" }, { state: "challenge_required" }, { state: "wrong_page" },
+    { documentReadyState: "loading" }, { loadingIndicator: true }]) {
+    const f = feedWorkerFixture({ ...ready, ...change }, []);
+    assert.equal((await f.lookup({ url, deadline: 500 }, lease)).executions, 0);
+  }
+  const f = feedWorkerFixture(ready, []);
+  assert.equal((await f.lookup({ url, deadline: 0 }, lease)).executions, 0);
+  assert.equal((await f.lookup({ url: url.replace("Post_5", "Post_6"), deadline: 100 }, lease)).executions, 0);
+  await assert.rejects(f.lookup({ url, deadline: 500 }, lease, { assertTabLease: async () => { throw Error("lost"); } }), /lost/);
 });
 
 test("Instagram structured feed resolver returns bounded native post evidence", () => {

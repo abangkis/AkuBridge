@@ -13,6 +13,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   const maxDepth = clamp(request.maxDepth, 8, 48, 40);
   const maxCaptionCharacters = clamp(request.maxCaptionCharacters, 200, 4_000, 4_000);
   const candidates = new Map();
+  let otherOwnerCount = 0;
+  const timedOut = () => request.deadline !== undefined && Date.now() >= request.deadline;
   let inspectedScriptCount = 0;
   let parsedScriptCount = 0;
   let rejectedScriptCount = 0;
@@ -35,7 +37,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   }).slice(0, maxScripts);
 
   for (const script of scripts) {
-    if (candidates.size >= maxCandidates || traversedNodeCount >= maxTraversalNodes) break;
+    if (timedOut() || candidates.size >= maxCandidates || traversedNodeCount >= maxTraversalNodes) break;
     const text = typeof script?.textContent === "string" ? script.textContent : "";
     if (!text) continue;
     largestMatchedScriptBytes = Math.max(largestMatchedScriptBytes, text.length);
@@ -64,6 +66,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     const seen = new Set();
     while (queue.length && traversedNodeCount < maxTraversalNodes && candidates.size < maxCandidates) {
       const current = queue.shift();
+      if (timedOut()) break;
       const value = current?.value;
       if (!isObject(value) || seen.has(value)) continue;
       seen.add(value);
@@ -71,6 +74,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       const candidate = candidateFromObject(value);
       if (candidate?.promoted) {
         rejectedPromotedCount += 1;
+      } else if (candidate && request.targetCode && candidate.candidateId !== "instagram:post:" + request.targetCode) {
+        otherOwnerCount += 1;
       } else if (candidate && !candidates.has(candidate.candidateId)) {
         candidates.set(candidate.candidateId, candidate);
       }
@@ -103,6 +108,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       inspectedBytes,
       traversedNodeCount,
       candidateCount: candidates.size,
+      ...(request.targetCode && { otherOwnerCount }),
       bounded: boundedReasons.size > 0,
       boundedReasons: [...boundedReasons],
     }),
