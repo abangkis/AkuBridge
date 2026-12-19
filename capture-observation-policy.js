@@ -10,9 +10,13 @@ export function observationEvidenceBlockCount(observation) {
 export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   const grant = payload.adapterGrant;
   const delivery = payload.adapterDelivery;
+  const stream = delivery?.final === false && Number.isSafeInteger(delivery.remainingKeys) &&
+    Number.isSafeInteger(delivery.expiresAtMs) && (delivery.seq === 1 ||
+      (delivery.stream === true && delivery.seq === payload.acquisitionRound));
   if (payload.source !== "linkedin" || grant?.source !== payload.source || grant.version !== 2 ||
       typeof grant.grantId !== "string" || !grant.grantId ||
-      ![1, 2].includes(delivery?.seq) ||
+      !Number.isSafeInteger(delivery?.seq) || delivery.seq < 1 ||
+      (!stream && (delivery.seq > 2 || delivery.stream === true || (delivery.seq === 2 && !delivery.final))) ||
       ![elapsedMs, delivery.usedMs, delivery.usedKeys, grant.browserMs, grant.maxKeys, grant.deadlineMs]
         .every(value => Number.isSafeInteger(value) && value >= 0)) return null;
 
@@ -30,7 +34,7 @@ export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
     frontier.continuationReady !== false && Array.isArray(frontier.anchorKeys) &&
     frontier.anchorKeys.some(key => typeof key === "string" && key.trim());
   const stop = exhausted ? "exhausted" : delivery.final ? "complete" : progress ? "progress" : "no_gain";
-  return { version: 2, grantId: grant.grantId, seq: delivery.seq, browserMs, stop };
+  return { version: 2, grantId: grant.grantId, seq: delivery.seq, browserMs, stop, ...(stream ? { stream: true } : {}) };
 }
 
 // Each command has its own clock. The frame's browserMs also includes prior deliveries.

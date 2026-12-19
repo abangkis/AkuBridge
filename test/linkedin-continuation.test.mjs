@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { linkedInDeliveryFrame } from "../capture-observation-policy.js";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 
@@ -50,6 +51,7 @@ function fixture() {
       const initial = await context.collectBoundedObservation(payload);
       assert.equal(initial.coverage.frontier.hasMoreCandidateSignal, true);
       assert.equal(y, 0);
+      return initial;
     },
     follow: (blocks, overrides = {}) => {
       visible = blocks;
@@ -231,4 +233,42 @@ test("P5c: uncertain coverage, hydration, identity or layout retain the scroll",
     assert.equal(result.performedScrolls, 2);
     assert.equal(result.linkedInTiming.settleMs, 2800);
   }
+});
+
+test("stream verifies successive anchors and charges only new identities across a gap", async () => {
+  const f = fixture();
+  const third = { ...native, platformId: "linkedin:share:345678", text: "Third post" };
+  f.payload.adapterGrant.browserMs = 18000;
+  Object.assign(f.payload.adapterDelivery, { usedMs: 0, usedKeys: 0, final: false });
+  let observation = await f.seed();
+  let payload = f.payload;
+  for (let seq = 1; seq <= 3; seq++) {
+    const frame = linkedInDeliveryFrame(payload, observation, 1000, 5000);
+    assert.deepEqual(frame, { version: 2, grantId: "grant", seq, browserMs: seq * 1000,
+      stream: true, stop: seq === 3 ? "no_gain" : "progress" });
+    if (seq === 3) break;
+    const { scrollY, anchorKeys } = observation.coverage.frontier;
+    payload = { acquisitionRound: seq + 1, scrolls: 1, ...f.payload,
+      continuation: { startScrollY: scrollY, anchorKeys, settleMs: 900 },
+      adapterDelivery: { ...f.payload.adapterDelivery, seq: seq + 1, stream: true,
+        usedMs: frame.browserMs, usedKeys: seq + 1, remainingKeys: 7 - seq,
+        priorIdentities: [native, next, third].slice(0, seq + 1).map(b => b.platformId) } };
+    observation = await f.follow(y => y === scrollY ? [seq === 1 ? next : third] :
+      [seq === 1 ? third : fallback], payload);
+    assert.equal(observation.coverage.acquisitionRound, seq + 1);
+    assert.equal(observation.coverage.continuationAnchorMatched, true);
+    assert.equal(observation.coverage.discoveredKeys, seq === 1 ? 1 : 0);
+    assert.equal(f.y(), 0);
+  }
+  const exhausted = linkedInDeliveryFrame(payload, observation, 1000, 20000);
+  assert.equal(exhausted.stop, "exhausted");
+  assert.equal(linkedInDeliveryFrame({ ...payload, acquisitionRound: 2 }, observation, 1000, 5000), null);
+});
+
+test("stream cannot skip the pending checkpoint", async () => {
+  const f = fixture();
+  await f.seed();
+  await assert.rejects(f.follow(() => [native], { acquisitionRound: 3,
+    adapterDelivery: { ...f.payload.adapterDelivery, seq: 3, stream: true, final: false } }),
+    e => e.continuation?.reason === "sequence_mismatch");
 });

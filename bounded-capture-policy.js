@@ -42,7 +42,16 @@
   }
 
   function normalizeCapturePlan(payload = {}) {
-    const acquisitionRound = clampInteger(payload.acquisitionRound, 1, 2, 1);
+    const delivery = payload.adapterDelivery;
+    const streaming = payload.source === "linkedin" && payload.adapterGrant?.version === 2 &&
+      payload.adapterGrant.source === payload.source && delivery?.stream === true;
+    if (streaming && (!Number.isSafeInteger(delivery.seq) || delivery.seq < 2 ||
+        delivery.seq !== payload.acquisitionRound || delivery.final !== false ||
+        !Number.isSafeInteger(delivery.expiresAtMs) || !Number.isSafeInteger(delivery.remainingKeys) ||
+        !Number.isSafeInteger(payload.adapterGrant.deadlineMs))) {
+      throw new Error("Invalid LinkedIn stream delivery.");
+    }
+    const acquisitionRound = streaming ? delivery.seq : clampInteger(payload.acquisitionRound, 1, 2, 1);
     const sameTabMutationAllowed =
       acquisitionRound === 1 &&
       payload.pendingContentPolicy === "reveal_if_present" &&
@@ -109,7 +118,7 @@
         300,
       ),
       acquisitionRound,
-      continuation: acquisitionRound === 2 ? normalizeContinuation(payload.continuation) : null,
+      continuation: acquisitionRound > 1 ? normalizeContinuation(payload.continuation) : null,
       restoreScroll: true,
     });
   }

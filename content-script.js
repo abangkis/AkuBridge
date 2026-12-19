@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v175";
+  const runtimeRevision = "source-adapters-v176";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -591,7 +591,8 @@
       await delay(120);
     }
     const restorePosition = readScrollPosition(scrollContext);
-    const recovery = delivery && payload.adapterDelivery.seq === 2
+    const canContinue = delivery && (payload.adapterDelivery.seq === 1 || payload.adapterDelivery.stream === true);
+    const recovery = delivery && payload.adapterDelivery.seq > 1
       ? globalThis.AkuLinkedInContinuation.begin(payload, plan, {
         deadline: operationDeadlineAtMs, now: Date.now, sleep: delay,
         position: () => readScrollPosition(scrollContext).y,
@@ -723,7 +724,7 @@
         const captureTuning = adapter.captureTuning ?? {};
         const scrollStepMultiplier = captureTuning.scrollStepMultiplier ?? 1;
         const step = Math.max(320, viewportHeight(scrollContext) * plan.scrollFraction * scrollStepMultiplier);
-        if (delivery && payload.adapterDelivery.seq === 1 && index > 0 && index === scrollLimit - 1 &&
+        if (canContinue && index > 0 && index === scrollLimit - 1 &&
             adapter.assessFinalScroll && captureTuning.scrollStrategy !== "next_candidate") {
           linkedInScrollDecision = adapter.assessFinalScroll({
             snapshot, root: scrollContext, step, history: snapshotPlan.recoveryHistory,
@@ -834,9 +835,10 @@
     );
     const lastSnapshot = snapshots.at(-1);
     const frontierAnchorKeys = (lastSnapshot?.blocks ?? []).map(blockIdentity).filter(Boolean).slice(0, 20);
-    if (delivery && payload.adapterDelivery.seq === 1 && scrollStopReason === "budget_exhausted" &&
+    if (canContinue && !delivery.full() && performedScrolls > 0 && scrollStopReason === "budget_exhausted" &&
         lastSnapshot?.newCandidateCount > 0 && frontierAnchorKeys.length) {
-      globalThis.AkuLinkedInContinuation.remember(payload, snapshots, window.location.href, scrollContext, blockIdentity);
+      globalThis.AkuLinkedInContinuation.remember(payload, snapshots, window.location.href, scrollContext,
+        blockIdentity, recovery?.history);
     }
     const finalScrollY = Math.round(readScrollPosition(scrollContext).y);
     reportProgress("capture_completed", { source, observedBlockCount });

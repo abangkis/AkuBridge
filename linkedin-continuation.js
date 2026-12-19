@@ -7,11 +7,12 @@
   let checkpoint;
   let expiry;
 
-  function remember(payload, snapshots, url, root, keyOf) {
+  function remember(payload, snapshots, url, root, keyOf, history = []) {
     clearTimeout(expiry);
     const grant = payload.adapterGrant;
     checkpoint = {
       grant: grant.grantId, lease: payload.captureLeaseId, root, url,
+      nextSeq: payload.adapterDelivery.seq + 1, history,
       entries: snapshots.flatMap(snapshot => snapshot.blocks.map(block => ({
         y: snapshot.scrollY, key: keyOf(block), id: linkedInIdentity(block),
       }))),
@@ -52,11 +53,12 @@
     function guard() {
       if (!saved || saved.grant !== payload.adapterGrant.grantId || saved.lease !== payload.captureLeaseId)
         fail("checkpoint_missing");
+      if (saved.nextSeq !== payload.adapterDelivery.seq) fail("sequence_mismatch");
       if (!io.sameFeed(saved.url, saved.root)) fail("feed_changed");
       if (io.now() >= io.deadline) fail("deadline");
     }
     guard();
-    const history = saved.entries.map(e => e.id);
+    const history = saved.history.concat(saved.entries.map(e => e.id));
     const anchors = saved.entries.filter(e => {
       if (e.y !== startScrollY) return false;
       if (anchorKeys.includes(e.key)) return true;
