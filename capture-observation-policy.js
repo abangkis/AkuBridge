@@ -13,7 +13,7 @@ export function adapterDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   const stream = delivery?.final === false && Number.isSafeInteger(delivery.remainingKeys) &&
     Number.isSafeInteger(delivery.expiresAtMs) && (delivery.seq === 1 ||
       (delivery.stream === true && delivery.seq === payload.acquisitionRound));
-  if ((payload.source !== "linkedin" && !(payload.source === "x" && stream)) ||
+  if ((payload.source !== "linkedin" && !(["x", "instagram"].includes(payload.source) && stream)) ||
       grant?.source !== payload.source || grant.version !== 2 ||
       typeof grant.grantId !== "string" || !grant.grantId ||
       !Number.isSafeInteger(delivery?.seq) || delivery.seq < 1 ||
@@ -31,7 +31,8 @@ export function adapterDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   const exhausted = observation.coverage?.scrollStopReason === "adapter_exhausted" ||
     nowMs >= delivery.expiresAtMs || nowMs >= grant.deadlineMs || browserMs >= grant.browserMs ||
     delivery.usedKeys + discovered >= grant.maxKeys;
-  const productive = payload.source !== "x" || (observation.coverage?.captureQuality?.verdict === "complete" &&
+  const productive = payload.source === "linkedin" || (observation.coverage?.captureQuality?.verdict === "complete" &&
+    (payload.source !== "instagram" || (observation.coverage.captureMethod === "native_dom" && frontier?.continuationReady === true)) &&
     observation.coverage.scrollStopReason === "budget_exhausted" && frontier?.newCandidateCount > 0 &&
     (delivery.seq === 1 || observation.coverage.continuationAnchorMatched === true));
   const progress = productive && discovered > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&

@@ -43,7 +43,7 @@
 
   function normalizeCapturePlan(payload = {}) {
     const delivery = payload.adapterDelivery;
-    const streaming = ["linkedin", "x"].includes(payload.source) && payload.adapterGrant?.version === 2 &&
+    const streaming = ["linkedin", "x", "instagram"].includes(payload.source) && payload.adapterGrant?.version === 2 &&
       payload.adapterGrant.source === payload.source && delivery?.stream === true;
     if (streaming && (!Number.isSafeInteger(delivery.seq) || delivery.seq < 2 ||
         delivery.seq !== payload.acquisitionRound || delivery.final !== false ||
@@ -144,10 +144,15 @@
       (!a.published || !b.published || a.published === b.published);
   }
 
-  // X posts with identical text can be distinct. Count native status IDs
+  // Posts with identical text can be distinct. Count native IDs
   // across commands and keep repeated snapshots available for reconciliation.
-  function xDeliveryWindow(delivery, deadline) {
+  function nativeDeliveryWindow(source, delivery, deadline) {
     function key(value) {
+      if (source === "instagram") {
+        const shortcode = value?.match(/^instagram:(?:post|p|reel|tv):([\w-]+)$/)?.[1] ??
+          value?.match(/^https:\/\/(?:www\.)?instagram\.com\/(?:p|reel|tv)\/([\w-]+)/)?.[1];
+        return shortcode ? "instagram:post:" + shortcode : value;
+      }
       const id = value?.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/(?:i\/web|[^/]+)\/status\/(\d+)/)?.[1];
       return id ? "x:status:" + id : value;
     }
@@ -156,6 +161,7 @@
     let added = 0;
     return {
       deadline,
+      seen: value => prior.has(key(value)) || observed.has(key(value)),
       full: () => added >= delivery.remainingKeys,
       take: blocks => blocks.filter(block => {
         const id = key(block.platformId || block.permalink) || block.evidenceKey ||
@@ -178,11 +184,11 @@
   function deliveryWindow(payload) {
     const grant = payload.adapterGrant;
     const delivery = payload.adapterDelivery;
-    if (!["linkedin", "x"].includes(payload.source) || grant?.version !== 2 || grant.source !== payload.source ||
+    if (!["linkedin", "x", "instagram"].includes(payload.source) || grant?.version !== 2 || grant.source !== payload.source ||
         !Number.isSafeInteger(delivery?.expiresAtMs) || !Number.isSafeInteger(grant.deadlineMs) ||
         !Number.isSafeInteger(delivery.remainingKeys)) return null;
-    if (payload.source === "x") {
-      return xDeliveryWindow(delivery, Math.min(delivery.expiresAtMs, grant.deadlineMs));
+    if (payload.source !== "linkedin") {
+      return nativeDeliveryWindow(payload.source, delivery, Math.min(delivery.expiresAtMs, grant.deadlineMs));
     }
     const prior = new Set(delivery.priorIdentities ?? []);
     const records = [];

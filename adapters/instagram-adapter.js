@@ -22,7 +22,7 @@
 
   registry.register({
     source: "instagram",
-    version: "instagram-dom-v8",
+    version: "instagram-dom-v9",
     mediaHosts: Object.freeze(["fbcdn.net", "cdninstagram.com"]),
     structuredMediaEvidence: Object.freeze({
       payloadField: "instagramStructuredMediaEvidence",
@@ -32,6 +32,17 @@
     }),
     platformIdFromCandidates: instagramPlatformIdFromCandidates,
     resolvePostIdentity: instagramPostIdentity,
+    // Inspect the mounted feed before scroll restoration. Never click or
+    // hydrate another post merely to decide whether to request more time.
+    hasUnseenNextCandidate({ root, candidates, seen }) {
+      const bottom = root === window ? window.innerHeight : root.getBoundingClientRect().bottom;
+      return candidates.some(candidate => {
+        const rect = candidate.getBoundingClientRect();
+        if (rect.top < bottom - 2 || rect.width <= 0 || rect.height <= 0) return false;
+        const post = instagramPostIdentity(candidate);
+        return post.status === "identified" && !seen(post.id);
+      });
+    },
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({
       contentFamily: "feed_post",

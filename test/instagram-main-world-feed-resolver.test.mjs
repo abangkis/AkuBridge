@@ -190,7 +190,7 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
       return { result, executions };
     },
     prepare,
-    capture: () => context.captureWithSourceTabRecovery({ payload: { source: "instagram" } }),
+    capture: (payload = {}) => context.captureWithSourceTabRecovery({ payload: { source: "instagram", ...payload } }),
   };
 }
 
@@ -203,6 +203,20 @@ function sizedFeed(length) {
   const padding = "x".repeat(length - JSON.stringify({ item, padding: "" }).length);
   return JSON.stringify({ item, padding });
 }
+
+test("Instagram bootstrap respects the grant and cannot replace a continuation", async () => {
+  const scripts = [sizedFeed(9000), sizedFeed(9000).replaceAll("LargeFeed_123", "LargeFeed_234")];
+  const worker = () => feedWorkerFixture(assessInstagramFixture(), scripts);
+  assert.equal((await worker().capture()).coverage.candidateCount, 2);
+  const payload = { adapterGrant: { source: "instagram", maxKeys: 1 },
+    adapterDelivery: { seq: 1, remainingKeys: 1, expiresAtMs: 50000 } };
+  const obs = await worker().capture(payload);
+  assert.equal(obs.coverage.discoveredKeys, 1);
+  assert.equal(obs.snapshots[0].blocks.length, 1);
+  assert.equal(obs.snapshots[0].qualityReports.length, 1);
+  payload.adapterDelivery.seq = 2;
+  await assert.rejects(worker().capture(payload), /cannot resume/);
+});
 
 test("Instagram waits for late DOM readiness, exits early and honors a shorter budget", async () => {
   const shell = assessInstagramFixture();

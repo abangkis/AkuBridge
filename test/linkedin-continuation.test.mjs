@@ -273,6 +273,50 @@ test("stream cannot skip the pending checkpoint", async () => {
     e => e.continuation?.reason === "sequence_mismatch");
 });
 
+test("Instagram advances only toward a distinct mounted post before restoring scroll", async () => {
+  const f = fixture();
+  f.setURL("https://www.instagram.com/");
+  let adapter;
+  f.context.AkuSourceAdapters = { register(a) { adapter = a; } };
+  vm.runInContext(read("adapters/instagram-adapter.js"), f.context);
+  f.context.sourceAdapters.get = () => adapter;
+  f.context.qualityPolicy.summarize = () => ({ verdict: "complete" });
+  f.context.scrollNextEligibleCandidateIntoView = () => false;
+  f.setRoot({ getBoundingClientRect: () => ({ bottom: 600 }) });
+  let target = "C";
+  f.context.discoverSourceCandidates = () => ({ candidates: [{
+    getBoundingClientRect: () => ({ top: 640, width: 400, height: 520 }),
+    querySelectorAll: () => [{ href: "https://www.instagram.com/reel/" + target + "/" }],
+  }] });
+  const payload = { ...f.payload, source: "instagram", acquisitionRound: 1, continuation: null,
+    adapterGrant: { ...f.payload.adapterGrant, source: "instagram", browserMs: 18000 },
+    adapterDelivery: { ...f.payload.adapterDelivery, usedMs: 0, usedKeys: 0, final: false } };
+  const post = code => ({ platformId: "instagram:p:" + code, text: "caption" });
+  const first = () => f.follow(y => [post(y ? "B" : "A")], payload);
+  const stop = obs => adapterDeliveryFrame(payload, obs, 1200, 5000).stop;
+  const obs = await first();
+  assert.equal(stop(obs), "progress");
+  assert.equal(f.y(), 0);
+  target = "A";
+  assert.equal(stop(await first()), "no_gain");
+  target = "B";
+  assert.equal(stop(await first()), "no_gain");
+  const { scrollY, anchorKeys } = obs.coverage.frontier;
+  payload.continuation = { startScrollY: scrollY, anchorKeys, settleMs: 900 };
+  payload.acquisitionRound = 2;
+  Object.assign(payload.adapterDelivery, { stream: true, seq: 2, usedKeys: 2, usedMs: 1200,
+    remainingKeys: 6, priorIdentities: ["instagram:p:A", "instagram:p:B"] });
+  const next = await f.follow(y => [post(y === scrollY ? "B" : "C")], payload);
+  assert.equal(next.coverage.continuationAnchorMatched, true);
+  assert.equal(next.coverage.discoveredKeys, 1);
+  assert.equal(stop(next), "no_gain");
+  await assert.rejects(f.follow(() => [post("D")], payload), /frontier/);
+  payload.adapterDelivery.remainingKeys = 1;
+  const full = await f.follow(() => [post("B"), post("C"), post("D")], payload);
+  assert.equal(full.snapshots[0].blocks.length, 2);
+  assert.equal(stop(full), "exhausted");
+});
+
 function xFixture() {
   const f = fixture();
   f.setURL("https://x.com/home");

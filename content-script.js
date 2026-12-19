@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v177";
+  const runtimeRevision = "source-adapters-v178";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -635,6 +635,7 @@
     const scrollDeltas = [];
     let performedScrolls = 0;
     let linkedInScrollDecision;
+    let continuationReady;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
     let restored = false;
@@ -716,7 +717,15 @@
           scrollStopReason = "adapter_exhausted";
           break;
         }
-        if (index >= scrollLimit) break;
+        if (index >= scrollLimit) {
+          if (delivery && source === "instagram") {
+            continuationReady = performedScrolls > 0 && snapshot.newCandidateCount > 0 &&
+              sourceAdapters.get(source).hasUnseenNextCandidate({
+                root: scrollContext, candidates: discoverSourceCandidates(source).candidates, seen: delivery.seen,
+              });
+          }
+          break;
+        }
         if (performance.now() - startedAt >= plan.captureTimeoutMs) {
           scrollStopReason = "deadline";
           break;
@@ -839,7 +848,7 @@
     );
     const lastSnapshot = snapshots.at(-1);
     const frontierAnchorKeys = (lastSnapshot?.blocks ?? [])
-      .filter(block => !delivery || source !== "x" || block.platformId || block.permalink)
+      .filter(block => !delivery || linkedInDelivery || block.platformId || block.permalink)
       .map(blockIdentity).filter(Boolean).slice(0, 20);
     if (canContinue && !delivery.full() && performedScrolls > 0 && scrollStopReason === "budget_exhausted" &&
         lastSnapshot?.newCandidateCount > 0 && frontierAnchorKeys.length) {
@@ -899,9 +908,10 @@
         frontier: {
           scrollY: lastSnapshot?.scrollY ?? captureStartPosition.y,
           anchorKeys: frontierAnchorKeys,
+          ...(continuationReady === undefined ? {} : { continuationReady }),
           newCandidateCount: lastSnapshot?.newCandidateCount ?? 0,
           hasMoreCandidateSignal:
-            scrollStopReason === "budget_exhausted" && (lastSnapshot?.newCandidateCount ?? 0) > 0,
+            continuationReady !== false && scrollStopReason === "budget_exhausted" && (lastSnapshot?.newCandidateCount ?? 0) > 0,
         },
         sourceEvents: sourceEvents({
           pendingNewContentSignal,

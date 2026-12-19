@@ -21,7 +21,7 @@ test("source adapters register independently behind one contract", () => {
       { source: "x", version: "x-dom-v25" },
       { source: "linkedin", version: "linkedin-dom-v24" },
       { source: "facebook", version: "facebook-dom-v19" },
-      { source: "instagram", version: "instagram-dom-v8" },
+      { source: "instagram", version: "instagram-dom-v9" },
     ],
   );
   assert.equal(
@@ -351,7 +351,7 @@ test("the complete adapter bundle can replace its current registry generation", 
       { source: "x", version: "x-dom-v25" },
       { source: "linkedin", version: "linkedin-dom-v24" },
       { source: "facebook", version: "facebook-dom-v19" },
-      { source: "instagram", version: "instagram-dom-v8" },
+      { source: "instagram", version: "instagram-dom-v9" },
     ],
   );
 });

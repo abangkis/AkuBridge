@@ -1365,6 +1365,20 @@ function xStatusIdFromPath(path) {
 async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) {
   await assertTabLease(prepared.lease, "before_capture");
   if (prepared.structuredFeedFallback) {
+    const { adapterGrant, adapterDelivery } = command.payload;
+    if (adapterGrant?.source === "instagram") {
+      // Bootstrap JSON cannot prove overlap with a previously captured DOM.
+      if (adapterDelivery?.seq !== 1 || !(adapterDelivery.remainingKeys > 0)) {
+        throw new AkuBridgeError("capture_unavailable", "capture", "Instagram fallback cannot resume a delivery.");
+      }
+      const { snapshots, coverage } = prepared.structuredFeedFallback;
+      const snapshot = snapshots[0];
+      const limit = Math.min(adapterDelivery.remainingKeys, adapterGrant.maxKeys);
+      snapshot.blocks = snapshot.blocks.slice(0, limit);
+      snapshot.qualityReports = snapshot.qualityReports.slice(0, limit);
+      snapshot.newCandidateCount = coverage.frontier.newCandidateCount = snapshot.blocks.length;
+      coverage.discoveredKeys = coverage.observedBlockCount = coverage.candidateCount = snapshot.blocks.length;
+    }
     await assertTabLease(prepared.lease, "after_capture");
     prepared.structuredFeedFallback.coverage.structuredFeedFallback =
       prepared.structuredFeedDiagnostics ?? null;

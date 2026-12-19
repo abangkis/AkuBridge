@@ -63,7 +63,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
   Object.freeze({
     id: "instagram",
     displayName: "Instagram",
-    adapterVersion: "instagram-dom-v8",
+    adapterVersion: "instagram-dom-v9",
     adapterScript: "adapters/instagram-adapter.js",
     supportScripts: INSTAGRAM_DOM_SHADOW_SCRIPTS,
     ...feedRoutes.instagram,
