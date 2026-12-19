@@ -352,6 +352,8 @@
       posterUrl,
       playbackUrl,
       playbackMode: "inline",
+      ...(typeof value.videoBinding === "string" && /^ig1:[A-Za-z0-9_-]{3,80}(?::[1-9]\d{0,29}){3}$/.test(value.videoBinding)
+        ? { videoBinding: value.videoBinding } : {}),
       width: positiveMediaDimension(value.width),
       height: positiveMediaDimension(value.height),
       provenance: String(value.provenance || "instagram_structured_json").slice(0, 60),

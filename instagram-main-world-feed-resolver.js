@@ -167,6 +167,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
             kind: "video",
             url: image.url,
             posterUrl: image.url,
+            ...videoBinding(value, root, normalizeShortcode(dataProperty(value, "code"))),
             playbackUrl: video.url,
             playbackMode: "inline",
             width: video.width || image.width,
@@ -277,6 +278,27 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   function ownNames(value, limit) {
     try { return isObject(value) ? Object.getOwnPropertyNames(value).slice(0, limit) : []; }
     catch { return []; }
+  }
+
+  // MAIN-world functions are serialized independently. Never round native IDs.
+  function videoBinding(post, child, code) {
+    function id(item, account = "") {
+      const pk = dataProperty(item, "pk");
+      const raw = dataProperty(item, "id");
+      const decimal = value => typeof value === "string" || Number.isSafeInteger(value)
+        ? String(value) : "";
+      const first = decimal(pk);
+      const second = decimal(raw);
+      const parts = account ? /^([1-9]\d{0,29})(?:_([1-9]\d{0,29}))?$/.exec(second) : null;
+      const other = parts?.[1] ?? second;
+      if (first && other && first !== other) return "";
+      if (parts?.[2] && parts[2] !== account) return "";
+      return /^[1-9]\d{0,29}$/.test(first || other) ? first || other : "";
+    }
+    const owner = id(dataProperty(post, "user"));
+    const parent = id(post, owner), asset = id(child, owner);
+    if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
+    return { videoBinding: ["ig1", code, owner, parent, asset].join(":") };
   }
 
   function dataProperty(value, key) {

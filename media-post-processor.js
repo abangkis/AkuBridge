@@ -132,11 +132,12 @@
     // slides cannot move ahead of the actual first slide.
     for (const structuredValue of structured) {
       const match = primary.find((primaryValue) => (
-        unusedPrimary.has(primaryValue) && (
+        unusedPrimary.has(primaryValue) &&
+        (primaryValue.videoBinding ? primaryValue.videoBinding === structuredValue.videoBinding : (
           sameMediaAsset(primaryValue, structuredValue, source) ||
           source !== "x" && primaryValue.kind === "video" && structuredValue.kind === "video" &&
             primaryVideos.length === 1 && structuredVideos.length === 1
-        )
+        ))
       ));
       if (!match) {
         combined.push(structuredValue);

@@ -305,9 +305,11 @@
         continue;
       }
       if (trustedUnknownGeometry) diagnostics.trustedUnknownGeometryAcceptedCount += 1;
-      const identity = mediaIdentity(source, url);
+      const binding = source === "instagram" && kind === "video" && typeof value.videoBinding === "string"
+        && /^ig1:[A-Za-z0-9_-]{3,80}(?::[1-9]\d{0,29}){3}$/.test(value.videoBinding) ? value.videoBinding : "";
+      const identity = binding || mediaIdentity(source, url);
       const previous = seen.get(identity);
-      const candidate = createMediaCandidate(value, kind, url, inlineUrl, width, height);
+      const candidate = createMediaCandidate(value, kind, url, inlineUrl, width, height, binding);
       if (previous) {
         diagnostics.duplicateCount += 1;
         const prior = media[previous.index];
@@ -332,7 +334,7 @@
     });
     if (observations) Object.defineProperty(media, "observations", {
       value: Object.freeze(media.map((item) =>
-        Object.freeze({ ...seen.get(mediaIdentity(source, item.url)).input.domObservation }))),
+        Object.freeze({ ...seen.get(item.videoBinding || mediaIdentity(source, item.url)).input.domObservation }))),
       enumerable: false,
     });
     return Object.freeze(media);
@@ -496,8 +498,9 @@
     return xHlsMasterUrl(media.posterUrl || media.url, playback) ? 1 : 0;
   }
 
-  function createMediaCandidate(value, kind, url, playbackUrl, width, height) {
+  function createMediaCandidate(value, kind, url, playbackUrl, width, height, binding) {
     return Object.freeze({
+      ...(binding ? { videoBinding: binding } : {}),
       kind,
       url,
       posterUrl: kind === "video" ? url : null,

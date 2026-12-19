@@ -120,7 +120,7 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     const carousel = dataProperty(value, "carousel_media");
     const result = [];
     for (const item of Array.isArray(carousel) ? carousel.slice(0, maxMediaPerCandidate) : []) {
-      const media = mediaFromItem(item);
+      const media = mediaFromItem(item, value);
       if (media) result.push(media);
     }
     if (result.length > 0) return result;
@@ -128,7 +128,7 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     return direct ? [direct] : [];
   }
 
-  function mediaFromItem(value) {
+  function mediaFromItem(value, post = value) {
     const videoVersions = dataProperty(value, "video_versions");
     const playbackCandidates = [];
     for (const entry of Array.isArray(videoVersions) ? videoVersions.slice(0, 8) : []) {
@@ -161,6 +161,7 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
           kind: "video",
           url: poster.url,
           posterUrl: poster.url,
+          ...videoBinding(post, value, shortcodeFromObject(post)),
           playbackUrl: playback.url,
           playbackMode: "inline",
           width: playback.width || poster.width,
@@ -247,6 +248,27 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     } catch {
       return [];
     }
+  }
+
+  // MAIN-world functions are serialized independently. Never round native IDs.
+  function videoBinding(post, child, code) {
+    function id(item, account = "") {
+      const pk = dataProperty(item, "pk");
+      const raw = dataProperty(item, "id");
+      const decimal = value => typeof value === "string" || Number.isSafeInteger(value)
+        ? String(value) : "";
+      const first = decimal(pk);
+      const second = decimal(raw);
+      const parts = account ? /^([1-9]\d{0,29})(?:_([1-9]\d{0,29}))?$/.exec(second) : null;
+      const other = parts?.[1] ?? second;
+      if (first && other && first !== other) return "";
+      if (parts?.[2] && parts[2] !== account) return "";
+      return /^[1-9]\d{0,29}$/.test(first || other) ? first || other : "";
+    }
+    const owner = id(dataProperty(post, "user"));
+    const parent = id(post, owner), asset = id(child, owner);
+    if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
+    return { videoBinding: ["ig1", code, owner, parent, asset].join(":") };
   }
 
   function dataProperty(value, key) {
