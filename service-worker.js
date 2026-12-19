@@ -22,7 +22,7 @@ import {
 import { shouldRetrySourceTab } from "./tab-recovery-policy.js";
 import {
   emptyCaptureDiagnostics,
-  linkedInDeliveryFrame,
+  adapterDeliveryFrame,
   linkedInCommandTiming,
   observationEvidenceBlockCount,
 } from "./capture-observation-policy.js";
@@ -824,7 +824,7 @@ async function dispatchRun(message) {
     if (command.payload.adapterGrant) {
       const now = Date.now();
       const commandMs = Math.max(0, now - captureStarted);
-      const frame = linkedInDeliveryFrame(command.payload, observation, commandMs, now);
+      const frame = adapterDeliveryFrame(command.payload, observation, commandMs, now);
       if (frame) {
         const { coverage } = observation;
         coverage.adapterFrame = frame;

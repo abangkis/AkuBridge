@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { setImmediate as settle } from "node:timers/promises";
-import { linkedInDeliveryFrame } from "../capture-observation-policy.js";
+import { adapterDeliveryFrame } from "../capture-observation-policy.js";
 import vm from "node:vm";
 import { createBridgeCommandTransport } from "../bridge-command-transport.js";
 import { createCommandGuard, AkuBridgeError } from "../bridge-runtime-policy.js";
@@ -92,7 +92,7 @@ function fixture(media, stalled, part, status = "claimed", delivery = null) {
     },
   });
   const context = vm.createContext({
-    linkedInDeliveryFrame, commandTransport, commandGuard, AkuBridgeError, splitCaptureClient: { headers },
+    adapterDeliveryFrame, commandTransport, commandGuard, AkuBridgeError, splitCaptureClient: { headers },
     dispatchPacing: createDispatchPacing(), measureBridge, assertEndpoint() {}, assertRecaptureTarget() {},
     AkuXReplyDiagnostics: { serializeBridgeRequest: JSON.stringify }, serializeBridgeError: e => ({ message: e.message }),
     postCaptureSurfaceEvents: async () => {}, managedCaptureWindow: { release: async () => events.push("release") },

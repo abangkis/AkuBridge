@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v176";
+  const runtimeRevision = "source-adapters-v177";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -555,15 +555,16 @@
       : Promise.resolve(null);
 
     const plan = capturePolicy.normalizeCapturePlan(payload);
-    const delivery = source === "linkedin" ? capturePolicy.deliveryWindow(payload) : null;
+    const delivery = payload.adapterGrant ? capturePolicy.deliveryWindow(payload) : null;
+    const linkedInDelivery = source === "linkedin" && delivery;
     const snapshotPlan = source === "x" && ["recapture_media", "capture_single_post"].includes(payload.mode)
       ? { ...plan, recaptureTarget: payload.targetUrl ?? "" }
-      : delivery ? { ...plan, recoveryHistory: new WeakMap() } : plan;
+      : linkedInDelivery ? { ...plan, recoveryHistory: new WeakMap() } : plan;
     const captureVisibilityMode =
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
-    const timing = delivery ? linkedInCaptureTiming(startedAt) : null;
+    const timing = linkedInDelivery ? linkedInCaptureTiming(startedAt) : null;
     const operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
       plan.captureTimeoutMs - CAPTURE_DEADLINE_RESERVE_MS,
@@ -591,8 +592,8 @@
       await delay(120);
     }
     const restorePosition = readScrollPosition(scrollContext);
-    const canContinue = delivery && (payload.adapterDelivery.seq === 1 || payload.adapterDelivery.stream === true);
-    const recovery = delivery && payload.adapterDelivery.seq > 1
+    const canContinue = linkedInDelivery && (payload.adapterDelivery.seq === 1 || payload.adapterDelivery.stream === true);
+    const recovery = linkedInDelivery && payload.adapterDelivery.seq > 1
       ? globalThis.AkuLinkedInContinuation.begin(payload, plan, {
         deadline: operationDeadlineAtMs, now: Date.now, sleep: delay,
         position: () => readScrollPosition(scrollContext).y,
@@ -613,6 +614,9 @@
         },
       }) : null;
     if (plan.continuation && !recovery) {
+      if (delivery && Date.now() + plan.continuation.settleMs >= delivery.deadline) {
+        throw new Error("Adapter time allowance cannot fit the continuation settle.");
+      }
       scrollToContext(scrollContext, {
         x: restorePosition.x,
         y: plan.continuation.startScrollY,
@@ -834,7 +838,9 @@
       snapshots.flatMap((snapshot) => snapshot.blocks ?? []).map((block) => block.mediaRecovery),
     );
     const lastSnapshot = snapshots.at(-1);
-    const frontierAnchorKeys = (lastSnapshot?.blocks ?? []).map(blockIdentity).filter(Boolean).slice(0, 20);
+    const frontierAnchorKeys = (lastSnapshot?.blocks ?? [])
+      .filter(block => !delivery || source !== "x" || block.platformId || block.permalink)
+      .map(blockIdentity).filter(Boolean).slice(0, 20);
     if (canContinue && !delivery.full() && performedScrolls > 0 && scrollStopReason === "budget_exhausted" &&
         lastSnapshot?.newCandidateCount > 0 && frontierAnchorKeys.length) {
       globalThis.AkuLinkedInContinuation.remember(payload, snapshots, window.location.href, scrollContext,

@@ -7,13 +7,14 @@ export function observationEvidenceBlockCount(observation) {
 
 // The transport carries a single frame per command. Only the adapter decides
 // whether its observed frontier is worth continuing.
-export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
+export function adapterDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   const grant = payload.adapterGrant;
   const delivery = payload.adapterDelivery;
   const stream = delivery?.final === false && Number.isSafeInteger(delivery.remainingKeys) &&
     Number.isSafeInteger(delivery.expiresAtMs) && (delivery.seq === 1 ||
       (delivery.stream === true && delivery.seq === payload.acquisitionRound));
-  if (payload.source !== "linkedin" || grant?.source !== payload.source || grant.version !== 2 ||
+  if ((payload.source !== "linkedin" && !(payload.source === "x" && stream)) ||
+      grant?.source !== payload.source || grant.version !== 2 ||
       typeof grant.grantId !== "string" || !grant.grantId ||
       !Number.isSafeInteger(delivery?.seq) || delivery.seq < 1 ||
       (!stream && (delivery.seq > 2 || delivery.stream === true || (delivery.seq === 2 && !delivery.final))) ||
@@ -30,7 +31,10 @@ export function linkedInDeliveryFrame(payload, observation, elapsedMs, nowMs) {
   const exhausted = observation.coverage?.scrollStopReason === "adapter_exhausted" ||
     nowMs >= delivery.expiresAtMs || nowMs >= grant.deadlineMs || browserMs >= grant.browserMs ||
     delivery.usedKeys + discovered >= grant.maxKeys;
-  const progress = discovered > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
+  const productive = payload.source !== "x" || (observation.coverage?.captureQuality?.verdict === "complete" &&
+    observation.coverage.scrollStopReason === "budget_exhausted" && frontier?.newCandidateCount > 0 &&
+    (delivery.seq === 1 || observation.coverage.continuationAnchorMatched === true));
+  const progress = productive && discovered > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
     frontier.continuationReady !== false && Array.isArray(frontier.anchorKeys) &&
     frontier.anchorKeys.some(key => typeof key === "string" && key.trim());
   const stop = exhausted ? "exhausted" : delivery.final ? "complete" : progress ? "progress" : "no_gain";

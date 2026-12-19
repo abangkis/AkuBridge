@@ -43,15 +43,17 @@
 
   function normalizeCapturePlan(payload = {}) {
     const delivery = payload.adapterDelivery;
-    const streaming = payload.source === "linkedin" && payload.adapterGrant?.version === 2 &&
+    const streaming = ["linkedin", "x"].includes(payload.source) && payload.adapterGrant?.version === 2 &&
       payload.adapterGrant.source === payload.source && delivery?.stream === true;
     if (streaming && (!Number.isSafeInteger(delivery.seq) || delivery.seq < 2 ||
         delivery.seq !== payload.acquisitionRound || delivery.final !== false ||
         !Number.isSafeInteger(delivery.expiresAtMs) || !Number.isSafeInteger(delivery.remainingKeys) ||
         !Number.isSafeInteger(payload.adapterGrant.deadlineMs))) {
-      throw new Error("Invalid LinkedIn stream delivery.");
+      throw new Error("Invalid adapter stream delivery.");
     }
     const acquisitionRound = streaming ? delivery.seq : clampInteger(payload.acquisitionRound, 1, 2, 1);
+    const continuation = acquisitionRound > 1 ? normalizeContinuation(payload.continuation) : null;
+    if (streaming && !continuation) throw new Error("Missing adapter continuation.");
     const sameTabMutationAllowed =
       acquisitionRound === 1 &&
       payload.pendingContentPolicy === "reveal_if_present" &&
@@ -118,7 +120,7 @@
         300,
       ),
       acquisitionRound,
-      continuation: acquisitionRound > 1 ? normalizeContinuation(payload.continuation) : null,
+      continuation,
       restoreScroll: true,
     });
   }
@@ -142,14 +144,46 @@
       (!a.published || !b.published || a.published === b.published);
   }
 
+  // X posts with identical text can be distinct. Count native status IDs
+  // across commands and keep repeated snapshots available for reconciliation.
+  function xDeliveryWindow(delivery, deadline) {
+    function key(value) {
+      const id = value?.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/(?:i\/web|[^/]+)\/status\/(\d+)/)?.[1];
+      return id ? "x:status:" + id : value;
+    }
+    const prior = new Set((delivery.priorIdentities ?? []).map(key));
+    const observed = new Set();
+    let added = 0;
+    return {
+      deadline,
+      full: () => added >= delivery.remainingKeys,
+      take: blocks => blocks.filter(block => {
+        const id = key(block.platformId || block.permalink) || block.evidenceKey ||
+          normalized(block.text);
+        if (!id || observed.has(id)) return true;
+        if (!prior.has(id)) {
+          if (added >= delivery.remainingKeys) return false;
+          added++;
+        }
+        observed.add(id);
+        return true;
+      }),
+      get discovered() { return added; },
+      get observed() { return observed.size; },
+    };
+  }
+
   // The command is bounded to a handful of identities. Keep evidence intact
   // and use the same decision for discovery counts and slot accounting.
   function deliveryWindow(payload) {
     const grant = payload.adapterGrant;
     const delivery = payload.adapterDelivery;
-    if (payload.source !== "linkedin" || grant?.version !== 2 || grant.source !== payload.source ||
+    if (!["linkedin", "x"].includes(payload.source) || grant?.version !== 2 || grant.source !== payload.source ||
         !Number.isSafeInteger(delivery?.expiresAtMs) || !Number.isSafeInteger(grant.deadlineMs) ||
         !Number.isSafeInteger(delivery.remainingKeys)) return null;
+    if (payload.source === "x") {
+      return xDeliveryWindow(delivery, Math.min(delivery.expiresAtMs, grant.deadlineMs));
+    }
     const prior = new Set(delivery.priorIdentities ?? []);
     const records = [];
     let added = 0;

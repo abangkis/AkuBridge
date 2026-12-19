@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { linkedInCommandTiming, linkedInDeliveryFrame } from "../capture-observation-policy.js";
+import { linkedInCommandTiming, adapterDeliveryFrame } from "../capture-observation-policy.js";
 
 const context = vm.createContext({ URL });
 vm.runInContext(readFileSync(new URL("../bounded-capture-policy.js", import.meta.url), "utf8"), context);
@@ -26,7 +26,7 @@ function replay(blocks) {
   const frontier = { anchorKeys: ["anchor"], hasMoreCandidateSignal: snapshots.at(-1).newCandidateCount > 0 };
   const coverage = { performedScrolls: 2, discoveredKeys: ledger.discovered, frontier };
   return { counts: snapshots.map(s => s.newCandidateCount), slots: ledger.discovered,
-    stop: linkedInDeliveryFrame(payload, { snapshots, coverage }, 100, 100).stop };
+    stop: adapterDeliveryFrame(payload, { snapshots, coverage }, 100, 100).stop };
 }
 
 test("D4: losing or recovering the native ID does not spend another slot or signal progress", () => {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { linkedInDeliveryFrame } from "../capture-observation-policy.js";
+import { adapterDeliveryFrame } from "../capture-observation-policy.js";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 
@@ -243,7 +243,7 @@ test("stream verifies successive anchors and charges only new identities across 
   let observation = await f.seed();
   let payload = f.payload;
   for (let seq = 1; seq <= 3; seq++) {
-    const frame = linkedInDeliveryFrame(payload, observation, 1000, 5000);
+    const frame = adapterDeliveryFrame(payload, observation, 1000, 5000);
     assert.deepEqual(frame, { version: 2, grantId: "grant", seq, browserMs: seq * 1000,
       stream: true, stop: seq === 3 ? "no_gain" : "progress" });
     if (seq === 3) break;
@@ -260,9 +260,9 @@ test("stream verifies successive anchors and charges only new identities across 
     assert.equal(observation.coverage.discoveredKeys, seq === 1 ? 1 : 0);
     assert.equal(f.y(), 0);
   }
-  const exhausted = linkedInDeliveryFrame(payload, observation, 1000, 20000);
+  const exhausted = adapterDeliveryFrame(payload, observation, 1000, 20000);
   assert.equal(exhausted.stop, "exhausted");
-  assert.equal(linkedInDeliveryFrame({ ...payload, acquisitionRound: 2 }, observation, 1000, 5000), null);
+  assert.equal(adapterDeliveryFrame({ ...payload, acquisitionRound: 2 }, observation, 1000, 5000), null);
 });
 
 test("stream cannot skip the pending checkpoint", async () => {
@@ -271,4 +271,58 @@ test("stream cannot skip the pending checkpoint", async () => {
   await assert.rejects(f.follow(() => [native], { acquisitionRound: 3,
     adapterDelivery: { ...f.payload.adapterDelivery, seq: 3, stream: true, final: false } }),
     e => e.continuation?.reason === "sequence_mismatch");
+});
+
+function xFixture() {
+  const f = fixture();
+  f.setURL("https://x.com/home");
+  f.context.capturePrimitives = { xReplySnapshotOwners: () => [] };
+  f.context.qualityPolicy.summarize = () => ({ verdict: "complete" });
+  f.payload.source = "x";
+  Object.assign(f.payload.adapterGrant, { source: "x", browserMs: 18000 });
+  Object.assign(f.payload.adapterDelivery, { usedMs: 0, usedKeys: 0, final: false });
+  return f;
+}
+
+test("X stream verifies each overlap, carries time and stops on a repeated frontier", async () => {
+  const f = xFixture();
+  const posts = [1, 2, 3].map(id => ({ platformId: "x:status:" + id, text: "identical wording" }));
+  let cursor = null;
+  for (let seq = 1; seq <= 3; seq++) {
+    const usedKeys = seq === 1 ? 0 : seq;
+    const payload = { ...f.payload, acquisitionRound: seq, continuation: cursor,
+      adapterDelivery: { ...f.payload.adapterDelivery, seq, stream: seq > 1, usedMs: (seq - 1) * 1000,
+        usedKeys, remainingKeys: 8 - usedKeys, priorIdentities: posts.slice(0, usedKeys).map(p => p.platformId) } };
+    const obs = await f.follow(y => y === (cursor?.startScrollY ?? 0) ?
+      [posts[seq - 1]] : [posts[seq % 3]], payload);
+    assert.equal(obs.coverage.discoveredKeys, [2, 1, 0][seq - 1]);
+    assert.equal(obs.coverage.acquisitionRound, seq);
+    if (seq > 1) assert.equal(obs.coverage.continuationAnchorMatched, true);
+    assert.equal(obs.coverage.linkedInContinuation, undefined);
+    assert.equal(f.y(), 0);
+    const frame = adapterDeliveryFrame(payload, obs, 1000, 5000);
+    assert.deepEqual(frame, { version: 2, grantId: "grant", seq, browserMs: seq * 1000,
+      stream: true, stop: seq === 3 ? "no_gain" : "progress" });
+    const { scrollY, anchorKeys } = obs.coverage.frontier;
+    cursor = { startScrollY: scrollY, anchorKeys, settleMs: 900 };
+    obs.coverage.captureQuality.verdict = "partial";
+    assert.equal(adapterDeliveryFrame(payload, obs, 1000, 5000).stop, "no_gain");
+  }
+});
+
+test("X stream enforces remaining slots, anchor continuity and deadline", async () => {
+  const f = xFixture();
+  const payload = { ...f.payload, acquisitionRound: 3,
+    continuation: { startScrollY: 0, anchorKeys: ["x:status:1"], settleMs: 900 },
+    adapterDelivery: { ...f.payload.adapterDelivery, seq: 3, stream: true,
+      priorIdentities: ["https://x.com/a/status/1"], usedKeys: 7, remainingKeys: 1 } };
+  const posts = [1, 2, 3].map(id => ({ platformId: "x:status:" + id, text: "post" }));
+  const obs = await f.follow(() => posts, payload);
+  assert.equal(obs.snapshots[0].blocks.length, 2);
+  assert.equal(obs.coverage.discoveredKeys, 1);
+  assert.equal(adapterDeliveryFrame(payload, obs, 1000, 5000).stop, "exhausted");
+  await assert.rejects(f.follow(() => posts.slice(1), payload), /frontier/);
+  await assert.rejects(f.follow(() => posts, { ...payload, continuation: null }), /continuation/);
+  payload.adapterDelivery.expiresAtMs = 2000;
+  await assert.rejects(f.follow(() => posts, payload), /allowance/);
 });

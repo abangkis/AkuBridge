@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  linkedInDeliveryFrame,
+  adapterDeliveryFrame,
   emptyCaptureDiagnostics,
   observationEvidenceBlockCount,
 } from "../capture-observation-policy.js";
@@ -65,9 +65,9 @@ test("LinkedIn offers progress only for a usable frontier under the current gran
     snapshots: [{ blocks: [{ permalink: "key" }, { permalink: "key" }] }],
     coverage: { performedScrolls: 1, frontier },
   };
-  const frame = (ms = 100, now = 500) => linkedInDeliveryFrame(payload, observation, ms, now);
-  assert.equal(linkedInDeliveryFrame({}, observation, 1, 1), null);
-  assert.equal(linkedInDeliveryFrame({ ...payload, source: "x" }, observation, 1, 1), null);
+  const frame = (ms = 100, now = 500) => adapterDeliveryFrame(payload, observation, ms, now);
+  assert.equal(adapterDeliveryFrame({}, observation, 1, 1), null);
+  assert.equal(adapterDeliveryFrame({ ...payload, source: "x" }, observation, 1, 1), null);
   assert.deepEqual(frame(), { version: 2, grantId: "g", seq: 1, browserMs: 100, stop: "progress" });
   assert.equal(frame(5000).stop, "exhausted");
   assert.equal(frame(1, 9000).stop, "exhausted");
@@ -90,7 +90,7 @@ test("a prior anchor costs no extra slot, and the claim deadline wins over batch
     snapshots: [{ blocks: [{ platformId: "old" }, { platformId: "new" }] }],
     coverage: {},
   };
-  const frame = now => linkedInDeliveryFrame(payload, observation, 100, now);
+  const frame = now => adapterDeliveryFrame(payload, observation, 100, now);
   assert.equal(frame(23999).stop, "complete");
   assert.equal(frame(24000).stop, "exhausted");
   observation.coverage.scrollStopReason = "adapter_exhausted";
