@@ -73,6 +73,15 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       return releaseLease(leaseId);
     }),
     journalStatus: () => serialize(() => cleanup.maintenanceStatus()),
+    releaseHiddenLinkedIn: (leaseId, tabId, verify) => serialize(async () => {
+      if (!leaseId || !Number.isInteger(tabId)) return null;
+      const source = "linkedin";
+      const current = await resolveManagedFeed(source, leaseId, { expectedTabId: tabId });
+      if (!current || !await verify(current)) return null;
+      return cleanup.release(leaseId, source, () => runtime.releaseSource(source, leaseId, {
+        retainWindow: false, hiddenFeed: { tabId, windowId: current.windowId, verify },
+      }));
+    }),
     withManagedFeed: (source, leaseId, tabId, operation) => serialize(async () => {
       if (!leaseId || !Number.isInteger(tabId)) return null;
       const tab = await resolveManagedFeed(source, leaseId, { expectedTabId: tabId });
@@ -118,7 +127,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
   return Object.freeze({
     async prepare(
       source,
-      { openIfMissing = true, leaseId = null, windowIsolation = "shared" } = {},
+      { openIfMissing = true, leaseId = null, windowIsolation = "shared", freshUntil = null } = {},
     ) {
       const focusSnapshot = await captureWorkingFocus(chromeApi);
       focusSnapshot.source = source;
@@ -129,6 +138,10 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
         state,
         normalizeLeaseId(leaseId),
       );
+      if (freshUntil !== null && (Date.now() >= freshUntil || state.sourceWindows[source] ||
+          Number.isInteger(state.tabs[source]) || Number.isInteger(state.transientTabs[source]))) {
+        throw visibilityError("Replacement feed unavailable.", { source, reason: "replacement_blocked" });
+      }
       let binding = await validateBinding(chromeApi, state, source, isolation, focusSnapshot);
       let opened = false;
       let reset = binding?.reset === true;
@@ -139,6 +152,9 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
             `Quiet capture has no managed ${source} feed tab and opening one is disabled.`,
             { source, reason: "managed_tab_missing" },
           );
+        }
+        if (freshUntil !== null && Date.now() >= freshUntil) {
+          throw visibilityError("Replacement feed expired.", { source, reason: "replacement_expired" });
         }
         binding = await createBinding(chromeApi, state, source, isolation, focusSnapshot);
         opened = true;
@@ -459,7 +475,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
       }
       return { closedTabs, preservedTabs, skippedSurfaces };
     },
-    async releaseSource(source, leaseId, { retainWindow = true } = {}) {
+    async releaseSource(source, leaseId, { retainWindow = true, hiddenFeed = null } = {}) {
       if (!sourceIds().includes(source)) {
         return { released: false, reason: "unknown_source" };
       }
@@ -468,6 +484,10 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
       if (state.leaseId && state.leaseId !== requestedLeaseId) {
         return { released: false, reason: "lease_mismatch", runtimeLeaseMatches: false };
       }
+      if (hiddenFeed && (!requestedLeaseId || state.leaseId !== requestedLeaseId ||
+          state.sourceWindows[source]?.tabId !== hiddenFeed.tabId ||
+          state.sourceWindows[source]?.windowId !== hiddenFeed.windowId ||
+          Number.isInteger(state.transientTabs[source]))) return { released: false, reason: "binding_changed" };
       const transientTabId = state.transientTabs[source];
       if (Number.isInteger(transientTabId)) {
         let transientTab = null;
@@ -555,6 +575,11 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
         remainingManagedTabs === 0 && userTabs.length === 0;
       const closeManagedWindow = remainingManagedTabs === 0 && userTabs.length === 0 &&
         !retainManagedWindow && (targetOwned || placeholderTab !== null);
+      if (hiddenFeed) {
+        const current = await isolatedFeedTab(chromeApi, source, isolatedBinding);
+        if (!closeManagedWindow || !current || current.state !== "minimized" ||
+            !await hiddenFeed.verify(current.tab)) return { released: false, reason: "ownership_changed" };
+      }
       if (retainManagedWindow) {
         let placeholderId = placeholderTab?.id ?? null;
         if (!Number.isInteger(placeholderId)) {
@@ -578,7 +603,9 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
         windowRetained = true;
       } else {
         if (closeManagedWindow) {
-          await chromeApi.windows.remove(surfaceWindowId);
+          // Close only the verified tab even if another tab joins the window.
+          if (hiddenFeed) await chromeApi.tabs.remove(tabId);
+          else await chromeApi.windows.remove(surfaceWindowId);
           if (isolatedBinding) {
             delete state.sourceWindows[source];
           } else {

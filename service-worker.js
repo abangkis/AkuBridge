@@ -1305,7 +1305,8 @@ async function captureWithSourceTabRecovery(command) {
       return observation;
     } catch (error) {
       const sourcePolicy = sourceDefinition(command.payload.source);
-      const retry = !(Date.now() >= command.payload.adapterDelivery?.expiresAtMs) && shouldRetrySourceTab({
+      const retry = !error?.linkedInReplacement && !prepared?.readiness?.linkedInReadiness?.replacement &&
+        !(Date.now() >= command.payload.adapterDelivery?.expiresAtMs) && shouldRetrySourceTab({
         error,
         acquisitionRound: command.payload.acquisitionRound ?? 1,
         attempt,
@@ -1850,9 +1851,11 @@ async function findOrOpenSourceTab(
     });
     tab = managed.tab;
     opened = managed.opened;
-    const prepared = await prepareSourceTab(tab, source, opened, {
+    let stalled = null;
+    const options = {
       ownership: "managed",
       navigationPhase: managed.reset ? "adaptive_feed_reset" : opened ? "adaptive_capture_window_created" : null,
+      onHiddenLayout: (lease, deadline) => { stalled = { lease, deadline }; },
       readinessScroll,
       captureVisibilityPolicy: visibilityPlan.policy,
       captureVisibilityMode: "managed_window_adaptive",
@@ -1864,7 +1867,15 @@ async function findOrOpenSourceTab(
       requireVisualHydration,
       restoreFocus: managed.verifyFocus,
       lifecycleEvents: managed.lifecycleEvents,
-    });
+    };
+    let prepared;
+    try {
+      prepared = await prepareSourceTab(tab, source, opened, options);
+    } catch (error) {
+      if (!stalled || source !== "linkedin" || !isolatedFeed || !opened || acquisitionRound !== 1 ||
+          !captureLeaseId || error?.code !== "source_readiness_failed") throw error;
+      prepared = await replaceHiddenLinkedIn(stalled, captureLeaseId, options, error);
+    }
     prepared.closeOnExit = false;
     return prepared;
   }
@@ -1895,6 +1906,72 @@ async function findOrOpenSourceTab(
     requireVisualHydration,
     lifecycleEvents,
   });
+}
+
+// The caller already reserved 2s for capture. Never start a second recovery
+// cycle or rely on URL selection to locate the replacement.
+async function replaceHiddenLinkedIn({ lease, deadline }, leaseId, options, original) {
+  const started = Date.now();
+  const first = original.details.readiness;
+  const evidence = { outcome: "skipped", remainingMs: deadline - started,
+    firstWaitMs: first.waitMs, layout: first.linkedInPaint.layoutEvidence };
+  first.linkedInReadiness.replacement = evidence;
+  const skip = reason => {
+    evidence.reason = reason;
+    throw original;
+  };
+  const canStart = () => Number.isFinite(deadline) && deadline - Date.now() >= 5_000;
+  if (!canStart()) skip("budget");
+  let refusal = "release_unverified";
+  const verify = async tab => {
+    if (!canStart() || tab.id !== lease.tabId || tab.windowId !== lease.windowId ||
+        tab.url !== lease.boundUrl) return false;
+    if (!await sourceAccessGranted(chrome, "linkedin")) {
+      refusal = "permission";
+      return false;
+    }
+    await assertTabLease(lease, "readiness");
+    return canStart();
+  };
+  let fresh;
+  let phase = "release";
+  try {
+    const released = await managedCaptureWindow.releaseHiddenLinkedIn(leaseId, lease.tabId, verify);
+    if (!released?.released || released.closedTabs !== 1 || released.preservedUserTabs) {
+      skip(canStart() ? refusal : "budget");
+    }
+    if (!await sourceAccessGranted(chrome, "linkedin")) skip("permission");
+    if (!canStart()) skip("budget");
+    phase = "create";
+    fresh = await managedCaptureWindow.prepare("linkedin", {
+      openIfMissing: true, leaseId, windowIsolation: "per_source", freshUntil: deadline - 2_000,
+    });
+    if (!fresh.opened || fresh.tab.id === lease.tabId) skip("not_new");
+    phase = "readiness";
+    const next = await prepareSourceTab(fresh.tab, "linkedin", true, {
+      ...options, navigationPhase: "adaptive_capture_window_created", retryUntil: deadline,
+      layoutDeadline: null, onHiddenLayout: null, recoverHiddenFeed: null,
+      readinessScroll: null, pinFeedDocument: true, restoreFocus: fresh.verifyFocus,
+      lifecycleEvents: [...options.lifecycleEvents, ...(released.events ?? []), ...fresh.lifecycleEvents],
+    });
+    if (Date.now() >= deadline) skip("budget");
+    evidence.outcome = "ready";
+    next.readiness.linkedInReadiness.replacement = evidence;
+    // Keep phase totals consistent. Navigation and cleanup remain worker time.
+    next.readiness.linkedInReadiness.beforeMs += first.waitMs;
+    next.readiness.waitMs += first.waitMs;
+    return next;
+  } catch (error) {
+    error.linkedInReplacement = true;
+    if (error !== original) {
+      evidence.outcome = "failed";
+      evidence.reason = phase;
+      error.details = { ...error.details, linkedInReplacement: evidence };
+    }
+    throw error;
+  } finally {
+    evidence.elapsedMs = Date.now() - started;
+  }
 }
 
 async function findReadyReusableSourceTab(source, adaptiveTabs = null) {
@@ -2075,7 +2152,9 @@ async function prepareSourceTab(tab, source, opened, options = {}) {
   const trace = { phase: "navigation", recovery: "not_attempted" };
   try {
     if (options.navigationPhase) {
-      await waitForTabComplete(tab.id, 20_000, { source, phase: options.navigationPhase });
+      const timeout = options.retryUntil ? Math.min(20_000, options.retryUntil - Date.now()) : 20_000;
+      if (timeout <= 0) throw new AkuBridgeError("capture_budget_exhausted", "readiness", "Recovery window expired.");
+      await waitForTabComplete(tab.id, timeout, { source, phase: options.navigationPhase });
       tab = await chrome.tabs.get(tab.id);
     }
     trace.phase = "lease";
@@ -2126,7 +2205,9 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   const readinessPolicy = sourceDefinition(source)?.readiness ?? {};
   const instagramRecovery = source === "instagram" && opened && options.ownership === "managed" &&
     options.recoverHiddenFeed ? sourceDefinition(source).captureRecovery : null;
-  const hydrationTimeoutMs = sourceHydrationTimeout(source, options.hydrationTimeoutMs);
+  const hydrationTimeoutMs = Math.min(sourceHydrationTimeout(source, options.hydrationTimeoutMs),
+    options.retryUntil ? options.retryUntil - startedAt : Infinity);
+  if (hydrationTimeoutMs <= 0) throw new AkuBridgeError("capture_budget_exhausted", "readiness", "Recovery window expired.");
   const initialTimeoutMs = Math.min(
     readinessPolicy.initialTimeoutMs ?? hydrationTimeoutMs,
     hydrationTimeoutMs,
@@ -2136,7 +2217,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   const isolatedLinkedIn = source === "linkedin" && opened && !backgroundAtDispatch &&
     options.ownership === "managed" && typeof options.recoverHiddenFeed === "function";
   const remaining = () => hydrationTimeoutMs - (Date.now() - startedAt);
-  let retryAfterActivationMs = readinessPolicy.retryAfterActivationMs
+  let retryAfterActivationMs = !options.retryUntil && readinessPolicy.retryAfterActivationMs
     ? Math.max(1_000, hydrationTimeoutMs - initialTimeoutMs)
     : 0;
   if (readiness && isSourceCaptureReady(readiness) && (
@@ -2157,7 +2238,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     readiness = await waitForSourceReady(
       tab.id,
       source,
-      isolatedLinkedIn ? hydrationTimeoutMs : initialTimeoutMs,
+      isolatedLinkedIn || options.retryUntil ? hydrationTimeoutMs : initialTimeoutMs,
       {
         requireVisualHydration, revealCandidate,
         detectHiddenFeed: isolatedLinkedIn,
@@ -2227,6 +2308,11 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         const retry = await retryLinkedInLayout(lease, deadline, requireVisualHydration);
         if (retry.sample) readiness = { ...retry.sample, pageContext: readiness.pageContext };
         paint.layoutRetry = retry.outcome;
+        paint.layoutEvidence = retry.evidence;
+        if (retry.evidence.reason === "still_hidden" && retry.evidence.resizeDispatched &&
+            trace.recovery === "moved") {
+          options.onHiddenLayout?.(lease, deadline);
+        }
       } else paint.layoutRetry = "budget";
     }
     if (linkedInMove) readiness.linkedInPaint = { ...paint };
@@ -2364,13 +2450,19 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
 // response must independently pass readiness and the normal lease check.
 async function retryLinkedInLayout(lease, deadline, requireVisualHydration) {
   await assertTabLease(lease, "readiness");
-  const until = Math.min(deadline, Date.now() + 750);
+  const started = Date.now();
+  const until = Math.min(deadline, started + 750);
+  const evidence = { attempts: 0, replies: 0, resizeDispatched: false, probes: [] };
+  const finish = (reason, outcome = "unresolved", sample) => ({
+    outcome, sample, evidence: { ...evidence, reason, elapsedMs: Date.now() - started },
+  });
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await delay(Math.min(250, Math.max(0, until - Date.now())));
     const left = until - Date.now();
-    if (left <= 0) break;
+    if (left <= 0) return finish("timeout");
     let timer;
     try {
+      evidence.attempts++;
       const response = await Promise.race([
         chrome.tabs.sendMessage(lease.tabId, {
           type: "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY", feedUrl: lease.boundUrl,
@@ -2378,24 +2470,38 @@ async function retryLinkedInLayout(lease, deadline, requireVisualHydration) {
         }, { documentId: lease.feedDocumentId }),
         new Promise(resolve => { timer = setTimeout(resolve, left); }),
       ]);
-      if (!response?.ok || Date.now() >= until) break;
+      if (Date.now() >= until) return finish("timeout");
+      if (!response) return finish("no_reply");
+      evidence.replies++;
+      if (attempt === 0) evidence.resizeDispatched = response.resizeDispatched === true;
+      if (!response.ok) return finish("rejected");
       const sample = response.sample;
+      evidence.probes.push({
+        elapsedMs: Date.now() - started,
+        state: ["feed_ready", "feed_not_visible", "login_required", "challenge_required",
+          "source_unavailable", "wrong_page"].includes(sample?.state) ? sample.state : "other",
+      });
       if (sample?.state === "feed_ready" && sample.visibleSelectorCandidateCount > 0 &&
           (!requireVisualHydration || sample.visualHydrationReady === true)) {
-        return { outcome: "recovered", sample };
+        return finish("visible", "recovered", sample);
       }
       if (["login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(sample?.state)) {
-        return { outcome: "unavailable", sample };
+        return finish("unavailable", "unavailable", sample);
       }
-      if (sample?.state !== "feed_not_visible") break;
+      if (sample?.state !== "feed_not_visible") return finish("state_changed");
+      if (evidence.resizeDispatched && (sample.loadingIndicator !== false || sample.availability ||
+          sample.recoveryHint || sample.visibleStructuralCandidateCount !== 0 ||
+          !hiddenFeedNeedsRender({ ...sample, pageContext: { end: sample.pageSample } }))) {
+        return finish("suppression_unconfirmed");
+      }
     } catch {
-      break;
+      return finish("message_failed");
     } finally {
       clearTimeout(timer);
     }
   }
   await assertTabLease(lease, "readiness");
-  return { outcome: "unresolved" };
+  return finish(evidence.resizeDispatched ? "still_hidden" : "resize_unconfirmed");
 }
 
 // Paint samples are diagnostic only. The subsequent pinned readiness check

@@ -75,13 +75,19 @@
         sendResponse({ ok: false });
         return false;
       }
-      const sample = probeSourceReadiness("linkedin");
+      const sample = probeSourceReadiness("linkedin", true);
+      let resizeDispatched = false;
+      if (sample.state === "feed_not_visible") {
+        sample.pageSample = globalThis.AkuPageDiagnostics?.sample(window, "linkedin", isVisibleInViewport,
+          sample.windowVisibleSelectorCandidateCount);
+      }
       if (message.requestLayout === true && sample.state === "feed_not_visible" &&
           !sample.loadingIndicator && sample.feedRootPresent && !sample.availability &&
           Date.now() < message.deadline) {
         window.dispatchEvent(new Event("resize"));
+        resizeDispatched = true;
       }
-      sendResponse({ ok: Date.now() < message.deadline, sample });
+      sendResponse({ ok: Date.now() < message.deadline, sample, resizeDispatched });
       return false;
     }
     if (message?.type === "AKU_BROWSER_LINKEDIN_PAINT_SAMPLE") {

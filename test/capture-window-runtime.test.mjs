@@ -2268,7 +2268,7 @@ function adaptiveRound(chrome, source, round, leaseId = "batch", overrides = {},
       worker.indexOf("async function recoverSourceReadiness(")), context);
   }
   return context.findOrOpenSourceTab(source, "catch_up", round === 1, policy,
-    leaseId, null, false, 18000, round);
+    leaseId, null, false, 18000, round, null, null, overrides.layoutDeadline ?? null);
 }
 
 function instagramShell() {
@@ -2665,6 +2665,97 @@ test("a new top document after a normal feed move aborts before retrying readine
   assert.equal(chrome.focusedWindowId, 1);
   const result = await createManagedCaptureWindowRuntime(chrome).releaseSource("linkedin", "batch");
   assert.equal(result.released, true);
+});
+
+async function runHiddenReplacement({ budget = 18000, permission = true, final = "feed_ready" } = {}) {
+  const chrome = fakeChrome();
+  let checks = 0;
+  const hidden = {
+    state: "feed_not_visible", documentReadyState: "complete", loadingIndicator: false,
+    feedRootPresent: true, selectorCandidateCount: 3, visibleStructuralCandidateCount: 0,
+    visibleSelectorCandidateCount: 0, windowVisibleSelectorCandidateCount: 0,
+    pageContext: { end: { route: "feed_variant", documentNavigation: { route: "feed", httpStatus: 200 } } },
+    layout: { samples: [{ layoutAncestors: { suppressed: { reason: "display_none" } } }] },
+  };
+  chrome.scripting = { executeScript: async ({ target }) =>
+    [{ frameId: 0, result: true, documentId: "doc-" + target.tabId }] };
+  chrome.tabs.sendMessage = async (id, msg, opts) => {
+    assert.equal(opts.documentId, "doc-" + id);
+    return { ok: true, visible: false, resizeDispatched: msg.requestLayout,
+      sample: { ...hidden, pageSample: hidden.pageContext.end } };
+  };
+  const promise = adaptiveRound(chrome, "linkedin", 1, "batch", {
+    hiddenFeedNeedsRender, linkedInStallProbe: () => () => {}, setTimeout, clearTimeout,
+    layoutDeadline: Date.now() + budget, delay: async () => {},
+    sourceAccessGranted: async () => permission,
+    sourceLabel: () => "LinkedIn", shouldUseInstagramStructuredFeedFallback: () => false,
+    bridgeCapabilities: () => ({ runtimeRevision: "test", adapterVersions: { linkedin: "test" } }),
+    waitForTabComplete: async id => {
+      const tab = await chrome.tabs.get(id);
+      Object.assign(chrome.windowsById.get(tab.windowId).tabs[0],
+        { url: "https://www.linkedin.com/feed/foryou/", status: "complete" });
+    },
+    waitForSourceReady: async (id, source, timeout) => {
+      checks++;
+      if (checks === 1) return { ...hidden };
+      if (checks === 2) return { ...hidden, earlyReturn: { reason: "persistent_hidden_feed" } };
+      assert.ok(timeout > 0 && timeout <= budget - 2000);
+      return { state: final, visualHydrationReady: true };
+    },
+  });
+  return { chrome, promise };
+}
+
+test("F7b replaces only the pinned managed tab once, then retains the new document", async () => {
+  const { chrome, promise } = await runHiddenReplacement();
+  const result = await promise;
+  const evidence = result.readiness.linkedInReadiness.replacement;
+  assert.equal(evidence.outcome, "ready");
+  assert.equal(evidence.layout.reason, "still_hidden");
+  assert.equal(evidence.layout.replies, 3);
+  assert.equal(chrome.removedTabIds.length, 1);
+  assert.notEqual(result.tab.id, chrome.removedTabIds[0]);
+  assert.equal(result.lease.feedDocumentId, "doc-" + result.tab.id);
+  assert.equal(chrome.focusedWindowId, 1);
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  assert.equal((await runtime.retainedFeed("linkedin", "batch")).id, result.tab.id);
+  assert.equal((await runtime.releaseSource("linkedin", "batch")).released, true);
+});
+
+test("F7b declines insufficient budget or permission and never recycles a second failure", async () => {
+  for (const args of [{ budget: 6000 }, { permission: false }, { final: "feed_not_visible" }]) {
+    const { chrome, promise } = await runHiddenReplacement(args);
+    await assert.rejects(promise, error => {
+      assert.equal(error.code, "source_readiness_failed");
+      if (args.final) assert.equal(error.details.linkedInReplacement.outcome, "failed");
+      else assert.equal(error.details.readiness.linkedInReadiness.replacement.outcome, "skipped");
+      return true;
+    });
+    assert.equal(chrome.removedTabIds.length, args.final ? 1 : 0);
+  }
+});
+
+test("F7b refuses focused, shared, changed or stale managed bindings", async () => {
+  for (const change of [
+    ({ chrome, tab }) => chrome.addTab(tab.windowId, "https://example.org/", 88),
+    ({ chrome, tab }) => { chrome.focusedWindowId = tab.windowId; },
+    ({ tab }) => { tab.pendingUrl = "https://www.linkedin.com/posts/example"; },
+    () => {},
+  ]) {
+    const data = await isolatedLinkedIn();
+    const moved = await data.surface.recoverHiddenFeed();
+    change(data);
+    const { runtime, chrome } = data;
+    const release = (id, verify) => runtime.releaseHiddenLinkedIn("cold", id, verify);
+    await release(moved.id + 1, assert.fail).catch(e => assert.equal(e.code, "cleanup_pending"));
+    await release(moved.id, async () => {
+      assert.equal(chrome.focusedWindowId, 1);
+      assert.equal(chrome.windowsById.get(moved.windowId).tabs.length, 1);
+      return false;
+    }).catch(e => assert.equal(e.code, "cleanup_pending"));
+    assert.equal(chrome.removedTabIds.length, 0);
+    assert.ok(chrome.windowsById.has(moved.windowId));
+  }
 });
 
 async function isolatedLinkedIn() {

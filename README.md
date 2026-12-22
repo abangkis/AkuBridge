@@ -559,10 +559,22 @@ After a confirmed move of a new isolated LinkedIn tab, a negative paint
 sample and unchanged, fully suppressed candidates can end the readiness
 wait early. This requires at least 7 seconds total and 3 seconds of stable
 post-move probes. A visible paint, missing evidence or progress keeps the
-ordinary deadline. The result remains `source_readiness_failed` with
-`readiness.earlyReturn.reason` set to `persistent_hidden_feed`. The command
-settles normally and Sidecar can measure the shorter browser interval.
-No extra move, activation or retry is requested.
+ordinary deadline. For `persistent_hidden_feed` on the first adaptive v2
+delivery, the pinned document can receive one synthetic resize request
+and two follow-up probes within 750 ms. `linkedInPaint.layoutEvidence`
+records bounded timings, states, replies and dispatch acknowledgement.
+Missing replies, rejection, changed state and continued suppression are
+distinct outcomes. No post content is retained in these diagnostics.
+
+Only three confirmed hidden samples with a resize acknowledgement can
+qualify for a fresh isolated tab. The original hydration and adapter
+deadlines apply, with 2 seconds reserved for capture and a provisional
+5-second minimum remaining for replacement. Permission, lease, journal,
+window isolation and the pinned document are checked before releasing the
+old tab. The new tab cannot trigger another move or replacement. Check
+`linkedInReadiness.replacement` for the initial evidence and replacement
+outcome, or `details.linkedInReplacement` on a failed replacement.
+Readiness success alone does not establish a successful capture.
 
 LinkedIn capture still uses a bounded feed-readiness probe because a completed
 page shell may contain no rendered feed. Freshness is a separate generic stage:

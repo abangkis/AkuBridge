@@ -135,6 +135,12 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
         assert.equal(message.feedUrl, feed.url);
         if (message.type === "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY") {
           requests.push(message.requestLayout);
+          if (layout === "failed") throw new Error("port closed");
+          if (layout === "rejected") return { ok: false };
+          if (layout === "timeout") { now += 751; return undefined; }
+          if (layout === "missing") return undefined;
+          if (layout === "progress") return { ok: true, resizeDispatched: true,
+            sample: { ...hidden, loadingIndicator: true } };
           return { ok: true, sample: layout === "recover" && requests.length === 2 ? ready : hidden };
         }
         return { ok: true, visible: paint };
@@ -183,6 +189,22 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
   return { now, moves, pins, activations, result, failure, requests };
 }
 
+test("F7a distinguishes missing acknowledgments, transport errors and progress", async () => {
+  for (const [layout, reason] of Object.entries({
+    failed: "message_failed", rejected: "rejected", timeout: "timeout", missing: "no_reply",
+    progress: "suppression_unconfirmed", hidden: "resize_unconfirmed",
+  })) {
+    const { failure } = await exerciseColdFeed({
+      hiddenAt: 0, renderOnMove: false, paint: false, layoutDeadline: 18000, layout,
+    });
+    const proof = failure.details.readiness.linkedInPaint.layoutEvidence;
+    assert.equal(proof.reason, reason);
+    assert.equal(proof.attempts, layout === "hidden" ? 3 : 1);
+    assert.equal(proof.resizeDispatched, layout === "progress");
+    assert.equal("sample" in proof, false);
+  }
+});
+
 test("F7: request layout only in the exact inactive managed feed, never on not_found", () => {
   const read = name => readFileSync(new URL("../" + name, import.meta.url), "utf8");
   const content = read("content-script.js");
@@ -200,6 +222,7 @@ test("F7: request layout only in the exact inactive managed feed, never on not_f
   const invoke = (change = {}, sender = { id: "bridge" }) => {
     let result;
     send({ ...message, ...change }, sender, r => { result = r; });
+    if (result.ok) assert.equal(result.resizeDispatched, change.requestLayout !== false);
     return result.ok;
   };
   assert.equal(invoke(), true);
