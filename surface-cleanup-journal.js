@@ -201,6 +201,49 @@ export function createSurfaceCleanupJournal(chrome, {
       : !isBridgeOwnedFeedUrl(tab.url, row.source)) reasons.push("url_not_owned");
     return reasons;
   }
+  // Only detach a uniquely owned, per-source binding. Never navigate or close
+  // the tab after it leaves the feed, even if it later returns to a feed URL.
+  async function isolateSource(row, state, rows, archive, owner) {
+    const { source, leaseId, windowId, tabId } = row;
+    const binding = state.sourceWindows?.[source];
+    if (!owner || owner !== row.ownerGeneration || !leaseId || state.leaseId !== leaseId ||
+        state.ownedByBridge !== true || !validId(windowId) || binding?.windowId !== windowId ||
+        binding.tabId !== tabId || state.windowId === windowId ||
+        Object.entries(state.sourceWindows).some(([key, b]) => key !== source &&
+          (b.windowId === windowId || b.tabId === tabId)) ||
+        [...Object.values(state.tabs ?? {}), ...Object.values(state.transientTabs ?? {}),
+          state.placeholderTabId].includes(tabId) ||
+        rows.some(other => other !== row && other.status !== "closed" &&
+          (other.tabId === tabId || other.windowId === windowId))) return false;
+    const ledger = (await chrome.storage.local.get(LEDGER_KEY))[LEDGER_KEY];
+    const matches = ledger?.surfaces?.filter(s => s.windowId === windowId ||
+      Object.values(s.bindings ?? {}).includes(tabId) || s.placeholderTabId === tabId);
+    const surface = matches?.[0];
+    if (matches?.length !== 1 || surface.kind !== "managed_window" || surface.isolation !== "per_source" ||
+        surface.leaseId !== leaseId || surface.windowId !== windowId || surface.placeholderTabId != null ||
+        surface.bindings?.[source] !== tabId || Object.keys(surface.bindings).length !== 1) return false;
+
+    const sourceWindows = { ...state.sourceWindows };
+    delete sourceWindows[source];
+    const nextState = { ...state, sourceWindows };
+    const nextLedger = { ...ledger, surfaces: ledger.surfaces.filter(s => s !== surface) };
+    const tab = await observe(row);
+    if (!tab?.url || tab.pendingUrl || tab.windowId !== windowId || isBridgeOwnedFeedUrl(tab.url, source) ||
+        await generation() !== owner ||
+        canonicalJSON((await chrome.storage.local.get(STATE_KEY))[STATE_KEY]) !== canonicalJSON(state) ||
+        canonicalJSON((await chrome.storage.local.get(LEDGER_KEY))[LEDGER_KEY]) !== canonicalJSON(ledger)) return false;
+    row.status = "isolated";
+    validate(rows);
+    await chrome.storage.local.set({
+      [CLEANUP_JOURNAL_KEY]: journalValue(rows, archive), [STATE_KEY]: nextState, [LEDGER_KEY]: nextLedger,
+    });
+    if (canonicalJSON((await readStored()).rows) !== canonicalJSON(rows) ||
+        canonicalJSON((await chrome.storage.local.get(STATE_KEY))[STATE_KEY]) !== canonicalJSON(nextState) ||
+        canonicalJSON((await chrome.storage.local.get(LEDGER_KEY))[LEDGER_KEY]) !== canonicalJSON(nextLedger)) {
+      throw pendingError("Source isolation could not be verified.");
+    }
+    return true;
+  }
   function archivedRows(archive, leaseId) {
     if (!archive || !Object.hasOwn(archive, leaseId) || leaseId === null) return [];
     const rows = archive[leaseId];
@@ -333,11 +376,12 @@ export function createSurfaceCleanupJournal(chrome, {
       }
       await save(rows, archive);
       let outcome, closeVerification;
-      // Only detach the current lease once every remaining live binding is an
-      // off-feed tab. Clearing all three records together prevents legacy
-      // reconciliation from navigating or closing the abandoned window later.
-      if (source === null && leaseId && state.leaseId === leaseId && offFeed.size &&
+      if (source !== null && selected.length === 1 && selected[0].source === source &&
+          offFeed.has(selected[0]) && await isolateSource(selected[0], state, rows, archive, ownerGeneration)) {
+        outcome = { released: false, reason: "no_owned_source_surface" };
+      } else if (source === null && leaseId && state.leaseId === leaseId && offFeed.size &&
           selected.every(row => row.status === "closed" || offFeed.has(row))) {
+        // Whole-lease release may detach only when all remaining tabs are off-feed.
         const ledger = (await chrome.storage.local.get(LEDGER_KEY))[LEDGER_KEY] ?? {};
         for (const row of offFeed) row.status = "isolated";
         validate(rows);

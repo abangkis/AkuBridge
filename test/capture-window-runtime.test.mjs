@@ -671,6 +671,55 @@ test("managed Facebook capture resets an internal redirect instead of leaking a 
   assert.equal(chrome.createdWindowOptionsList.length, 1);
 });
 
+test("F6: isolate a LinkedIn error page and dispatch X in the same lease after restart", async () => {
+  const chrome = fakeChrome();
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  const options = { leaseId: "batch", windowIsolation: "per_source" };
+  const { tab } = await runtime.prepare("linkedin", options);
+  const url = "https://www.linkedin.com/404/";
+  await chrome.tabs.update(tab.id, { url });
+  const result = await runtime.releaseSource("linkedin", "batch");
+  assert.equal(result.cleanup.isolated, 1);
+  assert.equal(result.cleanup.closed, 0);
+  assert.ok(isVerifiedSurfaceCleanupReceipt(result, "batch", "linkedin"));
+  assert.equal(nextLeaseAction({ status: "running" }, false, !result.cleanup.complete), "continue");
+  const restarted = createManagedCaptureWindowRuntime(chrome);
+  const replay = await restarted.releaseSource("linkedin", "batch");
+  assert.ok(isVerifiedSurfaceCleanupReceipt(replay, "batch", "linkedin"));
+  const x = await restarted.prepare("x", options);
+  assert.notEqual(x.tab.windowId, tab.windowId);
+  assert.notEqual(x.tab.id, tab.id);
+  assert.equal((await chrome.tabs.get(tab.id)).url, url);
+  const terminal = await restarted.release("batch");
+  assert.ok(isVerifiedSurfaceCleanupReceipt(terminal, "batch"));
+  assert.equal(terminal.cleanup.isolated, 1);
+  assert.equal((await chrome.tabs.get(tab.id)).url, url);
+});
+
+test("F6: pending navigation, owner changes and conflicting ledger stay blocked", async () => {
+  for (const fault of ["navigation", "generation", "lease"]) {
+    const chrome = fakeChrome();
+    const runtime = createManagedCaptureWindowRuntime(chrome);
+    const options = { leaseId: "batch", windowIsolation: "per_source" };
+    const { tab } = await runtime.prepare("linkedin", options);
+    const url = "https://www.linkedin.com/404/";
+    await chrome.tabs.update(tab.id, { url });
+    if (fault === "navigation") chrome.setPendingUrl(tab.id, "https://www.linkedin.com/feed/");
+    if (fault === "generation") await chrome.storage.session.clear();
+    if (fault === "lease") {
+      const key = CAPTURE_SURFACE_LEDGER_STORAGE_KEY;
+      const ledger = (await chrome.storage.local.get(key))[key];
+      ledger.surfaces[0].leaseId = "another";
+      await chrome.storage.local.set({ [key]: ledger });
+    }
+    const result = await runtime.releaseSource("linkedin", "batch");
+    assert.equal(result.cleanup.pending, 1, fault);
+    assert.equal(result.cleanup.complete, false);
+    await assert.rejects(runtime.prepare("x", options), { code: "cleanup_pending" });
+    assert.equal((await chrome.tabs.get(tab.id)).url, url);
+  }
+});
+
 test("terminal release isolates an off-feed tab and admits the next lease in a fresh window", async () => {
   const chrome = fakeChrome();
   const runtime = createManagedCaptureWindowRuntime(chrome);
