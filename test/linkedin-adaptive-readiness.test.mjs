@@ -119,12 +119,13 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
   assert.equal(attempts, 1);
 });
 
-async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, decline = false, paint = true, update = () => ({}) }) {
+async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, decline = false, paint = true, update = () => ({}), layoutDeadline, layout = "hidden" }) {
+  const requests = [];
   let now = 0, moves = 0, pins = 0, activations = 0;
   const { pageContext, ...hidden } = suppressedFeed();
   const context = vm.createContext({
     sourceDefinition, sourceHydrationTimeout, createTabLease, hiddenFeedNeedsRender, linkedInMoveProbe, linkedInStallProbe,
-    Date: { now: () => now }, delay: async ms => { now += ms; },
+    Date: { now: () => now }, delay: async ms => { now += ms; }, setTimeout, clearTimeout,
     chrome: { tabs: {
       query: async () => [feed],
       update: async () => { activations++; },
@@ -132,6 +133,10 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
         assert.equal(id, feed.id);
         assert.equal(options.documentId, "pinned");
         assert.equal(message.feedUrl, feed.url);
+        if (message.type === "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY") {
+          requests.push(message.requestLayout);
+          return { ok: true, sample: layout === "recover" && requests.length === 2 ? ready : hidden };
+        }
         return { ok: true, visible: paint };
       },
     } },
@@ -145,7 +150,9 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
       pins++;
       return { tabId: tab.id, boundUrl: tab.url, feedDocumentId: "pinned" };
     },
-    assertTabLease: async () => {},
+    assertTabLease: async () => {
+      if (layout === "changed" && requests.length) throw Object.assign(new Error("document changed"), { code: "wrong_page" });
+    },
     accessChallengeCategory: () => "unknown", accessChallengeMessage: () => "Challenge",
     sourceLabel: () => "LinkedIn", shouldUseInstagramStructuredFeedFallback: () => false,
     AkuBridgeError: class extends Error {
@@ -157,7 +164,7 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
     worker.indexOf("async function recoverSourceReadiness(")), context);
   let result, failure;
   try {
-    result = await context.prepareLoadedSourceTab(feed, "linkedin", true, {
+    result = await context.prepareLoadedSourceTab(feed, "linkedin", true, { layoutDeadline,
       ownership: "managed", hydrationTimeoutMs: 18000, requireVisualHydration: false,
       restoreFocus: async () => {},
       recoverHiddenFeed: async (pin, sample) => {
@@ -173,8 +180,64 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
     if (!error.code || error.code.startsWith("ERR_")) throw error;
     failure = error;
   }
-  return { now, moves, pins, activations, result, failure };
+  return { now, moves, pins, activations, result, failure, requests };
 }
+
+test("F7: request layout only in the exact inactive managed feed, never on not_found", () => {
+  const read = name => readFileSync(new URL("../" + name, import.meta.url), "utf8");
+  const content = read("content-script.js");
+  const handler = content.slice(content.indexOf('    if (message?.type === "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY")'),
+    content.indexOf('    if (message?.type === "AKU_BROWSER_LINKEDIN_PAINT_SAMPLE")'));
+  const events = [];
+  const window = { dispatchEvent: event => events.push(event.type) };
+  window.top = window;
+  const context = vm.createContext({ window, URL, Event, chrome: { runtime: { id: "bridge" } },
+    document: { readyState: "complete", hasFocus: () => false }, location: new URL(feed.url),
+    Date: { now: () => 100 }, probeSourceReadiness: suppressedFeed });
+  vm.runInContext(read("source-feed-routes.js"), context);
+  const send = vm.runInContext("(message, _sender, sendResponse) => {" + handler + "}", context);
+  const message = { type: "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY", requestLayout: true, feedUrl: feed.url, deadline: 200 };
+  const invoke = (change = {}, sender = { id: "bridge" }) => {
+    let result;
+    send({ ...message, ...change }, sender, r => { result = r; });
+    return result.ok;
+  };
+  assert.equal(invoke(), true);
+  assert.equal(invoke({ requestLayout: false }), true);
+  assert.equal(invoke({ deadline: 100 }), false);
+  assert.equal(invoke({}, { id: "bridge", tab: {} }), false);
+  context.document.hasFocus = () => true;
+  assert.equal(invoke(), false);
+  context.document.hasFocus = () => false;
+  context.location = new URL("https://www.linkedin.com/404/");
+  assert.equal(invoke(), false);
+  assert.equal(invoke({ feedUrl: context.location.href }), false);
+  assert.deepEqual(events, ["resize"]);
+});
+
+test("F7: a single pinned layout request may recover a persistent hidden feed within budget", async () => {
+  const options = { hiddenAt: 0, renderOnMove: false, paint: false, layoutDeadline: 18000 };
+  const baseline = await exerciseColdFeed({ ...options, layoutDeadline: null });
+  const success = await exerciseColdFeed({ ...options, layout: "recover" });
+  assert.deepEqual(success.requests, [true, false]);
+  assert.equal(success.result.readiness.linkedInReadiness.layoutRetry, "recovered");
+  assert.equal(success.now - baseline.now, 250);
+  assert.equal(success.activations, 0);
+  const stuck = await exerciseColdFeed(options);
+  assert.deepEqual(stuck.requests, [true, false, false]);
+  assert.equal(stuck.failure.details.readiness.linkedInReadiness.layoutRetry, "unresolved");
+  assert.equal(stuck.now - baseline.now, 500);
+  const changed = await exerciseColdFeed({ ...options, layout: "changed" });
+  assert.equal(changed.failure.code, "wrong_page");
+  const short = await exerciseColdFeed({ ...options, layoutDeadline: baseline.now + 2749 });
+  assert.equal(short.failure.details.readiness.linkedInReadiness.layoutRetry, "budget");
+  assert.equal(short.now, baseline.now);
+  for (const overrides of [{ visibleAt: 0 }, { renderOnMove: true }, { terminal: "wrong_page" },
+    { terminal: "challenge_required" }, { terminal: "login_required" }]) {
+    const run = await exerciseColdFeed({ ...options, ...overrides });
+    assert.deepEqual(run.requests, []);
+  }
+});
 
 test("late hidden LinkedIn feed can use the original recovery budget once", async () => {
   const run = await exerciseColdFeed({ hiddenAt: 4250 });

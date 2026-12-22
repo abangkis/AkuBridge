@@ -1198,6 +1198,10 @@ async function dispatchMediaRecapture(message) {
 }
 
 async function captureWithSourceTabRecovery(command) {
+  const { adapterGrant: grant, adapterDelivery: frame } = command.payload;
+  const layoutDeadline = command.type === "collect_visible" && grant?.source === "linkedin" &&
+    grant.version === 2 && frame?.seq === 1 && !command.payload.targetUrl
+    ? Math.min(grant.deadlineMs, frame.expiresAtMs, Date.now() + grant.browserMs - frame.usedMs) : null;
   const videoLookup = command.type === "recapture_media" && command.payload.source === "instagram" && command.payload.videoTarget
     ? { url: command.payload.targetUrl, used: false, deadline: Date.now() + Math.min(30_000, command.payload.captureTimeoutMs ?? 30_000) }
     : null;
@@ -1231,7 +1235,7 @@ async function captureWithSourceTabRecovery(command) {
         command.payload.foregroundAuthorized === true,
         command.payload.sourceHydrationTimeoutMs,
         command.payload.acquisitionRound,
-        readinessScroll, videoLookup,
+        readinessScroll, videoLookup, attempt === 0 ? layoutDeadline : null,
       );
       if (readinessScroll?.evidence) prepared.readiness.candidateScroll = readinessScroll.evidence;
       if (Date.now() >= command.payload.adapterDelivery?.expiresAtMs) {
@@ -1580,6 +1584,7 @@ async function findOrOpenSourceTab(
   acquisitionRound = 1,
   readinessScroll = null,
   videoLookup = null,
+  layoutDeadline = null,
 ) {
   const visibilityPlan = planCaptureVisibility({
     policy: requestedVisibilityPolicy,
@@ -1849,6 +1854,7 @@ async function findOrOpenSourceTab(
       captureVisibilityPolicy: visibilityPlan.policy,
       captureVisibilityMode: "managed_window_adaptive",
       recoverHiddenFeed: isolatedFeed && opened && acquisitionRound === 1 ? managed.recoverHiddenFeed : null,
+      layoutDeadline,
       workingTabPreserved: true,
       openedTabDisposition: "close_after_session",
       hydrationTimeoutMs: requestedHydrationTimeoutMs,
@@ -2209,6 +2215,17 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       stallProbe: linkedInMove && trace.recovery === "moved" && paint.samples > 0 && !paint.visible
         ? linkedInStallProbe(readiness, startedAt) : null,
     });
+    if (linkedInMove && readiness.earlyReturn?.reason === "persistent_hidden_feed" &&
+        lease.feedDocumentId && Number.isFinite(options.layoutDeadline)) {
+      // Keep the capture reserve and never extend the original hydration budget.
+      const deadline = Math.min(startedAt + hydrationTimeoutMs, options.layoutDeadline - 2_000);
+      if (deadline - Date.now() >= 750) {
+        trace.phase = "layout_retry";
+        const retry = await retryLinkedInLayout(lease, deadline, requireVisualHydration);
+        if (retry.sample) readiness = { ...retry.sample, pageContext: readiness.pageContext };
+        paint.layoutRetry = retry.outcome;
+      } else paint.layoutRetry = "budget";
+    }
     if (linkedInMove) readiness.linkedInPaint = { ...paint };
     if (instagramMove) {
       readiness.instagramDOMReadiness = {
@@ -2231,6 +2248,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       activationMs: retryActivation ? recoveryMs : 0,
       afterMs: timedRecovery ? readiness.waitMs - beforeRecoveryMs - recoveryMs : 0,
       ...(linkedInMove && moveEvidence),
+      ...(paint.layoutRetry && { layoutRetry: paint.layoutRetry }),
       outcome: readiness.earlyReturn?.reason ?? readiness.state,
     };
   }
@@ -2337,6 +2355,44 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     restoreFocus: options.restoreFocus ?? (() => restoreTabFocus(previousActiveTabId, tab.id)),
     lifecycleEvents: Array.isArray(options.lifecycleEvents) ? options.lifecycleEvents : [],
   };
+}
+
+// Only the pinned document may handle this one-shot layout retry. The
+// response must independently pass readiness and the normal lease check.
+async function retryLinkedInLayout(lease, deadline, requireVisualHydration) {
+  await assertTabLease(lease, "readiness");
+  const until = Math.min(deadline, Date.now() + 750);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await delay(Math.min(250, Math.max(0, until - Date.now())));
+    const left = until - Date.now();
+    if (left <= 0) break;
+    let timer;
+    try {
+      const response = await Promise.race([
+        chrome.tabs.sendMessage(lease.tabId, {
+          type: "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY", feedUrl: lease.boundUrl,
+          deadline: until, requestLayout: attempt === 0,
+        }, { documentId: lease.feedDocumentId }),
+        new Promise(resolve => { timer = setTimeout(resolve, left); }),
+      ]);
+      if (!response?.ok || Date.now() >= until) break;
+      const sample = response.sample;
+      if (sample?.state === "feed_ready" && sample.visibleSelectorCandidateCount > 0 &&
+          (!requireVisualHydration || sample.visualHydrationReady === true)) {
+        return { outcome: "recovered", sample };
+      }
+      if (["login_required", "challenge_required", "source_unavailable", "wrong_page"].includes(sample?.state)) {
+        return { outcome: "unavailable", sample };
+      }
+      if (sample?.state !== "feed_not_visible") break;
+    } catch {
+      break;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  await assertTabLease(lease, "readiness");
+  return { outcome: "unresolved" };
 }
 
 // Paint samples are diagnostic only. The subsequent pinned readiness check

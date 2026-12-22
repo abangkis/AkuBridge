@@ -67,6 +67,23 @@
       } });
       return false;
     }
+    if (message?.type === "AKU_BROWSER_LINKEDIN_LAYOUT_RETRY") {
+      if (!_sender?.id || _sender.id !== chrome.runtime.id || _sender.tab || window.top !== window ||
+          !Number.isFinite(message.deadline) || Date.now() >= message.deadline ||
+          location.href !== message.feedUrl || document.hasFocus() || document.readyState !== "complete" ||
+          !globalThis.AkuSourceFeedRoutes?.matchesManagedFeed("linkedin", location.href)) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const sample = probeSourceReadiness("linkedin");
+      if (message.requestLayout === true && sample.state === "feed_not_visible" &&
+          !sample.loadingIndicator && sample.feedRootPresent && !sample.availability &&
+          Date.now() < message.deadline) {
+        window.dispatchEvent(new Event("resize"));
+      }
+      sendResponse({ ok: Date.now() < message.deadline, sample });
+      return false;
+    }
     if (message?.type === "AKU_BROWSER_LINKEDIN_PAINT_SAMPLE") {
       if (!_sender?.id || _sender.id !== chrome.runtime.id || _sender.tab || window.top !== window ||
           !Number.isFinite(message.deadline) || Date.now() >= message.deadline ||
