@@ -1,6 +1,8 @@
 (() => {
   if (globalThis.AkuBoundedCapturePolicy) return;
 
+  // Build-time pilot. Empty preserves the installed strategy for every source.
+  const discoveryTrialSource = "";
   const limits = Object.freeze({
     maxScrolls: 6,
     minScrollFraction: 0.5,
@@ -664,6 +666,7 @@
   }
 
   globalThis.AkuBoundedCapturePolicy = Object.freeze({
+    discoveryTrialSource,
     limits,
     canRevealCandidate,
     readinessScrollDistance,

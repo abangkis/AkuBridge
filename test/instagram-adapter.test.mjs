@@ -54,6 +54,12 @@ test("Instagram adapter captures a live-shaped Home Feed article without admitti
   run(context, "adapters/instagram-adapter.js");
 
   const adapter = context.AkuSourceAdapters.get("instagram");
+  const late = instagramCandidate({ permalink: "/p/Late123/" });
+  late.getBoundingClientRect = () => ({ top: 810, width: 400, height: 340 });
+  window.innerHeight = 800;
+  const next = seen => adapter.hasUnseenNextCandidate({ root: window, candidates: [late], seen });
+  assert.equal(next(() => false), true);
+  assert.equal(next(() => true), false);
   const helpers = {
     compactText,
     normalizeHttpUrl: (value) => /^https?:\/\//.test(value ?? "") ? value : null,

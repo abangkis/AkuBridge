@@ -719,10 +719,22 @@
         }
         if (index >= scrollLimit) {
           if (delivery && source === "instagram") {
-            continuationReady = performedScrolls > 0 && snapshot.newCandidateCount > 0 &&
-              sourceAdapters.get(source).hasUnseenNextCandidate({
-                root: scrollContext, candidates: discoverSourceCandidates(source).candidates, seen: delivery.seen,
+            const instagram = sourceAdapters.get(source);
+            const inspect = () => instagram.hasUnseenNextCandidate({
+              root: scrollContext, candidates: discoverSourceCandidates(source).candidates, seen: delivery.seen,
+            });
+            const advanced = performedScrolls > 0 && snapshot.newCandidateCount > 0;
+            continuationReady = advanced && inspect();
+            if (advanced && !continuationReady && capturePolicy.discoveryTrialSource === source &&
+                plan.restoreScroll && !plan.continuation && !payload.targetUrl) {
+              const route = window.location.href;
+              continuationReady = await instagram.waitForNextCandidate({
+                now: Date.now, sleep: delay, inspect, deadline: operationDeadlineAtMs,
+                valid: () => window.location.href === route && sourceMatchesPage(source) &&
+                  getScrollContext(source) === scrollContext && !delivery.full(),
+                loading: () => Boolean(document.querySelector('main [aria-busy="true"], main [role="progressbar"]')),
               });
+            }
           }
           break;
         }

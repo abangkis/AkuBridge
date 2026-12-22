@@ -34,6 +34,15 @@
     resolvePostIdentity: instagramPostIdentity,
     // Inspect the mounted feed before scroll restoration. Never click or
     // hydrate another post merely to decide whether to request more time.
+    async waitForNextCandidate({ now, sleep, deadline, valid, inspect, loading }) {
+      // A late mount is useful only when it yields an identified unseen card.
+      // No scrolling, clicking or forcing hydration during this check.
+      if (!valid() || !Number.isFinite(deadline)) return false;
+      const delay = loading() ? 350 : 120;
+      if (now() + delay >= deadline) return false;
+      await sleep(delay);
+      return now() < deadline && valid() && inspect();
+    },
     hasUnseenNextCandidate({ root, candidates, seen }) {
       const bottom = root === window ? window.innerHeight : root.getBoundingClientRect().bottom;
       return candidates.some(candidate => {
