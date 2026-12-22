@@ -820,7 +820,10 @@ async function dispatchRun(message) {
       throw new Error("The browser command targeted an unsupported adapter.");
     }
     const captureStarted = Date.now();
-    const observation = await captureWithSourceTabRecovery(command);
+    // Charge readiness and any tab recovery against the same browser allowance.
+    const observation = await captureWithSourceTabRecovery(command.payload.source === "instagram"
+      ? { ...command, payload: { ...command.payload, instagramCommandStartMs: captureStarted } }
+      : command);
     if (command.payload.adapterGrant) {
       const now = Date.now();
       const commandMs = Math.max(0, now - captureStarted);

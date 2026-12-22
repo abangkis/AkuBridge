@@ -667,6 +667,7 @@
 
   globalThis.AkuBoundedCapturePolicy = Object.freeze({
     discoveryTrialSource,
+    instagramScrollRecovery: true,
     linkedInRepeatedFrontier: true,
     xUnseenAhead: true,
     limits,

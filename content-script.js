@@ -655,6 +655,7 @@
     let continuationReady;
     let unseenAhead = false;
     let instagramLateMount;
+    let instagramScroll;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
     let restored = false;
@@ -806,11 +807,30 @@
           }
         }
         reportProgress("scrolling", { source, afterSnapshotIndex: index });
+        let checkScroll;
+        if (index === 0 && source === "instagram" && scrollContext === window &&
+            delivery && payload.adapterDelivery.seq === 1 && plan.restoreScroll &&
+            !plan.continuation && !payload.targetUrl && !feedMutation) {
+          const browserDeadline = payload.instagramCommandStartMs +
+            payload.adapterGrant.browserMs - payload.adapterDelivery.usedMs;
+          try {
+            checkScroll = adapter.beginScrollCheck?.({
+              tab: payload.tabAcquisition, step, sleep: delay, settleMs: plan.scrollSettleMs,
+              enabled: capturePolicy.instagramScrollRecovery === true,
+              deadline: Math.min(operationDeadlineAtMs, browserDeadline - CAPTURE_DEADLINE_RESERVE_MS,
+                delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS),
+              valid: () => !delivery.full() && sourceMatchesPage(source) && getScrollContext(source) === scrollContext,
+            });
+          } catch {
+            instagramScroll = { outcome: "unavailable" };
+          }
+        }
         const advancedToNextCandidate = captureTuning.scrollStrategy === "next_candidate"
           && scrollNextEligibleCandidateIntoView(adapter, scrollContext);
         if (!advancedToNextCandidate) {
           scrollByContext(scrollContext, step);
         }
+        const immediateDelta = checkScroll ? Math.round(window.scrollY - beforeScrollY) : null;
         reportProgress("scroll_settling", {
           source,
           afterSnapshotIndex: index,
@@ -820,6 +840,18 @@
         const settling = timing?.elapsed();
         await delay(plan.scrollSettleMs);
         timing?.endSettle(settling);
+        if (checkScroll) {
+          try {
+            instagramScroll = await checkScroll(immediateDelta);
+          } catch {
+            instagramScroll = { outcome: "unavailable" };
+          }
+          if (instagramScroll.attempted && instagramScroll.outcome !== "recovered") {
+            scrollStopReason = instagramScroll.outcome === "budget" ? "deadline"
+              : instagramScroll.outcome === "context_changed" ? "context_changed" : "no_movement";
+            break;
+          }
+        }
         const delta = Math.round(readScrollPosition(scrollContext).y - beforeScrollY);
         if (Math.abs(delta) < 2) {
           scrollStopReason = "no_movement";
@@ -832,7 +864,8 @@
       if (plan.restoreScroll) {
         reportProgress("restoring_scroll", { source });
         restoreAttempted = true;
-        restored = await restoreScrollContext(scrollContext, restorePosition);
+        const restoreRetry = instagramScroll?.attempted ? sourceAdapters.get(source).restoreAfterScrollRetry : null;
+        restored = await restoreScrollContext(scrollContext, restorePosition, restoreRetry);
       }
     }
 
@@ -1002,6 +1035,7 @@
         ...(linkedinAnchorMismatchPolls.length ? { linkedinAnchorMismatchPolls } : {}),
         ...(linkedinAnchorGeometrySamples.length ? { linkedinAnchorGeometrySamples } : {}),
         scrollDeltas,
+        ...(instagramScroll && { instagramScroll }),
         scrollStopReason,
         ...(linkedInScrollDecision ? { linkedInScrollDecision } : {}),
         originalScrollY: Math.round(restorePosition.y),
@@ -2301,9 +2335,14 @@
     scrollContext.scrollTop = position.y;
   }
 
-  async function restoreScrollContext(scrollContext, position) {
+  async function restoreScrollContext(scrollContext, position, restoreRetry) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      scrollToContext(scrollContext, position);
+      if (restoreRetry && scrollContext === window) {
+        try { restoreRetry(position); }
+        catch { scrollToContext(scrollContext, position); }
+      } else {
+        scrollToContext(scrollContext, position);
+      }
       await delay(150 + attempt * 100);
       if (Math.abs(readScrollPosition(scrollContext).y - position.y) < 2) return true;
     }

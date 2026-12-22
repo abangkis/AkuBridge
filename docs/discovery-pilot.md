@@ -28,6 +28,28 @@ in the capture finally block. The comparison baseline is 0 continuations,
 60 distinct organic identities and 32 selections. Fixtures distinguish a
 late mount from no gain. Historical snapshots cannot reveal future mounts.
 
+### Instagram first-scroll recovery (F8)
+
+The first managed Home scroll records `coverage.instagramScroll` on an
+eligible v2 capture. Compare `remaining`, `beforeSettleDelta`, `initialDelta`
+and `remainingAfter` (pixels). A return to zero after initial movement differs
+from a page that never moved. A positive `nestedRange` is evidence of an
+alternative scrollable ancestor only. Never infer a selector failure from
+a missing sample. Separate structured fallback and runs without a scroll.
+
+On a stalled first attempt the adapter can retry once on the same hidden
+document in the minimized managed window. The step uses instant scrolling
+only when document range remains. The retry must fit the command's remaining
+browser allowance, delivery expiry and operation deadline with the existing
+reserve. It cannot move a tab, change focus, switch roots or start a new
+capture. Set `instagramScrollRecovery` to false to keep measurement only.
+
+For F8c, compare equivalent v184 Home runs grouped by readiness recovery
+and supply. Count `attempted`, `outcome`, `immediateDelta` after the retry,
+settled `delta`, browser time, restoration and focus changes. Verify additional
+fresh identities and selections from subsequent snapshots separately. A
+recovered scroll alone does not demonstrate better discovery.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1

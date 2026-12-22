@@ -32,6 +32,10 @@
     }),
     platformIdFromCandidates: instagramPlatformIdFromCandidates,
     resolvePostIdentity: instagramPostIdentity,
+    beginScrollCheck,
+    restoreAfterScrollRetry(position) {
+      window.scrollTo({ left: position.x, top: position.y, behavior: "instant" });
+    },
     // Inspect the mounted feed before scroll restoration. Never click or
     // hydrate another post merely to decide whether to request more time.
     async waitForNextCandidate({ now, sleep, deadline, valid, inspect, loading }) {
@@ -213,6 +217,69 @@
       return width > 0 && height > 0 && (width < 180 || height < 90);
     },
   });
+
+  // A readable first card does not establish that the document can scroll.
+  // Keep DOM references local. Only numeric geometry and categories leave the page.
+  function beginScrollCheck({ tab, step, deadline, settleMs, sleep, enabled, valid }) {
+    if (window.location.href !== "https://www.instagram.com/" ||
+        tab?.ownership !== "managed" || tab.opened !== true ||
+        tab.openedTabDisposition !== "close_after_session") return null;
+    const root = document.scrollingElement;
+    const main = document.querySelector("main");
+    if (!root || !main) return null;
+    const top = window.scrollY;
+    const remaining = () => Math.max(0, Math.floor(root.scrollHeight - root.clientHeight - window.scrollY));
+    const trace = {
+      root: root === document.documentElement ? "document" : "body",
+      viewport: root.clientHeight, height: root.scrollHeight, remaining: remaining(),
+      nestedRange: 0, attempted: false,
+    };
+    // Ignore carousels inside a post. An ancestor is evidence, not permission
+    // to change scroll roots (continuation anchors still use window coordinates).
+    for (let el = main.querySelector("article")?.parentElement ?? main; el && el !== root; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 2 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) {
+        trace.nestedRange = Math.max(0, Math.floor(el.scrollHeight - el.clientHeight - el.scrollTop));
+        break;
+      }
+    }
+    const surface = tab.captureSurface;
+    const quietAtStart = document.visibilityState === "hidden" && !document.hasFocus();
+    const safe = () => window.location.href === "https://www.instagram.com/" &&
+      root === document.scrollingElement && main === document.querySelector("main") &&
+      quietAtStart && document.visibilityState === "hidden" && !document.hasFocus() && valid();
+    function finish(outcome) {
+      trace.outcome = outcome;
+      trace.delta = Math.round(window.scrollY - top);
+      return trace;
+    }
+    return async immediateDelta => {
+      trace.beforeSettleDelta = immediateDelta;
+      trace.initialDelta = Math.round(window.scrollY - top);
+      trace.remainingAfter = remaining();
+      if (Math.abs(trace.initialDelta) >= 2) return finish("moved");
+      if (!enabled) return finish("disabled");
+      if (surface?.windowState !== "minimized" || surface.windowFocused !== false ||
+          surface.available !== true || !safe()) return finish("context_changed");
+      if (trace.remainingAfter < 2) return finish(trace.nestedRange >= 2 ? "nested_scroll" : "no_range");
+      // The normal scroll may inherit smooth scrolling in a hidden document.
+      // Retry one viewport step synchronously, with the original settle allowance.
+      if (!Number.isFinite(deadline) || Date.now() + settleMs >= deadline) return finish("budget");
+      const start = Date.now();
+      trace.attempted = true;
+      try {
+        window.scrollTo({ top: top + Math.min(step, trace.remainingAfter), behavior: "instant" });
+        trace.immediateDelta = Math.round(window.scrollY - top);
+        if (Date.now() + settleMs >= deadline) return finish("budget");
+        await sleep(settleMs);
+      } catch {
+        return finish("unavailable");
+      }
+      trace.elapsedMs = Date.now() - start;
+      if (Date.now() >= deadline) return finish("budget");
+      if (!safe()) return finish("context_changed");
+      return finish(window.scrollY - top >= 2 ? "recovered" : "stalled");
+    };
+  }
 
   function assessInstagramReadiness(context) {
     // Adapter diagnosis must not replace access or navigation blockers.

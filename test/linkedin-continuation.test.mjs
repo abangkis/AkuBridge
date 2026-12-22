@@ -313,6 +313,105 @@ test("stream cannot skip the pending checkpoint", async () => {
     e => e.continuation?.reason === "sequence_mismatch");
 });
 
+function instagramScrollFixture() {
+  const f = fixture();
+  const c = f.context;
+  f.setURL("https://www.instagram.com/");
+  f.setRoot(c.window);
+  const root = { clientHeight: 600, scrollHeight: 1400 };
+  const main = { querySelector: () => null, parentElement: root };
+  Object.assign(c.document, {
+    scrollingElement: root, documentElement: root, visibilityState: "hidden",
+    hasFocus: () => false, querySelector: selector => selector === "main" ? main : null,
+  });
+  c.getComputedStyle = () => ({ overflowY: "auto" });
+  c.AkuSourceAdapters = { register(adapter) { c.sourceAdapters.get = () => adapter; } };
+  vm.runInContext(read("adapters/instagram-adapter.js"), c);
+  c.qualityPolicy.summarize = () => ({ verdict: "complete" });
+  c.scrollNextEligibleCandidateIntoView = () => false;
+  c.discoverSourceCandidates = () => ({ candidates: [] });
+  c.scrollByContext = () => {};
+  Object.defineProperty(c.window, "scrollY", { get: f.y });
+  const writes = [];
+  c.window.innerHeight = 600;
+  c.window.scrollTo = options => {
+    writes.push(options.top);
+    assert.equal(options.behavior, "instant");
+    c.scrollToContext(c.window, { y: options.top });
+  };
+  const start = source.indexOf("  async function restoreScrollContext(");
+  vm.runInContext(source.slice(start, source.indexOf("\n  }", start) + 4), c);
+  const payload = { ...f.payload, source: "instagram", acquisitionRound: 1, continuation: null,
+    instagramCommandStartMs: 1000,
+    adapterGrant: { ...f.payload.adapterGrant, source: "instagram", browserMs: 18000 },
+    adapterDelivery: { ...f.payload.adapterDelivery, usedMs: 0, usedKeys: 0, final: false },
+    tabAcquisition: { ownership: "managed", opened: true, openedTabDisposition: "close_after_session",
+      captureSurface: { available: true, windowState: "minimized", windowFocused: false } } };
+  const run = () => f.follow(y => [{ platformId: "instagram:p:" + (y ? "B" : "A"), text: "caption" }], payload);
+  return { ...f, root, main, writes, run, payload };
+}
+
+test("Instagram retries one failed window scroll, admits the next post and restores instantly", async () => {
+  const f = instagramScrollFixture();
+  const { coverage, snapshots } = await f.run();
+  assert.equal(coverage.instagramScroll.outcome, "recovered");
+  assert.equal(coverage.instagramScroll.remaining, 800);
+  assert.equal(coverage.instagramScroll.beforeSettleDelta, 0);
+  assert.equal(coverage.instagramScroll.initialDelta, 0);
+  assert.equal(coverage.instagramScroll.delta, 450);
+  assert.equal(coverage.performedScrolls, 1);
+  assert.equal(coverage.discoveredKeys, 2);
+  assert.equal(snapshots[1].blocks[0].platformId, "instagram:p:B");
+  assert.deepEqual(f.writes, [450, 0]);
+  assert.equal(coverage.restored, true);
+  assert.equal(f.y(), 0);
+});
+
+for (const [name, configure, expected] of [
+  ["no range", f => { f.root.scrollHeight = 600; }, "no_range"],
+  ["nested feed", f => { f.root.scrollHeight = 600; Object.assign(f.main,
+    { clientHeight: 300, scrollHeight: 600, scrollTop: 0 }); }, "nested_scroll"],
+  ["focus acquired", f => { f.context.document.hasFocus = () => true; }, "context_changed"],
+  ["route changed", f => { f.context.scrollByContext = () => f.setURL("https://www.instagram.com/explore/"); }, "context_changed"],
+  ["window restored", f => { f.payload.tabAcquisition.captureSurface.windowState = "normal"; }, "context_changed"],
+  ["shared tab", f => { f.payload.tabAcquisition.ownership = "shared"; }, undefined],
+  ["post target", f => { f.payload.targetUrl = "https://www.instagram.com/p/A/"; }, undefined],
+  ["quota full", f => { f.payload.adapterDelivery.remainingKeys = 1; }, undefined],
+  ["browser allowance", f => { f.payload.adapterGrant.browserMs = 400; }, "budget"],
+  ["delivery allowance", f => { f.payload.adapterDelivery.expiresAtMs = 1400; }, "budget"],
+  ["disabled", f => { f.context.capturePolicy = { ...f.context.capturePolicy, instagramScrollRecovery: false }; }, "disabled"],
+  ["ordinary scroll", f => { f.context.scrollByContext = (root, y) => f.context.scrollToContext(root, { y }); }, "moved"],
+]) {
+  test("Instagram skips recovery for " + name, async () => {
+    const f = instagramScrollFixture();
+    configure(f);
+    const { coverage } = await f.run();
+    assert.equal(coverage.instagramScroll?.outcome, expected);
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.y(), 0);
+  });
+}
+
+for (const outcome of ["stalled", "context_changed", "budget"]) {
+  test("Instagram keeps the original snapshot and restores after retry: " + outcome, async () => {
+    const f = instagramScrollFixture();
+    const delay = f.context.delay;
+    f.context.delay = async ms => {
+      await delay(ms);
+      if (f.writes.length !== 1) return;
+      if (outcome === "stalled") f.context.scrollToContext(f.context.window, { y: 0 });
+      if (outcome === "context_changed") f.context.document.hasFocus = () => true;
+      if (outcome === "budget") await delay(20000);
+    };
+    const { coverage, snapshots } = await f.run();
+    assert.equal(coverage.instagramScroll.outcome, outcome);
+    assert.equal(snapshots.length, 1);
+    assert.equal(coverage.performedScrolls, 0);
+    assert.deepEqual(f.writes, [450, 0]);
+    assert.equal(f.y(), 0);
+  });
+}
+
 test("Instagram advances only toward a distinct mounted post before restoring scroll", async () => {
   const f = fixture();
   f.setURL("https://www.instagram.com/");
