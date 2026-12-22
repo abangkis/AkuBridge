@@ -276,6 +276,7 @@ test("stream cannot skip the pending checkpoint", async () => {
 test("Instagram advances only toward a distinct mounted post before restoring scroll", async () => {
   const f = fixture();
   f.setURL("https://www.instagram.com/");
+  f.context.document.querySelector = () => null;
   let adapter;
   f.context.AkuSourceAdapters = { register(a) { adapter = a; } };
   vm.runInContext(read("adapters/instagram-adapter.js"), f.context);
@@ -300,7 +301,18 @@ test("Instagram advances only toward a distinct mounted post before restoring sc
   target = "A";
   assert.equal(stop(await first()), "no_gain");
   target = "B";
-  assert.equal(stop(await first()), "no_gain");
+  const repeated = await first();
+  assert.equal(stop(repeated), "no_gain");
+  assert.equal(repeated.coverage.frontier.instagramLateMount.requestedMs, 120);
+  assert.equal(repeated.coverage.frontier.instagramLateMount.found, false);
+  const sleep = f.context.delay;
+  f.context.document.querySelector = () => ({});
+  f.context.delay = async ms => { await sleep(ms); if (ms === 350) target = "C"; };
+  const late = await first();
+  assert.equal(stop(late), "progress");
+  assert.equal(late.coverage.frontier.instagramLateMount.elapsedMs, 350);
+  assert.equal(late.coverage.frontier.instagramLateMount.found, true);
+  assert.equal(f.y(), 0);
   const { scrollY, anchorKeys } = obs.coverage.frontier;
   payload.continuation = { startScrollY: scrollY, anchorKeys, settleMs: 900 };
   payload.acquisitionRound = 2;

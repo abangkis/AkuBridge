@@ -15,8 +15,8 @@ function adapter(source) {
   });
   return value;
 }
-test("local pilot defaults to baseline", () => {
-  assert.equal(load("bounded-capture-policy.js").AkuBoundedCapturePolicy.discoveryTrialSource, "");
+test("only Instagram is selected for the discovery pilot", () => {
+  assert.equal(load("bounded-capture-policy.js").AkuBoundedCapturePolicy.discoveryTrialSource, "instagram");
 });
 
 test("Instagram allows a late mount only within the original grant", async () => {

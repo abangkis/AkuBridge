@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v180";
+  const runtimeRevision = "source-adapters-v181";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -636,6 +636,7 @@
     let performedScrolls = 0;
     let linkedInScrollDecision;
     let continuationReady;
+    let instagramLateMount;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
     let restored = false;
@@ -726,10 +727,15 @@
             const advanced = performedScrolls > 0 && snapshot.newCandidateCount > 0;
             continuationReady = advanced && inspect();
             if (advanced && !continuationReady && capturePolicy.discoveryTrialSource === source &&
-                plan.restoreScroll && !plan.continuation && !payload.targetUrl) {
+                plan.restoreScroll && !plan.continuation && !payload.targetUrl && window.location.pathname === "/") {
               const route = window.location.href;
               continuationReady = await instagram.waitForNextCandidate({
-                now: Date.now, sleep: delay, inspect, deadline: operationDeadlineAtMs,
+                now: Date.now, inspect, deadline: operationDeadlineAtMs,
+                sleep: async requestedMs => {
+                  const before = Date.now();
+                  await delay(requestedMs);
+                  instagramLateMount = { requestedMs, elapsedMs: Math.max(0, Date.now() - before) };
+                },
                 valid: () => window.location.href === route && sourceMatchesPage(source) &&
                   getScrollContext(source) === scrollContext && !delivery.full(),
                 loading: () => Boolean(document.querySelector('main [aria-busy="true"], main [role="progressbar"]')),
@@ -921,6 +927,7 @@
           scrollY: lastSnapshot?.scrollY ?? captureStartPosition.y,
           anchorKeys: frontierAnchorKeys,
           ...(continuationReady === undefined ? {} : { continuationReady }),
+          ...(instagramLateMount ? { instagramLateMount: { ...instagramLateMount, found: continuationReady } } : {}),
           newCandidateCount: lastSnapshot?.newCandidateCount ?? 0,
           hasMoreCandidateSignal:
             continuationReady !== false && scrollStopReason === "budget_exhausted" && (lastSnapshot?.newCandidateCount ?? 0) > 0,

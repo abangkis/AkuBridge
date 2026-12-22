@@ -1,10 +1,11 @@
 # Local discovery pilot
 
-The worktree is for offline review. No change to the installed candidate.
-The build-time discoveryTrialSource in bounded-capture-policy.js is empty.
-Only an exact adapter name enables that source's pilot in a test build.
-Restore the empty string for baseline behavior. Before any installation,
-coordinate a distinct source candidate identity and obtain deployment approval.
+Development candidate v181 enables only Instagram on Home. Restore an empty
+discoveryTrialSource in bounded-capture-policy.js for baseline behavior.
+A recorded observation frontier.instagramLateMount contains requestedMs,
+elapsedMs and found only when a wait ran. Count each observation separately.
+A missing record alone cannot prove a skipped wait on older builds.
+A detected card is an opportunity, not a selection or a delivered item.
 Never use the pilot to request permissions, change routes or emit feedback.
 
 The reference is the 108-session v2 subset in AkuSidecar scripts/discovery_audit.md.
