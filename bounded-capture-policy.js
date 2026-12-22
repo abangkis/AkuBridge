@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.AkuBoundedCapturePolicy) return;
 
-  // Build-time pilot. Empty preserves the installed strategy for every source.
+  // Independent build switches keep the Instagram trial running during LinkedIn rollback.
   const discoveryTrialSource = "instagram";
   const limits = Object.freeze({
     maxScrolls: 6,
@@ -667,6 +667,7 @@
 
   globalThis.AkuBoundedCapturePolicy = Object.freeze({
     discoveryTrialSource,
+    linkedInRepeatedFrontier: true,
     limits,
     canRevealCandidate,
     readinessScrollDistance,

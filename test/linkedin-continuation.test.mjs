@@ -169,7 +169,8 @@ test("P5: snapshot timing is nested, counts new keys and records actual settling
 });
 
 async function projectedScroll({ adaptive = true, incoming = false, loading = false,
-  mismatch = false, unknown = false, complete = true, short = false } = {}) {
+  mismatch = false, unknown = false, complete = true, short = false, repeated = false,
+  changed = false, rollback = false, priorFinal = [native] } = {}) {
   const f = fixture();
   const { context, payload } = f;
   let clock = 0;
@@ -184,6 +185,16 @@ async function projectedScroll({ adaptive = true, incoming = false, loading = fa
     vm.runInContext(read(name), context);
   }
   if (adaptive) context.sourceAdapters = context.AkuSourceAdapters;
+  if (repeated) {
+    if (rollback) context.capturePolicy = { ...context.capturePolicy, linkedInRepeatedFrontier: false };
+    context.AkuLinkedInContinuation.remember(payload,
+      [{ scrollY: 0, blocks: [native] }, { scrollY: 450, blocks: priorFinal }],
+      context.window.location.href, scrollRoot, b => b.platformId);
+    context.extractBlock = () => native;
+    payload.acquisitionRound = 2;
+    payload.continuation = { startScrollY: 0, anchorKeys: [native.platformId], settleMs: 900 };
+    payload.adapterDelivery = { ...payload.adapterDelivery, seq: 2, stream: true, final: false, priorIdentities: [native.platformId] };
+  }
   const card = { isConnected: true, contains: n => n === card,
     closest: () => null, matches: () => false, querySelectorAll: () => [],
     getAttribute: name => name === "data-urn" ? (mismatch ? "urn:li:share:654321" : "urn:li:share:123456") : null,
@@ -194,7 +205,8 @@ async function projectedScroll({ adaptive = true, incoming = false, loading = fa
   context.discoverSourceCandidates = () => ({ candidates: cards });
   context.captureVisibleSnapshot = async () => {
     const block = f.y() > 450 && incoming ? next : native;
-    return { scrollY: f.y(), blocks: f.y() === 0 ? [] : [{ ...block, feedPosition: 1,
+    return { scrollY: f.y(), blocks: !repeated && f.y() === 0 ? [] : [{ ...block,
+      text: changed ? block.text + " updated" : block.text, feedPosition: 1,
       captureQuality: { verdict: complete ? "complete" : "usable_degraded" } }],
       visibleContainerCount: 1, selectorCandidateCount: cards.length, qualityReports: [] };
   };
@@ -202,6 +214,34 @@ async function projectedScroll({ adaptive = true, incoming = false, loading = fa
   assert.equal(f.y(), 0);
   return result.coverage;
 }
+
+test("F3: only verified repeats with stable geometry can skip the last strip", async () => {
+  const options = { short: true, repeated: true };
+  const before = await projectedScroll({ ...options, rollback: true });
+  const after = await projectedScroll(options);
+  assert.equal(before.performedScrolls, 2);
+  assert.equal(before.elapsedMs - after.elapsedMs, 1400);
+  assert.equal(after.discoveredKeys, before.discoveredKeys);
+  assert.equal(after.frontier.hasMoreCandidateSignal, false);
+  assert.equal(after.scrollStopReason, "repeated_frontier");
+  assert.equal(after.performedScrolls, 1);
+  for (const change of [{ incoming: true }, { loading: true }, { mismatch: true },
+    { unknown: true }, { complete: false }, { repeated: false }, { changed: true },
+    { priorFinal: [] }, { priorFinal: [native, native] },
+    { priorFinal: [{ ...native, presentation: { adEvidence: { kind: "platform_ad_label" } } }] }]) {
+    assert.equal((await projectedScroll({ ...options, ...change })).performedScrolls, 2);
+  }
+});
+
+test("F3: preserve a new identity first mounted on the final scroll", async () => {
+  const options = { short: true, repeated: true, incoming: true };
+  const before = await projectedScroll({ ...options, rollback: true });
+  const after = await projectedScroll(options);
+  assert.equal(after.linkedInScrollDecision, "next_candidate");
+  assert.equal(after.discoveredKeys, 1);
+  assert.equal(after.discoveredKeys, before.discoveredKeys);
+  assert.equal(after.elapsedMs, before.elapsedMs);
+});
 
 test("P5c: skip only the final fully covered strip without creating a continuation", async () => {
   const before = await projectedScroll({ adaptive: false });

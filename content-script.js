@@ -757,10 +757,17 @@
         const step = Math.max(320, viewportHeight(scrollContext) * plan.scrollFraction * scrollStepMultiplier);
         if (canContinue && index > 0 && index === scrollLimit - 1 &&
             adapter.assessFinalScroll && captureTuning.scrollStrategy !== "next_candidate") {
+          const repeated = capturePolicy.linkedInRepeatedFrontier === true && recovery &&
+            delivery.discovered === 0 && recovery.repeatedFrontier(snapshot);
           linkedInScrollDecision = adapter.assessFinalScroll({
+            repeated,
             snapshot, root: scrollContext, step, history: snapshotPlan.recoveryHistory,
             discover: () => discoverSourceCandidates(source).candidates,
           });
+          if (linkedInScrollDecision === "repeated_frontier") {
+            scrollStopReason = "repeated_frontier";
+            break;
+          }
           if (linkedInScrollDecision === "same_card") {
             scrollStopReason = "covered_by_captured_card";
             break;

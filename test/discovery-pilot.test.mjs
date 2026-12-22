@@ -15,8 +15,10 @@ function adapter(source) {
   });
   return value;
 }
-test("only Instagram is selected for the discovery pilot", () => {
-  assert.equal(load("bounded-capture-policy.js").AkuBoundedCapturePolicy.discoveryTrialSource, "instagram");
+test("Instagram late mount and LinkedIn repeated frontier are independently enabled", () => {
+  const policy = load("bounded-capture-policy.js").AkuBoundedCapturePolicy;
+  assert.equal(policy.discoveryTrialSource, "instagram");
+  assert.equal(policy.linkedInRepeatedFrontier, true);
 });
 
 test("Instagram allows a late mount only within the original grant", async () => {

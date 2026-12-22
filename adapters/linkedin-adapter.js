@@ -398,7 +398,7 @@
 
   // A heuristic based on duplicate counts would lose posts on long feeds.
   // Require positive evidence that the next strip belongs to a captured card.
-  function assessFinalScroll({ snapshot, root, step, discover, history }) {
+  function assessFinalScroll({ snapshot, root, step, discover, history, repeated = false }) {
     try {
       if (document.readyState !== "complete" ||
           document.querySelector('[aria-busy="true"], .artdeco-loader, [data-test-id*="loading" i]')) return "loading";
@@ -413,6 +413,7 @@
       const candidates = discover();
       if (candidates.length !== snapshot.selectorCandidateCount) return "changed";
       let covered = false;
+      let overlaps = false;
       for (const [index, node] of candidates.entries()) {
         if (!node.isConnected || (root !== window && !root.contains(node))) return "changed";
         const rect = node.getBoundingClientRect();
@@ -429,9 +430,12 @@
           : identity.status === "missing" && previous?.index === snapshot.index &&
             previous.result.url === block.permalink && validateLinkedInRecoveredPermalink(node, previous.result);
         if (!matches) return "changed";
+        overlaps = true;
         if (rect.bottom >= bottom + Math.ceil(step)) covered = true;
       }
-      return covered ? "same_card" : "unknown";
+      // A repeated frontier with no mounted successor in the projected strip
+      // can stop only after checking every candidate for incoming content.
+      return covered ? "same_card" : overlaps && repeated ? "repeated_frontier" : "unknown";
     } catch {
       // Layout uncertainty must never suppress the normal scroll.
       return "unknown";

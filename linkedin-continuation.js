@@ -13,6 +13,9 @@
     checkpoint = {
       grant: grant.grantId, lease: payload.captureLeaseId, root, url,
       nextSeq: payload.adapterDelivery.seq + 1, history,
+      finalY: snapshots.at(-1)?.scrollY,
+      finalCount: snapshots.at(-1)?.blocks.length,
+      finalHasAd: snapshots.at(-1)?.blocks.some(block => block.presentation?.adEvidence),
       entries: snapshots.flatMap(snapshot => snapshot.blocks.map(block => ({
         y: snapshot.scrollY, key: keyOf(block), id: linkedInIdentity(block),
       }))),
@@ -117,6 +120,22 @@
 
     return {
       seek, guard, trace, history,
+      repeatedFrontier(snapshot) {
+        guard();
+        if (trace.reason !== "verified" || !io.ready() || !snapshot.blocks.length) return false;
+        const lastY = saved.finalY;
+        if (saved.finalHasAd || snapshot.blocks.length !== saved.finalCount) return false;
+        const previous = saved.entries.slice(-saved.finalCount);
+        if (!Number.isFinite(lastY) || Math.abs(snapshot.scrollY - lastY) > 2 ||
+            Math.abs(io.position() - lastY) > 2) return false;
+        return snapshot.blocks.every((block, index) => {
+          const id = linkedInIdentity(block);
+          const prior = previous[index].id;
+          return id.native && id.strong && !block.presentation?.adEvidence &&
+            prior.native === id.native && prior.fallback === id.fallback &&
+            prior.kind === id.kind && prior.published === id.published;
+        });
+      },
       verify(blocks) {
         if (!inspect(blocks) || !trace.ready)
           fail(!trace.ready ? "not_ready" : blocks.length ? "identity_mismatch" : "no_candidates");

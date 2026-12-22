@@ -1,7 +1,9 @@
 # Local discovery pilot
 
-Development candidate v181 enables only Instagram on Home. Restore an empty
-discoveryTrialSource in bounded-capture-policy.js for baseline behavior.
+The v181 baseline enables only Instagram Home. This candidate also enables
+the LinkedIn continuation check. In bounded-capture-policy.js set
+linkedInRepeatedFrontier to false for v181 behavior. Leave discoveryTrialSource
+at "instagram" to retain its late mount check. An empty string disables it.
 A recorded observation frontier.instagramLateMount contains requestedMs,
 elapsedMs and found only when a wait ran. Count each observation separately.
 A missing record alone cannot prove a skipped wait on older builds.
@@ -25,3 +27,29 @@ the viewport. Expiry or a changed feed stops it. Existing restoration remains
 in the capture finally block. The comparison baseline is 0 continuations,
 60 distinct organic identities and 32 selections. Fixtures distinguish a
 late mount from no gain. Historical snapshots cannot reveal future mounts.
+
+## LinkedIn
+
+Keep the initial scroll. It accounted for 32 of 39 selections in the F1
+window. Of 29 continuations, 26 returned no additional key. Their combined
+cost across all 29 was 151,752 browser ms. One productive continuation first
+found a new key on the last scroll.
+
+Skip the final scroll only on a verified continuation with no new identities.
+Require the same final position (within two pixels), block count, ordered
+identities, substantial text, author, kind and publication metadata. Exclude
+labeled ads. Require a complete snapshot and a captured card overlapping the
+projected strip. Loading, an incoming card or uncertain layout keeps the
+normal scroll. Existing same_card decisions remain independent.
+
+Offline replay on the same observations reconstructed anchors from the
+previous capture at the observed start position. Nine continuations matched
+the repeat checks and had a prior unknown layout decision. Historical
+snapshots cannot establish live overlap. This is a candidate count only.
+The fixture saves one 1,400 ms settle and preserves the new key when a card
+enters on the final scroll. The fixture clock does not measure live savings.
+
+For a live comparison, count coverage.linkedInScrollDecision equal to
+repeated_frontier on later observations. Compare incremental browserMs,
+new organic keys and selections first found on continuation per comparable
+run. Keep same_card stops separate and count cumulative browserMs only once.
