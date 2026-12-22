@@ -582,7 +582,7 @@
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
     const timing = linkedInDelivery ? linkedInCaptureTiming(startedAt) : null;
-    const operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
+    let operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
       plan.captureTimeoutMs - CAPTURE_DEADLINE_RESERVE_MS,
     ));
@@ -607,6 +607,29 @@
       scrollContext = getScrollContext(source);
       scrollToContext(scrollContext, { x: 0, y: 0 });
       await delay(120);
+    }
+    const firstInstagram = source === "instagram" && scrollContext === window && delivery &&
+      payload.adapterDelivery.seq === 1 && plan.restoreScroll && !plan.continuation &&
+      !payload.targetUrl && !feedMutation;
+    const instagramDeadline = firstInstagram ? Math.min(operationDeadlineAtMs,
+      payload.instagramCommandStartMs + payload.adapterGrant.browserMs - payload.adapterDelivery.usedMs -
+        CAPTURE_DEADLINE_RESERVE_MS, delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS) : 0;
+    let internalFeed;
+    if (firstInstagram && capturePolicy.instagramInternalScroll && plan.scrolls > 0 &&
+        Date.now() + plan.scrollSettleMs < instagramDeadline) {
+      try {
+        internalFeed = sourceAdapters.get(source).internalFeedScroll({
+          tab: payload.tabAcquisition, visible: isVisibleInViewport,
+          deadline: instagramDeadline, settleMs: plan.scrollSettleMs,
+        });
+      } catch {
+        // An unavailable layout probe must not discard the original viewport.
+        internalFeed = null;
+      }
+      if (internalFeed) {
+        scrollContext = internalFeed.root;
+        operationDeadlineAtMs = instagramDeadline;
+      }
     }
     const restorePosition = readScrollPosition(scrollContext);
     const canContinue = linkedInDelivery && (payload.adapterDelivery.seq === 1 || payload.adapterDelivery.stream === true);
@@ -652,10 +675,11 @@
     const scrollDeltas = [];
     let performedScrolls = 0;
     let linkedInScrollDecision;
-    let continuationReady;
+    // Window continuations cannot replay element-relative coordinates.
+    let continuationReady = internalFeed ? false : undefined;
     let unseenAhead = false;
     let instagramLateMount;
-    let instagramScroll;
+    let instagramScroll = internalFeed?.trace;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
     let restored = false;
@@ -752,7 +776,7 @@
               unseenAhead = false;
             }
           }
-          if (delivery && source === "instagram") {
+          if (delivery && source === "instagram" && !internalFeed) {
             const instagram = sourceAdapters.get(source);
             const inspect = () => instagram.hasUnseenNextCandidate({
               root: scrollContext, candidates: discoverSourceCandidates(source).candidates, seen: delivery.seen,
@@ -807,18 +831,35 @@
           }
         }
         reportProgress("scrolling", { source, afterSnapshotIndex: index });
+        if (internalFeed) {
+          try {
+            if (!internalFeed.advance(snapshot.blocks, step)) {
+              scrollStopReason = instagramScroll.outcome;
+              break;
+            }
+            reportProgress("scroll_settling", { source, afterSnapshotIndex: index,
+              milliseconds: plan.scrollSettleMs, strategy: "internal_feed" });
+            await delay(plan.scrollSettleMs);
+            if (!internalFeed.verify()) {
+              scrollStopReason = instagramScroll.outcome;
+              break;
+            }
+            performedScrolls++;
+            scrollDeltas.push(instagramScroll.delta);
+          } catch {
+            instagramScroll.outcome = "unavailable";
+            scrollStopReason = "no_movement";
+            break;
+          }
+          continue;
+        }
         let checkScroll;
-        if (index === 0 && source === "instagram" && scrollContext === window &&
-            delivery && payload.adapterDelivery.seq === 1 && plan.restoreScroll &&
-            !plan.continuation && !payload.targetUrl && !feedMutation) {
-          const browserDeadline = payload.instagramCommandStartMs +
-            payload.adapterGrant.browserMs - payload.adapterDelivery.usedMs;
+        if (index === 0 && firstInstagram) {
           try {
             checkScroll = adapter.beginScrollCheck?.({
               tab: payload.tabAcquisition, step, sleep: delay, settleMs: plan.scrollSettleMs,
               enabled: capturePolicy.instagramScrollRecovery === true,
-              deadline: Math.min(operationDeadlineAtMs, browserDeadline - CAPTURE_DEADLINE_RESERVE_MS,
-                delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS),
+              deadline: instagramDeadline,
               valid: () => !delivery.full() && sourceMatchesPage(source) && getScrollContext(source) === scrollContext,
             });
           } catch {
@@ -863,9 +904,13 @@
     } finally {
       if (plan.restoreScroll) {
         reportProgress("restoring_scroll", { source });
-        restoreAttempted = true;
-        const restoreRetry = instagramScroll?.attempted ? sourceAdapters.get(source).restoreAfterScrollRetry : null;
-        restored = await restoreScrollContext(scrollContext, restorePosition, restoreRetry);
+        restoreAttempted = !internalFeed || internalFeed.trace.attempted;
+        const restoreRetry = internalFeed?.restore ??
+          (instagramScroll?.attempted ? sourceAdapters.get(source).restoreAfterScrollRetry : null);
+        restored = restoreAttempted
+          ? await restoreScrollContext(scrollContext, restorePosition, restoreRetry)
+          : Math.abs(scrollContext.scrollTop - restorePosition.y) < 2;
+        if (internalFeed && !scrollContext.isConnected) restored = false;
       }
     }
 
@@ -996,8 +1041,8 @@
         } : null,
         sourceFreshness,
         frontier: {
-          scrollY: lastSnapshot?.scrollY ?? captureStartPosition.y,
-          anchorKeys: frontierAnchorKeys,
+          scrollY: internalFeed ? preActionPosition.y : lastSnapshot?.scrollY ?? captureStartPosition.y,
+          anchorKeys: internalFeed ? [] : frontierAnchorKeys,
           ...(continuationReady === undefined ? {} : { continuationReady }),
           ...(instagramLateMount ? { instagramLateMount: { ...instagramLateMount, found: continuationReady } } : {}),
           newCandidateCount: lastSnapshot?.newCandidateCount ?? 0,
@@ -1012,7 +1057,7 @@
           candidateCount,
         }),
         fallbackUsed: mediaAcquisition.outcomes.recovered > 0,
-        scrollContainer: describeScrollContext(scrollContext),
+        scrollContainer: internalFeed ? "instagram_feed" : describeScrollContext(scrollContext),
         pendingNewContent: Boolean(pendingNewContentSignal),
         pendingNewContentLabel: pendingNewContentSignal?.label ?? "",
         pendingNewContentAction,
@@ -1520,6 +1565,8 @@
   }
 
   function candidateVisible(adapter, element, scrollContext) {
+    if (adapter.source === "instagram" && scrollContext !== window &&
+        (!scrollContext.contains(element) || !isVisibleInViewport(element, window))) return false;
     return adapter.isCandidateVisible
       ? adapter.isCandidateVisible(element, node => isVisibleInViewport(node, scrollContext))
       : isVisibleInViewport(element, scrollContext);
@@ -2337,7 +2384,7 @@
 
   async function restoreScrollContext(scrollContext, position, restoreRetry) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (restoreRetry && scrollContext === window) {
+      if (restoreRetry) {
         try { restoreRetry(position); }
         catch { scrollToContext(scrollContext, position); }
       } else {

@@ -351,6 +351,139 @@ function instagramScrollFixture() {
   return { ...f, root, main, writes, run, payload };
 }
 
+function internalInstagramFixture() {
+  const f = instagramScrollFixture();
+  const c = f.context;
+  c.Element = class {};
+  c.window.innerHeight = 917;
+  c.window.innerWidth = 1100;
+  Object.assign(f.root, { scrollHeight: 917, clientHeight: 917 });
+  const writes = [];
+  const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 780, width: 780 });
+  const feed = Object.assign(new c.Element(), {
+    isConnected: true, clientHeight: 917, clientWidth: 780, scrollHeight: 917 + 2306 + 40,
+    scrollTop: 40, scrollLeft: 0, parentElement: f.main, closest: () => null,
+    contains: node => node.parentElement === feed, getBoundingClientRect: () => rect(0, 917),
+    scrollTo(options) {
+      assert.equal(options.behavior, "instant");
+      writes.push(options.top);
+      this.scrollTop = options.top;
+    },
+  });
+  const cards = ["A", "B", "C"].map((id, i) => Object.assign(new c.Element(), {
+    parentElement: feed, closest: () => null, isConnected: true, id,
+    querySelectorAll: () => [{ href: "https://www.instagram.com/p/" + id + "/" }],
+    getBoundingClientRect: () => rect(i * 917 + 40 - feed.scrollTop, 917),
+  }));
+  Object.assign(f.main, { isConnected: true, clientHeight: 917, scrollHeight: 917,
+    querySelectorAll: () => cards, querySelector: () => cards[0] });
+  c.getComputedStyle = el => ({ overflowY: el === feed || el === f.main ? "auto" : "visible", opacity: "1" });
+  for (const name of ["isVisibleInViewport", "readScrollPosition", "viewportHeight", "candidateVisible"]) {
+    const start = source.indexOf("  function " + name + "(");
+    vm.runInContext(source.slice(start, source.indexOf("\n  }", start) + 4), c);
+  }
+  Object.assign(f.payload, { scrollFraction: 0.5, scrolls: 2 });
+  c.captureVisibleSnapshot = async (_, __, root) => ({
+    scrollY: c.readScrollPosition(root).y, qualityReports: [],
+    blocks: cards.filter(card => c.candidateVisible(c.sourceAdapters.get(), card, root))
+      .map(card => ({ platformId: "instagram:p:" + card.id, text: "post" })),
+  });
+  return { ...f, feed, cards, internalWrites: writes };
+}
+
+test("Instagram v185 geometry: scroll only the verified feed and restore its nonzero offset", async () => {
+  const f = internalInstagramFixture();
+  const obs = await f.run();
+  const { coverage: v } = obs;
+  assert.equal(v.instagramScroll.remaining, 2306);
+  assert.equal(v.instagramScroll.verifiedSteps, 2);
+  assert.equal(v.scrollContainer, "instagram_feed");
+  assert.equal(v.discoveredKeys, 2);
+  assert.equal(obs.snapshots[1].blocks[1].platformId, "instagram:p:B");
+  assert.equal(v.frontier.continuationReady, false);
+  assert.equal(v.frontier.anchorKeys.length, 0);
+  assert.equal(v.frontier.scrollY, 0);
+  assert.equal(v.restored, true);
+  assert.equal(f.feed.scrollTop, 40);
+  assert.deepEqual(f.internalWrites, [498.5, 957, 40]);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.y(), 0);
+});
+
+for (const [name, configure] of [
+  ["carousel or dialog", f => { f.cards[0].closest = () => ({}); }],
+  ["ambiguous ancestors", f => { Object.assign(f.main, { clientHeight: 900, scrollHeight: 2000 }); }],
+  ["short panel", f => { f.feed.clientHeight = 250; }],
+  ["missing identity", f => { f.cards[0].querySelectorAll = () => []; }],
+  ["wrong captured post", f => { f.cards[0].id = "other"; }],
+  ["shared surface", f => { f.payload.tabAcquisition.ownership = "shared"; }],
+  ["late deadline", f => { f.payload.adapterGrant.browserMs = 250; }],
+  ["no slots after first snapshot", f => { f.payload.adapterDelivery.remainingKeys = 1; }],
+  ["disabled", f => { f.context.capturePolicy = { ...f.context.capturePolicy, instagramInternalScroll: false }; }],
+]) {
+  test("Instagram leaves internal feed untouched: " + name, async () => {
+    const f = internalInstagramFixture();
+    configure(f);
+    await f.run();
+    assert.deepEqual(f.internalWrites, []);
+    assert.equal(f.feed.scrollTop, 40);
+  });
+}
+
+for (const [outcome, change] of [
+  ["anchor_mismatch", f => { f.cards[0].getBoundingClientRect = () => ({ top: 0 }); }],
+  ["context_changed", f => { f.setURL("https://www.instagram.com/explore/"); }],
+  ["context_changed", f => { f.context.document.hasFocus = () => true; }],
+  ["no_movement", f => { f.feed.scrollTop = 40; }],
+  ["budget", f => { f.context.Date.now = () => 30000; }],
+]) {
+  test("Instagram rejects unverified internal progress and restores: " + outcome, async () => {
+    const f = internalInstagramFixture();
+    const wait = f.context.delay;
+    f.context.delay = async ms => {
+      await wait(ms);
+      if (f.internalWrites.length === 1) change(f);
+    };
+    const { coverage, snapshots } = await f.run();
+    assert.equal(coverage.instagramScroll.outcome, outcome);
+    assert.equal(snapshots.length, 1);
+    assert.equal(coverage.performedScrolls, 0);
+    assert.deepEqual(f.internalWrites, [498.5, 40]);
+    assert.equal(coverage.restored, true);
+  });
+}
+
+test("Instagram internal scroll stops at the key quota even with steps remaining", async () => {
+  const f = internalInstagramFixture();
+  f.payload.adapterDelivery.remainingKeys = 2;
+  const obs = await f.run();
+  assert.deepEqual(f.internalWrites, [498.5, 40]);
+  assert.equal(obs.coverage.scrollStopReason, "adapter_exhausted");
+  assert.equal(obs.coverage.discoveredKeys, 2);
+  assert.equal(adapterDeliveryFrame(f.payload, obs, 1200, 5000).stop, "exhausted");
+});
+
+test("Instagram internal scroll reports failed restoration without moving the window", async () => {
+  const f = internalInstagramFixture();
+  const scroll = f.feed.scrollTo.bind(f.feed);
+  f.feed.scrollTo = options => { if (options.top !== 40) scroll(options); };
+  const { coverage } = await f.run();
+  assert.equal(coverage.restored, false);
+  assert.equal(coverage.restoreAttempted, true);
+  assert.deepEqual(f.writes, []);
+});
+
+test("Instagram internal scroll restores after an extraction exception", async () => {
+  const f = internalInstagramFixture();
+  const snapshot = f.context.captureVisibleSnapshot;
+  f.context.captureVisibleSnapshot = async (...args) => {
+    if (f.feed.scrollTop !== 40) throw new Error("fixture extraction failure");
+    return snapshot(...args);
+  };
+  await assert.rejects(f.run(), /fixture extraction failure/);
+  assert.deepEqual(f.internalWrites, [498.5, 40]);
+});
+
 test("Instagram retries one failed window scroll, admits the next post and restores instantly", async () => {
   const f = instagramScrollFixture();
   const { coverage, snapshots } = await f.run();

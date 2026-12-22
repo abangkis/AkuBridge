@@ -50,6 +50,28 @@ settled `delta`, browser time, restoration and focus changes. Verify additional
 fresh identities and selections from subsequent snapshots separately. A
 recovered scroll alone does not demonstrate better discovery.
 
+### Instagram internal feed (F8d)
+
+When the document has no vertical range, a hidden managed Home capture
+may use a single scrollable ancestor of visible, identified feed articles.
+Exclude dialogs, carousels, side panels and ambiguous roots. Require a
+captured identity before moving. Each step uses the original scroll count,
+settle time and remaining browser budget. Accept another snapshot only if
+the anchor keeps its identity and its displacement agrees with scrollTop.
+Restore the original element offset in the capture cleanup path.
+
+For `scrollContainer=instagram_feed`, compare `instagramScroll.verifiedSteps`,
+`outcome`, `restored`, elapsed browser time and fresh identities first seen
+after the initial viewport. Check whether focus was preserved. Element
+coordinates are local to this command. The window continuation mechanism
+must receive no anchor and no progress signal from this path. Disable
+`instagramInternalScroll` to restore v185 behavior independently of the
+document recovery switch.
+
+The local fixtures reproduce a 917 px viewport with 2,306 px remaining.
+They test the target and restoration mechanics. Only a subsequent live
+comparison can measure additional useful posts or layout compatibility.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1

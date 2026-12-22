@@ -33,6 +33,7 @@
     platformIdFromCandidates: instagramPlatformIdFromCandidates,
     resolvePostIdentity: instagramPostIdentity,
     beginScrollCheck,
+    internalFeedScroll,
     restoreAfterScrollRetry(position) {
       window.scrollTo({ left: position.x, top: position.y, behavior: "instant" });
     },
@@ -217,6 +218,85 @@
       return width > 0 && height > 0 && (width < 180 || height < 90);
     },
   });
+
+  // Only a single vertical feed ancestor may own the coordinates for this capture.
+  function internalFeedScroll({ tab, visible, deadline, settleMs }) {
+    const surface = tab?.captureSurface;
+    if (tab?.ownership !== "managed" || tab.opened !== true ||
+        tab.openedTabDisposition !== "close_after_session" ||
+        surface?.available !== true || surface.windowFocused !== false ||
+        surface.windowState !== "minimized" || !Number.isFinite(deadline)) return null;
+    const doc = document.scrollingElement;
+    const main = document.querySelector("main");
+    const excluded = 'aside,nav,dialog,[role="dialog"],[aria-modal="true"],[aria-roledescription="carousel" i]';
+    const safe = () => window.location.href === "https://www.instagram.com/" &&
+      document.visibilityState === "hidden" && !document.hasFocus() &&
+      doc === document.scrollingElement && doc.clientHeight > 0 && doc.scrollHeight - doc.clientHeight < 2 &&
+      main.isConnected && document.querySelector("main") === main &&
+      !document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]');
+    if (!doc || !main || !safe()) return null;
+    function identify() {
+      const cards = [...main.querySelectorAll("article")].filter(card =>
+        !card.closest(excluded) && visible(card, window) && instagramPostIdentity(card).id);
+      if (!cards.length) return null;
+      let root;
+      for (let el = cards[0].parentElement; el && el !== doc; el = el.parentElement) {
+        if (el.scrollHeight <= el.clientHeight + 2 || !/^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) continue;
+        if (root || el.closest("article") || !visible(el, window) ||
+            el.clientHeight < window.innerHeight / 2 || el.clientWidth < window.innerWidth / 3 ||
+            !cards.every(card => el.contains(card))) return null;
+        root = el;
+      }
+      return root && cards.some(card => visible(card, root)) ? { root, cards } : null;
+    }
+    const root = identify()?.root;
+    if (!root || root.scrollHeight - root.clientHeight - root.scrollTop < 2) return null;
+    const trace = { root: "element", viewport: root.clientHeight, height: root.scrollHeight,
+      remaining: Math.floor(root.scrollHeight - root.clientHeight - root.scrollTop),
+      attempted: false, outcome: "not_requested", verifiedSteps: 0 };
+    let anchor, id, top, start;
+    function stop(reason) {
+      trace.outcome = reason;
+      return false;
+    }
+    return {
+      root, trace,
+      advance(blocks, step) {
+        const current = safe() && identify();
+        if (current?.root !== root) return stop("context_changed");
+        anchor = current.cards.find(card => {
+          const post = instagramPostIdentity(card);
+          return post.id && visible(card, root) && blocks.some(b => b.platformId === post.id || b.permalink === post.url);
+        });
+        if (!anchor) return stop("anchor_missing");
+        start = root.scrollTop;
+        const distance = Math.min(step, root.scrollHeight - root.clientHeight - start);
+        if (distance < 2) return stop("no_range");
+        id = instagramPostIdentity(anchor).id;
+        top = anchor.getBoundingClientRect().top;
+        if (Date.now() + settleMs >= deadline) return stop("budget");
+        trace.attempted = true;
+        root.scrollTo({ top: start + distance, behavior: "instant" });
+        trace.immediateDelta = Math.round(root.scrollTop - start);
+        return true;
+      },
+      verify() {
+        if (Date.now() >= deadline) return stop("budget");
+        if (!safe() || !root.isConnected || !root.contains(anchor) || anchor.closest(excluded) ||
+            instagramPostIdentity(anchor).id !== id) return stop("context_changed");
+        const delta = root.scrollTop - start;
+        trace.delta = Math.round(delta);
+        if (delta < 2) return stop("no_movement");
+        if (!(Math.abs(top - anchor.getBoundingClientRect().top - delta) <= 3)) return stop("anchor_mismatch");
+        trace.verifiedSteps++;
+        trace.outcome = "verified";
+        return true;
+      },
+      restore(position) {
+        if (root.isConnected) root.scrollTo({ left: position.x, top: position.y, behavior: "instant" });
+      },
+    };
+  }
 
   // A readable first card does not establish that the document can scroll.
   // Keep DOM references local. Only numeric geometry and categories leave the page.
