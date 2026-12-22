@@ -614,24 +614,47 @@
     const instagramDeadline = firstInstagram ? Math.min(operationDeadlineAtMs,
       payload.instagramCommandStartMs + payload.adapterGrant.browserMs - payload.adapterDelivery.usedMs -
         CAPTURE_DEADLINE_RESERVE_MS, delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS) : 0;
-    let internalFeed;
-    if (firstInstagram && capturePolicy.instagramInternalScroll && plan.scrolls > 0 &&
-        Date.now() + plan.scrollSettleMs < instagramDeadline) {
+    const scrollSelection = source === "instagram" && delivery
+      ? { version: 1, before: {}, after: { reason: "not_requested" } } : null;
+    const markProbe = probe => { probe.atMs = Math.round(performance.now() - startedAt); };
+    let initialFeed;
+    function selectInternalFeed(probe) {
+      markProbe(probe);
+      function skip(reason) {
+        probe.reason = reason;
+        return null;
+      }
+      if (payload.targetUrl) return skip("targeted");
+      if (plan.continuation || payload.adapterDelivery.seq !== 1) return skip("continuation");
+      if (feedMutation) return skip("feed_mutation");
+      if (!firstInstagram) return skip("ineligible_capture");
+      if (!capturePolicy.instagramInternalScroll) return skip("disabled");
+      if (!plan.scrolls) return skip("no_steps");
+      if (delivery.full()) return skip("quota");
+      if (!Number.isFinite(instagramDeadline)) return skip("invalid_deadline");
+      if (Date.now() + plan.scrollSettleMs >= instagramDeadline) return skip("budget");
       try {
-        internalFeed = sourceAdapters.get(source).internalFeedScroll({
+        const select = sourceAdapters.get(source).internalFeedScroll;
+        if (!select) return skip("unsupported");
+        if (!initialFeed) {
+          initialFeed = { doc: document.scrollingElement, main: document.querySelector("main") };
+        } else if (initialFeed.doc !== document.scrollingElement || initialFeed.main !== document.querySelector("main")) {
+          return skip("feed_replaced");
+        }
+        return select({
           tab: payload.tabAcquisition, visible: isVisibleInViewport,
-          deadline: instagramDeadline, settleMs: plan.scrollSettleMs,
+          deadline: instagramDeadline, settleMs: plan.scrollSettleMs, probe,
         });
       } catch {
-        // An unavailable layout probe must not discard the original viewport.
-        internalFeed = null;
-      }
-      if (internalFeed) {
-        scrollContext = internalFeed.root;
-        operationDeadlineAtMs = instagramDeadline;
+        return skip("probe_error");
       }
     }
-    const restorePosition = readScrollPosition(scrollContext);
+    let internalFeed = scrollSelection && selectInternalFeed(scrollSelection.before);
+    if (internalFeed) {
+      scrollContext = internalFeed.root;
+      operationDeadlineAtMs = instagramDeadline;
+    }
+    let restorePosition = readScrollPosition(scrollContext);
     const canContinue = linkedInDelivery && (payload.adapterDelivery.seq === 1 || payload.adapterDelivery.stream === true);
     const recovery = linkedInDelivery && payload.adapterDelivery.seq > 1
       ? globalThis.AkuLinkedInContinuation.begin(payload, plan, {
@@ -757,6 +780,29 @@
           blockCount: snapshot.blocks.length,
         });
 
+        if (index === 0 && scrollSelection) {
+          const { before, after } = scrollSelection;
+          if (delivery.full()) after.reason = "quota";
+          else if (Date.now() + plan.scrollSettleMs >= delivery.deadline) after.reason = "budget";
+          else if (before.retryable) {
+            // The first snapshot can outlast the initial layout. Reprobe once,
+            // without waiting, and require a captured anchor before any write.
+            internalFeed = selectInternalFeed(after);
+            if (["feed_replaced", "not_home", "visible_or_focused", "dialog", "budget"].includes(after.reason)) {
+              scrollStopReason = after.reason === "budget" ? "deadline" : "context_changed";
+              break;
+            }
+            if (internalFeed) {
+              scrollContext = internalFeed.root;
+              operationDeadlineAtMs = instagramDeadline;
+              restorePosition = readScrollPosition(scrollContext);
+              captureStartPosition = restorePosition;
+              instagramScroll = internalFeed.trace;
+              continuationReady = false;
+              scrollSelection.switchedAfterSnapshot = true;
+            }
+          } else if (!internalFeed) after.reason = "not_retryable";
+        }
         if (delivery?.full() || (delivery && Date.now() + plan.scrollSettleMs >= delivery.deadline)) {
           scrollStopReason = "adapter_exhausted";
           break;
@@ -832,14 +878,20 @@
         }
         reportProgress("scrolling", { source, afterSnapshotIndex: index });
         if (internalFeed) {
+          let phase = "advance";
           try {
-            if (!internalFeed.advance(snapshot.blocks, step)) {
+            const validation = index === 0 && !scrollSelection.switchedAfterSnapshot
+              ? scrollSelection.after : undefined;
+            if (validation) markProbe(validation);
+            if (!internalFeed.advance(snapshot.blocks, step, validation)) {
               scrollStopReason = instagramScroll.outcome;
               break;
             }
+            phase = "settle";
             reportProgress("scroll_settling", { source, afterSnapshotIndex: index,
               milliseconds: plan.scrollSettleMs, strategy: "internal_feed" });
             await delay(plan.scrollSettleMs);
+            phase = "verify";
             if (!internalFeed.verify()) {
               scrollStopReason = instagramScroll.outcome;
               break;
@@ -847,6 +899,7 @@
             performedScrolls++;
             scrollDeltas.push(instagramScroll.delta);
           } catch {
+            instagramScroll.errorPhase = phase;
             instagramScroll.outcome = "unavailable";
             scrollStopReason = "no_movement";
             break;
@@ -1080,6 +1133,7 @@
         ...(linkedinAnchorMismatchPolls.length ? { linkedinAnchorMismatchPolls } : {}),
         ...(linkedinAnchorGeometrySamples.length ? { linkedinAnchorGeometrySamples } : {}),
         scrollDeltas,
+        ...(scrollSelection && { instagramScrollSelection: scrollSelection }),
         ...(instagramScroll && { instagramScroll }),
         scrollStopReason,
         ...(linkedInScrollDecision ? { linkedInScrollDecision } : {}),

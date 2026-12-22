@@ -391,11 +391,116 @@ function internalInstagramFixture() {
   return { ...f, feed, cards, internalWrites: writes };
 }
 
+function delayedInstagramFeed(change = () => {}) {
+  const f = internalInstagramFixture();
+  f.feed.scrollHeight = 917;
+  const snapshot = f.context.captureVisibleSnapshot;
+  f.context.captureVisibleSnapshot = async (...args) => {
+    const result = await snapshot(...args);
+    if (f.feed.scrollHeight === 917) {
+      f.feed.scrollHeight = 3263;
+      change(f);
+    }
+    return result;
+  };
+  return f;
+}
+
+test("Instagram rechecks late geometry once, keeping the initial post and element offset", async () => {
+  const f = delayedInstagramFeed();
+  const { coverage, snapshots } = await f.run();
+  const { before, after, switchedAfterSnapshot } = coverage.instagramScrollSelection;
+  assert.equal(before.reason, "no_scrollable_ancestor");
+  assert.equal(after.reason, "selected");
+  assert.ok(after.atMs >= before.atMs);
+  assert.equal(after.remaining, 2306);
+  assert.equal(switchedAfterSnapshot, true);
+  assert.equal(snapshots[0].blocks[0].platformId, "instagram:p:A");
+  assert.equal(snapshots[1].blocks[1].platformId, "instagram:p:B");
+  assert.equal(coverage.instagramScroll.verifiedSteps, 2);
+  assert.equal(coverage.frontier.continuationReady, false);
+  assert.equal(coverage.frontier.anchorKeys.length, 0);
+  assert.equal(coverage.restored, true);
+  assert.deepEqual(f.internalWrites, [498.5, 957, 40]);
+  assert.deepEqual(f.writes, []);
+});
+
+for (const [reason, configure] of [
+  ["multiple_roots", f => { Object.assign(f.main, { clientHeight: 900, scrollHeight: 2000 }); }],
+  ["root_narrow", f => { f.feed.clientWidth = 250; }],
+  ["split_cards", f => {
+    f.cards[1].parentElement = f.main;
+    f.cards[1].getBoundingClientRect = f.cards[0].getBoundingClientRect;
+  }],
+  ["dialog", f => { f.context.document.querySelector = s => s === "main" ? f.main : s.includes("dialog") ? {} : null; }],
+  ["excluded_panel", f => { f.cards.forEach(card => { card.closest = () => ({}); }); }],
+  ["probe_error", f => { f.main.querySelectorAll = () => { throw Error("private fixture detail"); }; }],
+  ["visible_or_focused", f => { f.context.document.hasFocus = () => true; }],
+  ["budget", f => { f.payload.adapterGrant.browserMs = 250; }],
+]) {
+  test("Instagram distinguishes a rejected target: " + reason, async () => {
+    const f = internalInstagramFixture();
+    configure(f);
+    const { coverage } = await f.run();
+    const diagnostic = coverage.instagramScrollSelection;
+    assert.equal(diagnostic.before.reason, reason);
+    assert.equal(diagnostic.after.reason, reason === "root_narrow" ? reason : "not_retryable");
+    assert.doesNotMatch(JSON.stringify(diagnostic), /private fixture|https:|instagram:p:|caption/);
+    assert.deepEqual(f.internalWrites, []);
+  });
+}
+
+for (const [reason, change] of [
+  ["feed_replaced", f => { f.context.document.scrollingElement = { ...f.root }; }],
+  ["visible_or_focused", f => { f.context.document.hasFocus = () => true; }],
+  ["not_home", f => f.setURL("https://www.instagram.com/explore/")],
+  ["budget", f => { f.context.Date.now = () => 18800; }],
+  ["quota", f => { f.payload.adapterDelivery.remainingKeys = 1; }],
+  ["probe_error", f => { f.main.querySelectorAll = () => { throw Error("sensitive"); }; }],
+]) {
+  test("Instagram late selection respects " + reason, async () => {
+    const f = delayedInstagramFeed(change);
+    const { coverage } = await f.run();
+    assert.equal(coverage.instagramScrollSelection.after.reason, reason);
+    assert.deepEqual(f.internalWrites, []);
+    assert.doesNotMatch(JSON.stringify(coverage.instagramScrollSelection), /sensitive/);
+  });
+}
+
+test("Instagram can switch from a scrollable document to a new feed range", async () => {
+  const f = delayedInstagramFeed(f => { f.root.scrollHeight = 917; });
+  f.root.scrollHeight = 1200;
+  const { coverage } = await f.run();
+  assert.equal(coverage.instagramScrollSelection.before.reason, "document_scrollable");
+  assert.equal(coverage.instagramScrollSelection.before.documentRange, 283);
+  assert.equal(coverage.instagramScrollSelection.after.documentRange, 0);
+  assert.equal(coverage.instagramScroll.verifiedSteps, 2);
+});
+
+test("Instagram separates a scroll write error from a selection error", async () => {
+  const f = internalInstagramFixture();
+  f.feed.scrollTo = () => { throw Error("private fixture detail"); };
+  const { coverage } = await f.run();
+  assert.equal(coverage.instagramScrollSelection.after.reason, "selected");
+  assert.equal(coverage.instagramScroll.errorPhase, "advance");
+  assert.doesNotMatch(JSON.stringify(coverage.instagramScroll), /private fixture/);
+});
+
+test("Instagram refuses a late root when the captured anchor has changed", async () => {
+  const f = delayedInstagramFeed(f => { f.cards[0].querySelectorAll = () => [{ href: "https://www.instagram.com/p/Z/" }]; });
+  const { coverage } = await f.run();
+  assert.equal(coverage.instagramScrollSelection.after.reason, "selected");
+  assert.equal(coverage.instagramScroll.outcome, "anchor_missing");
+  assert.deepEqual(f.internalWrites, []);
+});
+
 test("Instagram v185 geometry: scroll only the verified feed and restore its nonzero offset", async () => {
   const f = internalInstagramFixture();
   const obs = await f.run();
   const { coverage: v } = obs;
   assert.equal(v.instagramScroll.remaining, 2306);
+  assert.equal(v.instagramScrollSelection.before.reason, "selected");
+  assert.equal(v.instagramScrollSelection.after.reason, "selected");
   assert.equal(v.instagramScroll.verifiedSteps, 2);
   assert.equal(v.scrollContainer, "instagram_feed");
   assert.equal(v.discoveredKeys, 2);

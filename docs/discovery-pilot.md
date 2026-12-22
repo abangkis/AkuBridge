@@ -72,6 +72,31 @@ The local fixtures reproduce a 917 px viewport with 2,306 px remaining.
 They test the target and restoration mechanics. Only a subsequent live
 comparison can measure additional useful posts or layout compatibility.
 
+### Instagram target selection (F8e)
+
+Read `coverage.instagramScrollSelection` separately from
+`coverage.instagramScroll`. The former records the target decision. The
+latter records movement on the chosen root. A legacy `nested_scroll` outcome
+only establishes that the window had no range and a scrollable ancestor
+was observed later. It cannot identify the original rejection.
+
+- `before` describes the check before snapshot zero. `after` describes
+  the revalidation of a selected root, one new check for a transient
+  layout, or why no check ran. `atMs` is relative to capture start.
+- For each check, inspect `reason` first. Available numeric fields describe
+  the document range, viewport, article counts, candidate root size and
+  remaining range in CSS pixels. Missing measurements are unknown.
+  `probe_error` contains no exception message, URL or DOM identifier.
+- A transient layout can qualify for one immediate recheck, without a
+  timer or new grant. Ambiguous roots, excluded panels, focus changes,
+  and errors cannot authorize an internal scroll. `switchedAfterSnapshot`
+  means the initial snapshot used window coordinates. Further offsets
+  belong to the element. No element anchor is sent for window continuation.
+- `selected` alone does not establish progress. Inspect the latest
+  `instagramScroll.validation`, `outcome`, `verifiedSteps`, any
+  `verifyReason` or `errorPhase`, and `restored`. Attribute fresh identities
+  and selections to the earliest snapshot containing their evidence keys.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1

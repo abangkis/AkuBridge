@@ -220,37 +220,70 @@
   });
 
   // Only a single vertical feed ancestor may own the coordinates for this capture.
-  function internalFeedScroll({ tab, visible, deadline, settleMs }) {
+  function internalFeedScroll({ tab, visible, deadline, settleMs, probe = {} }) {
+    // The probe is serialized. Never attach DOM references, post IDs or exception text.
+    function reject(sample, reason, retryable = false) {
+      sample.reason = reason;
+      if (retryable) sample.retryable = true;
+      return null;
+    }
     const surface = tab?.captureSurface;
     if (tab?.ownership !== "managed" || tab.opened !== true ||
-        tab.openedTabDisposition !== "close_after_session" ||
-        surface?.available !== true || surface.windowFocused !== false ||
-        surface.windowState !== "minimized" || !Number.isFinite(deadline)) return null;
+        tab.openedTabDisposition !== "close_after_session") return reject(probe, "unmanaged_tab");
+    if (surface?.available !== true || surface.windowFocused !== false ||
+        surface.windowState !== "minimized") return reject(probe, "unsafe_surface");
+    if (!Number.isFinite(deadline)) return reject(probe, "invalid_deadline");
     const doc = document.scrollingElement;
     const main = document.querySelector("main");
     const excluded = 'aside,nav,dialog,[role="dialog"],[aria-modal="true"],[aria-roledescription="carousel" i]';
-    const safe = () => window.location.href === "https://www.instagram.com/" &&
-      document.visibilityState === "hidden" && !document.hasFocus() &&
-      doc === document.scrollingElement && doc.clientHeight > 0 && doc.scrollHeight - doc.clientHeight < 2 &&
-      main.isConnected && document.querySelector("main") === main &&
-      !document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]');
-    if (!doc || !main || !safe()) return null;
-    function identify() {
-      const cards = [...main.querySelectorAll("article")].filter(card =>
-        !card.closest(excluded) && visible(card, window) && instagramPostIdentity(card).id);
-      if (!cards.length) return null;
+    function blocker() {
+      if (window.location.href !== "https://www.instagram.com/") return "not_home";
+      if (document.visibilityState !== "hidden" || document.hasFocus()) return "visible_or_focused";
+      if (!doc || doc !== document.scrollingElement) return "document_changed";
+      if (!main || !main.isConnected || document.querySelector("main") !== main) return "main_unavailable";
+      if (document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')) return "dialog";
+      if (doc.clientHeight <= 0) return "empty_viewport";
+      if (doc.scrollHeight - doc.clientHeight >= 2) return "document_scrollable";
+      return null;
+    }
+    function identify(sample) {
+      sample.viewportHeight = window.innerHeight;
+      sample.viewportWidth = window.innerWidth;
+      if (doc) sample.documentRange = Math.max(0, doc.scrollHeight - doc.clientHeight);
+      const blocked = blocker();
+      if (blocked) return reject(sample, blocked,
+        blocked === "empty_viewport" || (blocked === "document_scrollable" && window.scrollY === 0));
+      const articles = [...main.querySelectorAll("article")];
+      const allowed = articles.filter(card => !card.closest(excluded));
+      const inView = allowed.filter(card => visible(card, window));
+      const cards = inView.filter(card => instagramPostIdentity(card).id);
+      Object.assign(sample, { articles: articles.length, excluded: articles.length - allowed.length,
+        visible: inView.length, identified: cards.length });
+      if (!articles.length) return reject(sample, "no_articles", true);
+      if (!allowed.length) return reject(sample, "excluded_panel");
+      if (!inView.length) return reject(sample, "no_visible_article", true);
+      if (!cards.length) return reject(sample, "missing_identity", true);
       let root;
       for (let el = cards[0].parentElement; el && el !== doc; el = el.parentElement) {
         if (el.scrollHeight <= el.clientHeight + 2 || !/^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) continue;
-        if (root || el.closest("article") || !visible(el, window) ||
-            el.clientHeight < window.innerHeight / 2 || el.clientWidth < window.innerWidth / 3 ||
-            !cards.every(card => el.contains(card))) return null;
+        if (root) return reject(sample, "multiple_roots");
+        Object.assign(sample, { height: el.clientHeight, width: el.clientWidth,
+          remaining: Math.floor(el.scrollHeight - el.clientHeight - el.scrollTop) });
+        if (el.closest("article")) return reject(sample, "inside_article");
+        if (!visible(el, window)) return reject(sample, "root_hidden", true);
+        if (el.clientHeight < window.innerHeight / 2) return reject(sample, "root_short", true);
+        if (el.clientWidth < window.innerWidth / 3) return reject(sample, "root_narrow", true);
+        if (!cards.every(card => el.contains(card))) return reject(sample, "split_cards");
         root = el;
       }
-      return root && cards.some(card => visible(card, root)) ? { root, cards } : null;
+      if (!root) return reject(sample, "no_scrollable_ancestor", true);
+      if (!cards.some(card => visible(card, root))) return reject(sample, "outside_root", true);
+      if (sample.remaining < 2) return reject(sample, "no_range", true);
+      sample.reason = "selected";
+      return { root, cards };
     }
-    const root = identify()?.root;
-    if (!root || root.scrollHeight - root.clientHeight - root.scrollTop < 2) return null;
+    const root = identify(probe)?.root;
+    if (!root) return null;
     const trace = { root: "element", viewport: root.clientHeight, height: root.scrollHeight,
       remaining: Math.floor(root.scrollHeight - root.clientHeight - root.scrollTop),
       attempted: false, outcome: "not_requested", verifiedSteps: 0 };
@@ -261,9 +294,15 @@
     }
     return {
       root, trace,
-      advance(blocks, step) {
-        const current = safe() && identify();
-        if (current?.root !== root) return stop("context_changed");
+      advance(blocks, step, sample = {}) {
+        trace.validation = sample;
+        sample.reason = "probe_error";
+        const current = identify(sample);
+        if (!current) return stop(sample.reason === "no_range" ? "no_range" : "context_changed");
+        if (current.root !== root) {
+          sample.reason = "root_changed";
+          return stop("context_changed");
+        }
         anchor = current.cards.find(card => {
           const post = instagramPostIdentity(card);
           return post.id && visible(card, root) && blocks.some(b => b.platformId === post.id || b.permalink === post.url);
@@ -282,8 +321,12 @@
       },
       verify() {
         if (Date.now() >= deadline) return stop("budget");
-        if (!safe() || !root.isConnected || !root.contains(anchor) || anchor.closest(excluded) ||
-            instagramPostIdentity(anchor).id !== id) return stop("context_changed");
+        const reason = blocker();
+        if (reason || !root.isConnected || !root.contains(anchor) || anchor.closest(excluded) ||
+            instagramPostIdentity(anchor).id !== id) {
+          trace.verifyReason = reason || "anchor_changed";
+          return stop("context_changed");
+        }
         const delta = root.scrollTop - start;
         trace.delta = Math.round(delta);
         if (delta < 2) return stop("no_movement");
