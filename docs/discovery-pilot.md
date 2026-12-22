@@ -1,9 +1,9 @@
 # Local discovery pilot
 
-The v181 baseline enables only Instagram Home. This candidate also enables
-the LinkedIn continuation check. In bounded-capture-policy.js set
-linkedInRepeatedFrontier to false for v181 behavior. Leave discoveryTrialSource
-at "instagram" to retain its late mount check. An empty string disables it.
+The v182 baseline enables Instagram Home and LinkedIn. This candidate adds
+X Home. In bounded-capture-policy.js set xUnseenAhead to false to return to
+v182. Keep linkedInRepeatedFrontier true and discoveryTrialSource set to
+"instagram" to preserve both earlier pilots.
 A recorded observation frontier.instagramLateMount contains requestedMs,
 elapsedMs and found only when a wait ran. Count each observation separately.
 A missing record alone cannot prove a skipped wait on older builds.
@@ -53,3 +53,30 @@ For a live comparison, count coverage.linkedInScrollDecision equal to
 repeated_frontier on later observations. Compare incremental browserMs,
 new organic keys and selections first found on continuation per comparable
 run. Keep same_card stops separate and count cumulative browserMs only once.
+
+## X
+
+F1 measured 76 distinct organic keys, 66 decisions, 26 selections and
+175.564 seconds of additional browser time across 33 continuations.
+Of the 15 continuations with no initial evaluation, four items were
+selected later. Keep these opportunities. A repeated final snapshot
+can also signal an opportunity if an unseen primary status is mounted
+within one step below the viewport. Never count that prediction as a
+capture. Require previous actual identity gain in the command, a real
+anchor, movement, complete evidence, time and remaining slots.
+The fixture changes no_gain to progress for this case alone. Repeats,
+distant nodes and partial evidence still stop. No historical offscreen
+DOM is available to estimate additional selections or elapsed time.
+
+Of 103 completed F1 runs, 48 initial observations stopped with no_gain
+after movement and actual identity gain, a complete capture, a repeated
+final snapshot and a usable anchor. Of those 48, 32 had no evaluation
+and 43 had no selection. Median browser time in that subset was 9,153 ms.
+These are prerequisites only. Mounted candidates and remaining time
+must be verified live.
+
+Count coverage.frontier.unseenAhead separately from adapterFrame.stop
+and actual follow-up observations. The signal carries no post contents
+or predicted identifier. Exclude confirmed ads from the probe. Compare
+additional organic keys, selections, empty runs and cumulative browser
+time against F1. A failed DOM probe preserves the existing capture.

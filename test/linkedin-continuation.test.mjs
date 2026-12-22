@@ -406,6 +406,82 @@ test("X stream verifies each overlap, carries time and stops on a repeated front
   }
 });
 
+test("F4: X can continue beyond a repeated card only with a reachable new identity", async () => {
+  const f = xFixture();
+  const { context, payload } = f;
+  vm.runInContext(read("capture-primitives.js"), context);
+  context.AkuCapturePrimitives = { ...context.AkuCapturePrimitives,
+    xQuotedPostRoot: () => null, xWrappedPostPermalink: n => n.url };
+  context.window.innerHeight = 900;
+  let adapter;
+  context.AkuSourceAdapters = { register(a) { adapter = a; } };
+  vm.runInContext(read("adapters/x-adapter.js"), context);
+  context.sourceAdapters.get = () => adapter;
+  f.setRoot({ contains: () => true, getBoundingClientRect: () => ({ bottom: 600 }) });
+  let target = "2", top = 650, ad = false, stale = false;
+  let latest;
+  context.discoverSourceCandidates = () => ({ candidates: [{
+    url: "https://x.com/example/status/" + target, isConnected: true,
+    querySelectorAll(selector) {
+      if (stale) throw new Error("DOM replaced");
+      if (!ad || !selector.includes("caret")) return [];
+      const link = { matches: () => true, getClientRects: () => [1], closest: () => this,
+        href: "https://x.com/example", innerText: "Ad" };
+      return [{ closest: () => this, previousElementSibling: link }];
+    },
+    getBoundingClientRect: () => ({ top, width: 300, height: 200 }),
+  }] });
+  async function capture() {
+    const obs = await f.follow(() => [{ platformId: "x:status:1" }], { ...payload,
+      acquisitionRound: 1, continuation: null });
+    assert.equal(f.y(), 0);
+    assert.equal(obs.coverage.frontier.newCandidateCount, payload.adapterDelivery.remainingKeys === 1 ? 1 : 0);
+    assert.equal(obs.coverage.discoveredKeys, 1);
+    latest = obs;
+    return adapterDeliveryFrame(payload, obs, 1000, 5000).stop;
+  }
+  const enabled = context.capturePolicy;
+  context.capturePolicy = { ...enabled, xUnseenAhead: false };
+  assert.equal(await capture(), "no_gain");
+  context.capturePolicy = enabled;
+  assert.equal(await capture(), "progress");
+  assert.equal(latest.coverage.frontier.unseenAhead, true);
+  assert.equal(adapterDeliveryFrame(payload, latest, 18000, 5000).stop, "exhausted");
+  assert.equal(adapterDeliveryFrame(payload, latest, 1000, 20000).stop, "exhausted");
+  const { scrollY, anchorKeys } = latest.coverage.frontier;
+  const followUp = { ...payload, acquisitionRound: 2,
+    continuation: { startScrollY: scrollY, anchorKeys, settleMs: 900 },
+    adapterDelivery: { ...payload.adapterDelivery, seq: 2, stream: true, usedKeys: 1,
+      remainingKeys: 7, usedMs: 1000, priorIdentities: ["x:status:1"] } };
+  for (const mounted of [true, false]) {
+    const next = await f.follow(y => [{ platformId: mounted && y > scrollY ? "x:status:2" : "x:status:1" }], followUp);
+    assert.equal(next.coverage.continuationAnchorMatched, true);
+    assert.equal(next.coverage.discoveredKeys, mounted ? 1 : 0);
+    assert.equal(adapterDeliveryFrame(followUp, next, 1000, 5000).stop, mounted ? "progress" : "no_gain");
+    assert.equal(f.y(), 0);
+  }
+  payload.adapterDelivery.remainingKeys = 1;
+  assert.equal(await capture(), "exhausted");
+  payload.adapterDelivery.remainingKeys = 8;
+  ad = true;
+  assert.equal(await capture(), "no_gain");
+  ad = false;
+  stale = true;
+  assert.equal(await capture(), "no_gain");
+  stale = false;
+  f.setURL("https://x.com/example/status/1");
+  assert.equal(await capture(), "no_gain");
+  f.setURL("https://x.com/home");
+  target = "1";
+  assert.equal(await capture(), "no_gain");
+  target = "3";
+  top = 2000;
+  assert.equal(await capture(), "no_gain");
+  top = 650;
+  context.qualityPolicy.summarize = () => ({ verdict: "partial" });
+  assert.equal(await capture(), "no_gain");
+});
+
 test("X stream enforces remaining slots, anchor continuity and deadline", async () => {
   const f = xFixture();
   const payload = { ...f.payload, acquisitionRound: 3,

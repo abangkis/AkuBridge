@@ -15,10 +15,11 @@ function adapter(source) {
   });
   return value;
 }
-test("Instagram late mount and LinkedIn repeated frontier are independently enabled", () => {
+test("Instagram, LinkedIn and X discovery switches are independent", () => {
   const policy = load("bounded-capture-policy.js").AkuBoundedCapturePolicy;
   assert.equal(policy.discoveryTrialSource, "instagram");
   assert.equal(policy.linkedInRepeatedFrontier, true);
+  assert.equal(policy.xUnseenAhead, true);
 });
 
 test("Instagram allows a late mount only within the original grant", async () => {

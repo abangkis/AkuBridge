@@ -33,7 +33,8 @@ export function adapterDeliveryFrame(payload, observation, elapsedMs, nowMs) {
     delivery.usedKeys + discovered >= grant.maxKeys;
   const productive = payload.source === "linkedin" || (observation.coverage?.captureQuality?.verdict === "complete" &&
     (payload.source !== "instagram" || (observation.coverage.captureMethod === "native_dom" && frontier?.continuationReady === true)) &&
-    observation.coverage.scrollStopReason === "budget_exhausted" && frontier?.newCandidateCount > 0 &&
+    observation.coverage.scrollStopReason === "budget_exhausted" &&
+    (frontier?.newCandidateCount > 0 || (payload.source === "x" && stream && frontier?.unseenAhead === true)) &&
     (delivery.seq === 1 || observation.coverage.continuationAnchorMatched === true));
   const progress = productive && discovered > 0 && performedScrolls > 0 && frontier?.hasMoreCandidateSignal === true &&
     frontier.continuationReady !== false && Array.isArray(frontier.anchorKeys) &&

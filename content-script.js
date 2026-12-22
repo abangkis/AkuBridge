@@ -636,6 +636,7 @@
     let performedScrolls = 0;
     let linkedInScrollDecision;
     let continuationReady;
+    let unseenAhead = false;
     let instagramLateMount;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
@@ -719,6 +720,20 @@
           break;
         }
         if (index >= scrollLimit) {
+          if (source === "x" && capturePolicy.xUnseenAhead === true && delivery && plan.restoreScroll &&
+              !payload.targetUrl && performedScrolls > 0 && snapshot.newCandidateCount === 0 &&
+              delivery.discovered > 0 && snapshot.blocks.some(b => b.platformId || b.permalink) &&
+              Date.now() < operationDeadlineAtMs && sourceMatchesPage(source)) {
+            try {
+              unseenAhead = sourceAdapters.get(source).unseenAhead({
+                root: scrollContext, candidates: discoverSourceCandidates(source).candidates, seen: delivery.seen,
+                reach: Math.max(320, viewportHeight(scrollContext) * plan.scrollFraction),
+              });
+            } catch {
+              // A stale DOM during the optional probe must not discard captured posts.
+              unseenAhead = false;
+            }
+          }
           if (delivery && source === "instagram") {
             const instagram = sourceAdapters.get(source);
             const inspect = () => instagram.hasUnseenNextCandidate({
@@ -937,7 +952,9 @@
           ...(instagramLateMount ? { instagramLateMount: { ...instagramLateMount, found: continuationReady } } : {}),
           newCandidateCount: lastSnapshot?.newCandidateCount ?? 0,
           hasMoreCandidateSignal:
-            continuationReady !== false && scrollStopReason === "budget_exhausted" && (lastSnapshot?.newCandidateCount ?? 0) > 0,
+            continuationReady !== false && scrollStopReason === "budget_exhausted" &&
+              ((lastSnapshot?.newCandidateCount ?? 0) > 0 || unseenAhead),
+          ...(unseenAhead ? { unseenAhead: true } : {}),
         },
         sourceEvents: sourceEvents({
           pendingNewContentSignal,

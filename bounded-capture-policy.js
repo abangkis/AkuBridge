@@ -668,6 +668,7 @@
   globalThis.AkuBoundedCapturePolicy = Object.freeze({
     discoveryTrialSource,
     linkedInRepeatedFrontier: true,
+    xUnseenAhead: true,
     limits,
     canRevealCandidate,
     readinessScrollDistance,
