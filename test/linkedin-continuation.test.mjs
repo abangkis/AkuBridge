@@ -786,6 +786,16 @@ test("F4: X can continue beyond a repeated card only with a reachable new identi
   assert.equal(adapterDeliveryFrame(payload, latest, 18000, 5000).stop, "exhausted");
   assert.equal(adapterDeliveryFrame(payload, latest, 1000, 20000).stop, "exhausted");
   const { scrollY, anchorKeys } = latest.coverage.frontier;
+  for (const id of ["2", "3"]) {
+    target = id;
+    const fresh = await f.follow(y => [{ platformId: y >= scrollY ? "x:status:2" : "x:status:1" }],
+      { ...payload, acquisitionRound: 1, continuation: null });
+    assert.equal(fresh.coverage.frontier.newCandidateCount, 1);
+    assert.equal(fresh.coverage.frontier.unseenAhead, id === "3");
+    assert.equal(adapterDeliveryFrame(payload, fresh, 1000, 5000).stop, "progress");
+    assert.equal(f.y(), 0);
+  }
+  target = "2";
   const followUp = { ...payload, acquisitionRound: 2,
     continuation: { startScrollY: scrollY, anchorKeys, settleMs: 900 },
     adapterDelivery: { ...payload.adapterDelivery, seq: 2, stream: true, usedKeys: 1,
@@ -802,9 +812,11 @@ test("F4: X can continue beyond a repeated card only with a reachable new identi
   payload.adapterDelivery.remainingKeys = 8;
   ad = true;
   assert.equal(await capture(), "no_gain");
+  assert.equal(latest.coverage.frontier.unseenAhead, false);
   ad = false;
   stale = true;
   assert.equal(await capture(), "no_gain");
+  assert.equal(latest.coverage.frontier.unseenAhead, undefined);
   stale = false;
   f.setURL("https://x.com/example/status/1");
   assert.equal(await capture(), "no_gain");

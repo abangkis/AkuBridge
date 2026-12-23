@@ -71,16 +71,17 @@
     }),
     canonicalizePermalink: canonicalizeXPermalink,
     unseenAhead({ root, candidates, seen, reach }) {
-      if (window.location.pathname !== "/home" || !Number.isFinite(reach) || reach <= 0) return false;
+      if (window.location.pathname !== "/home" || !Number.isFinite(reach) || reach <= 0) return;
       const bottom = root === window ? window.innerHeight : root.getBoundingClientRect().bottom;
-      if (!Number.isFinite(bottom) || bottom <= 0 || bottom > window.innerHeight) return false;
-      return candidates.slice(0, 64).some(node => {
+      if (!Number.isFinite(bottom) || bottom <= 0 || bottom > window.innerHeight) return;
+      const found = candidates.slice(0, 64).some(node => {
         if (!node.isConnected || (root !== window && !root.contains(node))) return false;
         const box = node.getBoundingClientRect();
         if (!(box.width > 0 && box.height > 0 && box.top >= bottom && box.top < bottom + reach)) return false;
         const id = statusID(canonicalizeXPermalink(ownPostURL(node)));
         return Boolean(id) && !seen("x:status:" + id) && !extractXAdEvidence(node);
       });
+      return found || candidates.length <= 64 ? found : undefined;
     },
     platformIdFromCandidates: (values) => {
       for (const value of Array.isArray(values) ? values : []) {
