@@ -483,7 +483,7 @@ export function createSurfaceCleanupJournal(chrome, {
         ],
       };
     },
-    async assertReady(source = null, leaseId = null, binding = null) {
+    async assertReady(source = null, leaseId = null, binding = null, onBindingAbsent = null) {
       const ownerGeneration = await generation();
       const { rows, archive } = await read();
       const state = await inventory(rows);
@@ -491,8 +491,12 @@ export function createSurfaceCleanupJournal(chrome, {
       for (const row of rows.filter(row => row.status !== "closed")) {
         try {
           const tab = await observe(row);
-          if (!tab) row.status = "closed";
-          else if (row.status === "isolated") continue;
+          if (!tab) {
+            row.status = "closed";
+            if (binding && row.tabId === binding.tabId && row.leaseId === leaseId && row.source === source) {
+              onBindingAbsent?.();
+            }
+          } else if (row.status === "isolated") continue;
           else if (!ownerGeneration || row.ownerGeneration !== ownerGeneration || !matches(row, tab)) {
             mismatchReasons(row, tab, ownerGeneration).forEach(reason => diagnostic.note(reason));
             row.status = "pending";

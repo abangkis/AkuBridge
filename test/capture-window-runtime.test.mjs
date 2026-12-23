@@ -2534,6 +2534,61 @@ test("Adaptive follow-up refuses stale ownership without switching to the user's
   }
 });
 
+test("Managed follow-up reports bounded binding reasons without touching a user feed", async () => {
+  for (const [reason, change] of [
+    ["tab_absent", (c, t) => c.windows.remove(t.windowId)],
+    ["window_unavailable", c => { c.windows.get = async () => { throw Error("private marker"); }; }],
+    ["window_shared", (c, t) => c.addTab(t.windowId, "https://example.org/private", 997)],
+    ["window_focused", (c, t) => { c.focusedWindowId = t.windowId; }],
+    ["tab_discarded", (c, t) => { c.windowsById.get(t.windowId).tabs[0].discarded = true; }],
+    ["navigation_pending", (c, t) => c.setPendingUrl(t.id, t.url)],
+    ["owner_mismatch", c => c.storage.local.remove(CAPTURE_WINDOW_STORAGE_KEY)],
+    ["ledger_missing", c => c.storage.local.remove(CAPTURE_SURFACE_LEDGER_STORAGE_KEY)],
+    ["journal_mismatch", async c => {
+      const entries = await c.storage.local.get(CLEANUP_JOURNAL_KEY);
+      entries[CLEANUP_JOURNAL_KEY][0].status = "isolated";
+      await c.storage.local.set(entries);
+    }],
+  ]) {
+    const chrome = fakeChrome();
+    const { tab } = await adaptiveRound(chrome, "x", 1);
+    const user = chrome.addTab(1, expectedFeedUrl("x"), 999);
+    await change(chrome, tab);
+    const removed = [...chrome.removedWindowIds];
+    await assert.rejects(adaptiveRound(chrome, "x", 2), error => {
+      const failure = serializeBridgeError(error);
+      assert.equal(failure.code, "visible_recovery_required");
+      assert.equal(failure.stage, "capture_visibility");
+      assert.deepEqual(failure.details, {
+        source: "x", reason: "managed_binding_changed", bindingPhase: "continuation", bindingReason: reason,
+      });
+      assert.doesNotMatch(JSON.stringify(failure), /private|https?:/);
+      return true;
+    });
+    assert.deepEqual(chrome.removedWindowIds, removed);
+    assert.deepEqual(chrome.removedTabIds, []);
+    assert.equal((await chrome.tabs.get(user.id)).url, user.url);
+  }
+});
+
+test("Background recovery reports lost isolation after a move", async () => {
+  const chrome = fakeChrome();
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  const surface = await runtime.prepare("instagram", { leaseId: "batch", windowIsolation: "per_source" });
+  chrome.windowsById.get(surface.tab.windowId).tabs[0].status = "complete";
+  const create = chrome.windows.create.bind(chrome.windows);
+  chrome.windows.create = async options => {
+    const moved = await create(options);
+    chrome.addTab(moved.id, "https://example.org/private", 998);
+    return moved;
+  };
+  await assert.rejects(surface.recoverHiddenFeed(async () => "document"), {
+    code: "visible_recovery_required",
+    details: { source: "instagram", reason: "managed_binding_changed",
+      bindingPhase: "background_recovery", bindingReason: "window_shared" },
+  });
+});
+
 test("Adaptive follow-up rejects a document replaced during readiness", async () => {
   const chrome = fakeChrome();
   await adaptiveRound(chrome, "x", 1);

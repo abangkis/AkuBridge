@@ -591,6 +591,15 @@ prepare the managed surface without taking focus still fails with
 distinguishes user-owned tabs from Bridge-created tabs scheduled for
 `close_after_session`.
 
+For `visible_recovery_required` with `details.reason=managed_binding_changed`,
+inspect `bindingPhase` (continuation or background_recovery) and
+`bindingReason`. The first failed check identifies a state, ledger, journal,
+window, tab or navigation condition. `tab_absent` requires a successful tab
+inventory. `window_unavailable` only indicates a failed window lookup or a
+different window ID. Neither identifies who closed a surface. These fields
+contain fixed codes only. A pending journal still raises `cleanup_pending`.
+The continuation never falls back to a user's feed on a binding failure.
+
 Each observation also records a privacy-bounded capture-surface snapshot:
 window state/type/focus/dimensions and tab active/discarded/load status, without
 persisting Chrome window or tab identifiers. Combined with document visibility

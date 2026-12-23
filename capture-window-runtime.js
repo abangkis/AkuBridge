@@ -45,21 +45,24 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
     const surface = surfaces[0];
     const tabId = surface?.bindings[source];
     const saved = records[0];
-    if (claimed && state.ownedByBridge && surfaces.length === 1 &&
-        records.length === 1 && saved.windowId === surface.windowId && saved.bindings[source] === tabId &&
-        saved.isolation === (state.sourceWindows[source] ? "per_source" : "shared") &&
-        (expectedTabId === undefined || expectedTabId === tabId)) {
-      const binding = { windowId: surface.windowId, tabId };
-      if (await cleanup.assertReady(source, leaseId, binding)) {
-        const current = await isolatedFeedTab(chromeApi, source, binding);
-        if (current) return current.tab;
-      }
-    }
-    if (continuation) {
+    const refuse = bindingReason => {
+      if (!continuation) return null;
       throw visibilityError("The managed feed could not be verified for the next round.",
-        { source, reason: "managed_binding_changed" });
+        { source, reason: "managed_binding_changed", bindingPhase: "continuation", bindingReason });
+    };
+    if (!claimed || !state.ownedByBridge) return refuse("owner_mismatch");
+    if (surfaces.length !== 1) return refuse("ambiguous_surface");
+    if (records.length !== 1) return refuse(records.length ? "ambiguous_ledger" : "ledger_missing");
+    if (saved.windowId !== surface.windowId || saved.bindings[source] !== tabId) return refuse("ledger_mismatch");
+    if (saved.isolation !== (state.sourceWindows[source] ? "per_source" : "shared")) return refuse("isolation_mismatch");
+    if (expectedTabId !== undefined && expectedTabId !== tabId) return refuse("tab_mismatch");
+    const binding = { windowId: surface.windowId, tabId };
+    let absent = false;
+    if (!await cleanup.assertReady(source, leaseId, binding, () => { absent = true; })) {
+      return refuse(absent ? "tab_absent" : "journal_mismatch");
     }
-    return null;
+    const current = await inspectIsolatedFeed(chromeApi, source, binding);
+    return current.reason ? refuse(current.reason) : current.tab;
   }
   return Object.freeze({
     assertReloadReady: () => enqueue(() => cleanup.assertReloadReady()),
@@ -1379,9 +1382,12 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
     open = false;
     for (const timer of timers) clearTimeout(timer);
   }
-  const current = await isolatedFeedTab(chromeApi, source, binding);
-  if (!current || current.tab.url !== before.tab.url) {
-    throw visibilityError("The feed changed during background recovery.", { source, reason: "managed_binding_changed" });
+  const current = await inspectIsolatedFeed(chromeApi, source, binding);
+  if (current.reason || current.tab.url !== before.tab.url) {
+    throw visibilityError("The feed changed during background recovery.", {
+      source, reason: "managed_binding_changed", bindingPhase: "background_recovery",
+      bindingReason: current.reason || "route_changed",
+    });
   }
   const minimizeRequested = current.state !== "minimized";
   if (minimizeRequested) await chromeApi.windows.update(created.id, { state: "minimized" });
