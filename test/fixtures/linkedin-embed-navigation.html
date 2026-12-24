@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LinkedIn permalink action isolation</title>
+<article>
+  <button id="trigger" aria-label="Open control menu for post by Fixture author">Menu</button>
+  <div data-testid="expandable-text-box">Same fixture post for each case</div>
+</article>
+<pre id="result">waiting</pre>
+<script src="../../source-adapter-runtime.js"></script>
+<script src="../../linkedin-promotion-policy.js"></script>
+<script src="../../linkedin-permalink-policy.js"></script>
+<script src="../../anchor-geometry.js"></script>
+<script src="../../adapters/linkedin-adapter.js"></script>
+<script>
+// A fragment keeps the navigation local while exercising Chrome's default link action.
+async function run(mode) {
+  history.replaceState(null, "", "#feed");
+  const trigger = document.getElementById("trigger");
+  let clicks = 0;
+  const actions = { lastAction: "none", embedAttempted: false };
+  trigger.onclick = () => {
+    const prior = document.querySelector('[role="menu"]');
+    if (prior) return prior.remove();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-labelledby", "trigger");
+    const item = document.createElement(mode === "dialog" ? "button" : "a");
+    item.setAttribute("role", "menuitem");
+    item.textContent = "Embed this post";
+    if (mode !== "dialog") item.href = "#away";
+    item.onclick = () => {
+      clicks++;
+      menu.remove();
+      if (mode !== "dialog") return;
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.innerHTML = '<textarea>https://www.linkedin.com/embed/feed/update/urn:li:share:7480750450749927424</textarea><button>Close</button>';
+      dialog.querySelector("button").onclick = () => dialog.remove();
+      document.body.append(dialog);
+    };
+    menu.append(item);
+    document.body.append(menu);
+  };
+  const post = document.querySelector("article");
+  const map = await AkuSourceAdapters.get("linkedin").recoverPermalinks([post], Date.now() + 5000, {
+    actions, isVisibleInViewport: node => node.isConnected,
+    findPermalinkDetails: () => mode === "direct" ? { url: "existing" } : null,
+    waitForValue: async read => read(),
+  });
+  const row = [mode, location.hash, clicks, actions.lastAction, map.get(post)?.source ?? "none"];
+  for (const el of document.querySelectorAll('[role="menu"], [role="dialog"]')) el.remove();
+  return row.join(" ");
+}
+(async () => {
+  const rows = [];
+  for (const mode of ["direct", "dialog", "link"]) rows.push(await run(mode));
+  document.getElementById("result").textContent = rows.join(" | ");
+})().catch(error => document.getElementById("result").textContent = error.message);
+</script>
