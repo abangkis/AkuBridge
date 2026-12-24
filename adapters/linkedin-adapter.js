@@ -896,6 +896,7 @@
         const visibility = diagnostic && failureSamples < 8
           ? diagnostic.captureButtonVisibility(owner.button, helpers.diagnosticScrollRoot) : null;
         anchorPolling?.beforeClick();
+        if (helpers.actions) helpers.actions.lastAction = "menu_open";
         owner.button.click();
         const observation = await helpers.waitForValue(() => {
           if (!ownerCurrent()) {
@@ -941,6 +942,10 @@
         if (!evidence && observation?.action && menuCurrent() && !visible(allDialogs()).length) {
           const action = observation.action;
           reject("embed_dialog", "dialog_not_observed");
+          if (helpers.actions) {
+            helpers.actions.lastAction = "embed";
+            helpers.actions.embedAttempted = true;
+          }
           action.click();
           evidence = await helpers.waitForValue(() => {
             if (!ownerCurrent()) return reject("candidate", "owner_changed");
@@ -986,6 +991,7 @@
         if (ownerCurrent() && boundDialog && visible(allDialogs()).includes(boundDialog)) {
           const close = [...boundDialog.querySelectorAll('button, [role="button"]')]
             .find(node => /\b(?:close|dismiss)\b/i.test(elementLabel(node)));
+          if (close && helpers.actions) helpers.actions.lastAction = "dialog_close";
           close?.click();
           await helpers.waitForValue(() => !visible(allDialogs()).includes(boundDialog), 4, 25);
         }
@@ -996,6 +1002,7 @@
               recoveryMenuMatchesAuthorForCleanup(cleanupOnlyMenu, owner, expandedBeforeClick)) menuToClose = cleanupOnlyMenu;
         }
         if (menuToClose) {
+          if (helpers.actions) helpers.actions.lastAction = "menu_close";
           owner.button.click();
           const gone = await helpers.waitForValue(() => !visibleRecoveryMenus().includes(menuToClose), 4, 25);
           try { menuAttempt?.cleanup(menuToClose, gone === true); }

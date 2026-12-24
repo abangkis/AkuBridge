@@ -79,11 +79,13 @@ test("LinkedIn recovers a native permalink through bounded embed dialog evidence
   const adapter = context.AkuSourceAdapters.get("linkedin");
   const container = candidate(menuButton);
 
+  const actions = { lastAction: "none", embedAttempted: false };
   const recovered = await adapter.recoverPermalinks(
     [container],
     Date.now() + 5_000,
-    recoveryHelpers(),
+    { ...recoveryHelpers(), actions },
   );
+  assert.deepEqual(actions, { lastAction: "dialog_close", embedAttempted: true });
 
   assert.deepEqual(JSON.parse(JSON.stringify(recovered.get(container))), {
     url: "https://www.linkedin.com/feed/update/urn:li:share:7480750450749927424/",

@@ -200,11 +200,13 @@
     }
     if (message?.type !== "AKU_BROWSER_COLLECT_VISIBLE") return undefined;
     const report = createCaptureReport(message.payload);
-    collectBoundedObservation(message.payload, report.progress)
+    const actions = message.payload.source === "linkedin" ? { lastAction: "none", embedAttempted: false } : null;
+    collectBoundedObservation(message.payload, report.progress, actions)
       .then(observation => ({ ok: true, observation }))
       .catch(error => challengeResponse(error) ?? { ok: false, message: String(error?.message ?? error),
         ...(error?.continuation ? { continuation: error.continuation } : {}) })
       .then(response => {
+        if (actions) response.linkedInActions = actions;
         if (message.payload.sourceReadiness) {
           const page = globalThis.AkuPageDiagnostics?.sample(window, message.payload.source, isVisibleInViewport);
           if (page) response.pageSample = page;
@@ -555,7 +557,7 @@
     };
   }
 
-  async function collectBoundedObservation(payload, reportProgress = updateCaptureProgress) {
+  async function collectBoundedObservation(payload, reportProgress = updateCaptureProgress, actions = null) {
     const source = payload.source;
     if (!sourceMatchesPage(source)) {
       throw new Error(`The active source page does not match ${source}.`);
@@ -582,7 +584,7 @@
     const linkedInDelivery = source === "linkedin" && delivery;
     const snapshotPlan = source === "x" && ["recapture_media", "capture_single_post"].includes(payload.mode)
       ? { ...plan, recaptureTarget: payload.targetUrl ?? "" }
-      : linkedInDelivery ? { ...plan, recoveryHistory: new WeakMap() } : plan;
+      : source === "linkedin" ? { ...plan, actions, ...(linkedInDelivery ? { recoveryHistory: new WeakMap() } : {}) } : plan;
     const captureVisibilityMode =
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
@@ -1407,7 +1409,7 @@
       recoveryCandidates,
       operationDeadlineAtMs,
       { findPermalinkDetails, waitForValue, isVisibleInViewport,
-        recoveryHistory: payload.recoveryHistory, snapshotIndex, scrollRoot: scrollContext,
+        actions: payload.actions, recoveryHistory: payload.recoveryHistory, snapshotIndex, scrollRoot: scrollContext,
         diagnosticMenuTracker, diagnosticScrollRoot: scrollContext, diagnosticSnapshotIndex: snapshotIndex,
         diagnosticCandidateIndex: container => selectorCandidates.indexOf(container) },
     ) ?? new WeakMap());

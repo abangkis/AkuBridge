@@ -1489,7 +1489,7 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
     }
     throw new Error(response?.message || "Source content script failed.");
   }
-  await assertTabLease(prepared.lease, "after_capture");
+  await assertTabLease(prepared.lease, "after_capture", response.linkedInActions);
   return response.observation;
 }
 
@@ -2133,14 +2133,19 @@ function assertRecaptureTarget(source, rawUrl) {
   return url.href;
 }
 
-async function completeFeedDocumentId(lease) {
+async function completeFeedDocumentId(lease, stage = "readiness", actions) {
   const [frame] = await chrome.scripting.executeScript({
     target: { tabId: lease.tabId, frameIds: [0] },
-    func: expected => document.readyState === "complete" && location.href === expected,
+    func: expected => location.href !== expected ? "url_changed"
+      : document.readyState !== "complete" ? "incomplete" : true,
     args: [lease.boundUrl],
   });
-  if (frame?.frameId !== 0 || !frame.result || !frame.documentId) {
-    throw new AkuBridgeError("wrong_page", "readiness", "The managed feed document changed or is incomplete.");
+  if (frame?.frameId !== 0 || frame.result !== true || !frame.documentId) {
+    const reason = frame?.frameId === 0 && ["url_changed", "incomplete"].includes(frame.result)
+      ? frame.result : "unverified_frame";
+    throw new AkuBridgeError("wrong_page", lease.source === "linkedin" ? stage : "readiness",
+      "The managed feed document changed or is incomplete.",
+      lease.source === "linkedin" ? linkedInLeaseDetails(lease, stage, actions, reason, frame?.documentId) : {});
   }
   return frame.documentId;
 }
@@ -2593,7 +2598,17 @@ function isSourceCaptureReady(readiness) {
   return readiness.state === "feed_ready" || readiness.state === "feed_empty";
 }
 
-async function assertTabLease(lease, stage) {
+function linkedInLeaseDetails(lease, stage, actions, reason, documentId) {
+  const known = ["menu_open", "embed", "dialog_close", "menu_close", "none"];
+  return { source: "linkedin", feedCheck: {
+    stage, reason,
+    documentChanged: lease.feedDocumentId && documentId ? lease.feedDocumentId !== documentId : null,
+    lastAction: known.includes(actions?.lastAction) ? actions.lastAction : "unknown",
+    embedAttempted: typeof actions?.embedAttempted === "boolean" ? actions.embedAttempted : null,
+  } };
+}
+
+async function assertTabLease(lease, stage, actions) {
   let tab;
   try {
     tab = await chrome.tabs.get(lease.tabId);
@@ -2605,14 +2620,15 @@ async function assertTabLease(lease, stage) {
       { tabId: lease.tabId, source: lease.source },
     );
   }
-  const documentId = lease.feedDocumentId ? await completeFeedDocumentId(lease) : null;
+  const documentId = lease.feedDocumentId ? await completeFeedDocumentId(lease, stage, actions) : null;
   const validation = validateTabLease(lease, tab, documentId);
   if (!validation.valid) {
     throw new AkuBridgeError(
       validation.code,
       stage,
       `AkuBridge source tab lease failed: ${validation.reason}.`,
-      { tabId: lease.tabId, source: lease.source, boundUrl: lease.boundUrl, currentUrl: tab.url },
+      lease.source === "linkedin" ? linkedInLeaseDetails(lease, stage, actions, validation.reason, documentId)
+        : { tabId: lease.tabId, source: lease.source, boundUrl: lease.boundUrl, currentUrl: tab.url },
     );
   }
 }
