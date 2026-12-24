@@ -62,10 +62,21 @@ function scenario({ block = joel, url = block.permalink, embed = false, onOpen, 
     diagnosticSnapshotIndex: 0,
     async waitForValue(read, attempts) { for (let n = 0; n < attempts; n++) { const value = read(); if (value) return value; } return null; },
   };
-  const api = { state, menu, dialog, menus, dialogs, button, body, container, adapter, helpers, location, link, code,
+  const api = { state, menu, dialog, menus, dialogs, button, body, container, adapter, helpers, location, link, code, action,
     async recover() { return (await adapter.recoverPermalinks([container], Date.now() + 5000, helpers)).get(container); } };
   return api;
 }
+
+test("Embed inside a navigation link is skipped and only its own menu is closed", async () => {
+  const s = scenario({ embed: true, onEmbed: () => assert.fail("unexpected navigation") });
+  s.action.closest = selector => selector.includes("a[href]") ? { href: "#away" } : null;
+  s.helpers.actions = { lastAction: "none", embedAttempted: false };
+  const result = await s.recover();
+  assert.equal(result.url, null);
+  assert.equal(s.state.embedClicks, 0);
+  assert.equal(s.menu.visible, false);
+  assert.deepEqual(s.helpers.actions, { lastAction: "menu_close", embedAttempted: false, embedLinkSkipped: true });
+});
 
 test('persisted Joel captures match while intermediate Hussein evidence carries Joel identity', () => {
   assert.equal(joel.text, laterJoel.text);

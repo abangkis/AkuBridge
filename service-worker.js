@@ -2605,6 +2605,7 @@ function linkedInLeaseDetails(lease, stage, actions, reason, documentId) {
     documentChanged: lease.feedDocumentId && documentId ? lease.feedDocumentId !== documentId : null,
     lastAction: known.includes(actions?.lastAction) ? actions.lastAction : "unknown",
     embedAttempted: typeof actions?.embedAttempted === "boolean" ? actions.embedAttempted : null,
+    ...(actions?.embedLinkSkipped === true && { embedLinkSkipped: true }),
   } };
 }
 

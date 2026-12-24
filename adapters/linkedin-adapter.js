@@ -939,7 +939,12 @@
         }, Math.max(1, Math.ceil(Math.max(0, candidateDeadline - Date.now()) / 50)), 50);
         let evidence = menuCurrent() ? observation?.evidence : null;
         if (observation?.action) reject("embed_dialog", "dialog_not_started");
-        if (!evidence && observation?.action && menuCurrent() && !visible(allDialogs()).length) {
+        // Direct URNs were consumed above. A link can navigate even when labelled as a menu item.
+        const navigationLink = observation?.action?.closest?.("a[href], area[href]");
+        if (navigationLink) {
+          reject("menu_evidence", "embed_navigation_link");
+          if (helpers.actions) helpers.actions.embedLinkSkipped = true;
+        } else if (!evidence && observation?.action && menuCurrent() && !visible(allDialogs()).length) {
           const action = observation.action;
           reject("embed_dialog", "dialog_not_observed");
           if (helpers.actions) {

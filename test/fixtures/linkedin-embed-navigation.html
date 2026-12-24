@@ -54,6 +54,8 @@ async function run(mode) {
 (async () => {
   const rows = [];
   for (const mode of ["direct", "dialog", "link"]) rows.push(await run(mode));
-  document.getElementById("result").textContent = rows.join(" | ");
+  const expected = ["direct #feed 0 none none", "dialog #feed 1 dialog_close embed_urn", "link #feed 0 menu_close unavailable"];
+  const passed = rows.every((row, index) => row === expected[index]);
+  document.getElementById("result").textContent = (passed ? "PASS " : "FAIL ") + rows.join(" | ");
 })().catch(error => document.getElementById("result").textContent = error.message);
 </script>
