@@ -1,7 +1,7 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.63`** / Chrome manifest
-**`0.9.63.0`** / runtime **`source-adapters-v190`**.
+Current source candidate identity: **`0.9.64`** / Chrome manifest
+**`0.9.64.0`** / runtime **`source-adapters-v191`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
@@ -566,15 +566,12 @@ records bounded timings, states, replies and dispatch acknowledgement.
 Missing replies, rejection, changed state and continued suppression are
 distinct outcomes. No post content is retained in these diagnostics.
 
-Only three confirmed hidden samples with a resize acknowledgement can
-qualify for a fresh isolated tab. The original hydration and adapter
-deadlines apply, with 2 seconds reserved for capture and a provisional
-5-second minimum remaining for replacement. Permission, lease, journal,
-window isolation and the pinned document are checked before releasing the
-old tab. The new tab cannot trigger another move or replacement. Check
-`linkedInReadiness.replacement` for the initial evidence and replacement
-outcome, or `details.linkedInReplacement` on a failed replacement.
-Readiness success alone does not establish a successful capture.
+LinkedIn keeps the same managed tab through the move and resize probes.
+The source catalog disables the fresh-tab pilot (`hiddenFeedReplacement`).
+After three confirmed hidden samples and a resize acknowledgement, the
+original readiness failure reports `details.readiness.linkedInReadiness.replacement`
+with outcome `skipped` and reason `disabled`. Ordinary session cleanup owns
+the moved tab. This policy does not change recovery for a failed page load.
 
 LinkedIn capture still uses a bounded feed-readiness probe because a completed
 page shell may contain no rendered feed. Freshness is a separate generic stage:

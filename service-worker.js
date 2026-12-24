@@ -1920,6 +1920,8 @@ async function replaceHiddenLinkedIn({ lease, deadline }, leaseId, options, orig
     evidence.reason = reason;
     throw original;
   };
+  // Keep the moved tab under its original lease for ordinary session cleanup.
+  if (sourceDefinition("linkedin")?.captureRecovery?.hiddenFeedReplacement !== true) return skip("disabled");
   const canStart = () => Number.isFinite(deadline) && deadline - Date.now() >= 5_000;
   if (!canStart()) skip("budget");
   let refusal = "release_unverified";

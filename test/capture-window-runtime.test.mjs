@@ -2722,8 +2722,9 @@ test("a new top document after a normal feed move aborts before retrying readine
   assert.equal(result.released, true);
 });
 
-async function runHiddenReplacement({ budget = 18000, permission = true, final = "feed_ready" } = {}) {
+async function runHiddenReplacement({ budget = 18000, permission = true, final = "feed_ready", enablePilot = false } = {}) {
   const chrome = fakeChrome();
+  const checkedTabs = [];
   let checks = 0;
   const hidden = {
     state: "feed_not_visible", documentReadyState: "complete", loadingIndicator: false,
@@ -2740,6 +2741,10 @@ async function runHiddenReplacement({ budget = 18000, permission = true, final =
       sample: { ...hidden, pageSample: hidden.pageContext.end } };
   };
   const promise = adaptiveRound(chrome, "linkedin", 1, "batch", {
+    ...(enablePilot && { sourceDefinition: source => {
+      const definition = sourceDefinition(source);
+      return { ...definition, captureRecovery: { ...definition.captureRecovery, hiddenFeedReplacement: true } };
+    } }),
     hiddenFeedNeedsRender, linkedInStallProbe: () => () => {}, setTimeout, clearTimeout,
     layoutDeadline: Date.now() + budget, delay: async () => {},
     sourceAccessGranted: async () => permission,
@@ -2751,6 +2756,7 @@ async function runHiddenReplacement({ budget = 18000, permission = true, final =
         { url: "https://www.linkedin.com/feed/foryou/", status: "complete" });
     },
     waitForSourceReady: async (id, source, timeout) => {
+      checkedTabs.push(id);
       checks++;
       if (checks === 1) return { ...hidden };
       if (checks === 2) return { ...hidden, earlyReturn: { reason: "persistent_hidden_feed" } };
@@ -2758,11 +2764,32 @@ async function runHiddenReplacement({ budget = 18000, permission = true, final =
       return { state: final, visualHydrationReady: true };
     },
   });
-  return { chrome, promise };
+  return { chrome, promise, checkedTabs };
 }
 
-test("F7b replaces only the pinned managed tab once, then retains the new document", async () => {
-  const { chrome, promise } = await runHiddenReplacement();
+test("F7 keeps the original LinkedIn tab after move and resize fail, then uses ordinary cleanup", async () => {
+  const { chrome, promise, checkedTabs } = await runHiddenReplacement();
+  await assert.rejects(promise, error => {
+    assert.equal(error.code, "source_readiness_failed");
+    const readiness = error.details.readiness;
+    assert.equal(readiness.linkedInReadiness.path, "moved");
+    assert.equal(readiness.linkedInPaint.layoutEvidence.reason, "still_hidden");
+    assert.equal(readiness.linkedInPaint.layoutEvidence.replies, 3);
+    assert.equal(readiness.linkedInReadiness.replacement.outcome, "skipped");
+    assert.equal(readiness.linkedInReadiness.replacement.reason, "disabled");
+    return true;
+  });
+  assert.equal(checkedTabs.length, 2);
+  assert.equal(checkedTabs[0], checkedTabs[1]);
+  assert.deepEqual(chrome.removedTabIds, []);
+  assert.equal(chrome.focusedWindowId, 1);
+  const runtime = createManagedCaptureWindowRuntime(chrome);
+  assert.equal((await runtime.retainedFeed("linkedin", "batch")).id, checkedTabs[0]);
+  assert.equal((await runtime.releaseSource("linkedin", "batch")).released, true);
+});
+
+test("F7b opt-in fixture replaces only the pinned managed tab once, then retains the new document", async () => {
+  const { chrome, promise } = await runHiddenReplacement({ enablePilot: true });
   const result = await promise;
   const evidence = result.readiness.linkedInReadiness.replacement;
   assert.equal(evidence.outcome, "ready");
@@ -2779,7 +2806,7 @@ test("F7b replaces only the pinned managed tab once, then retains the new docume
 
 test("F7b declines insufficient budget or permission and never recycles a second failure", async () => {
   for (const args of [{ budget: 6000 }, { permission: false }, { final: "feed_not_visible" }]) {
-    const { chrome, promise } = await runHiddenReplacement(args);
+    const { chrome, promise } = await runHiddenReplacement({ ...args, enablePilot: true });
     await assert.rejects(promise, error => {
       assert.equal(error.code, "source_readiness_failed");
       if (args.final) assert.equal(error.details.linkedInReplacement.outcome, "failed");
