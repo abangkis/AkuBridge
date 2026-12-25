@@ -749,6 +749,7 @@ async function acceptReloadSelf(message, akuBrowserTabId) {
       `${message.endpoint}/api/operations/bridge/actions/${encodeURIComponent(message.actionId)}/accept`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(5000),
         headers: bridgeHeaders(message.token),
       },
     ));

@@ -70,7 +70,8 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
       // A claimed action rejected before admission still needs a terminal result.
       await measureBridge("split_result", () => request(`${c.endpoint}/api/bridge/split-capture/results/${encodeURIComponent(action.id)}`, {
         method: "POST", headers: bridgeHeaders(c), signal: AbortSignal.timeout(10_000),
-        body: JSON.stringify({ ok: false, message: "Capture admission requires settled reload and operation state." }),
+        body: JSON.stringify({ ok: false, ...(error?.transientFence && { error: "reload_fenced" }),
+          message: "Capture admission requires settled reload and operation state." }),
       }));
     }
   }
@@ -143,6 +144,8 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
       response = { ok: true, result };
     } catch (error) {
       response = { ok: false, message: String(error?.message ?? error).slice(0, 600) };
+      if (action.type === "reload_self" && ["reload_busy", "reload_startup_timeout", "reload_state_unavailable",
+        "reload_owner_changed", "cleanup_pending"].includes(error?.code)) response.error = error.code;
     } finally {
       const sample = reuseTrace?.finish();
       if (sample && response) response.readerReuseTrace = sample;

@@ -143,6 +143,7 @@
           window.postMessage(
             {
               type: "AKU_BROWSER_BRIDGE_ERROR",
+              operation: "reload_self",
               message: String(error?.message ?? error),
             },
             allowedOrigin,

@@ -11,13 +11,13 @@ function deferred() {
   const promise = new Promise(yes => { resolve = yes; });
   return { promise, resolve };
 }
-function fixture({ inspect = async () => {}, data = {}, failWrite = false, owner } = {}) {
+function fixture({ inspect = async () => {}, data = {}, failWrite = false, owner, startupWaitMs } = {}) {
   let reloads = 0;
   const storage = {
     async get(key) { return structuredClone({ [key]: data[key] }); },
     async set(value) { if (failWrite) throw Error("storage unavailable"); Object.assign(data, structuredClone(value)); },
   };
-  const coordinator = createReloadCoordinator({ storage, inspect, owner, reload: () => { reloads++; } });
+  const coordinator = createReloadCoordinator({ storage, inspect, owner, startupWaitMs, reload: () => { reloads++; } });
   return { coordinator, storage, data, reloads: () => reloads };
 }
 
@@ -38,6 +38,59 @@ test("reload fence precedes async inventory and lasts through acknowledgment", a
   await assert.rejects(f.coordinator.complete("reload-A"), { code: "reload_busy" });
 });
 
+test("reload drains only same-owner startup operations and rechecks cleanup", async () => {
+  const pending = deferred(), last = deferred();
+  let inspections = 0;
+  const f = fixture({ owner: () => "host", inspect: async () => { inspections++; } });
+  const work = ["ping", "configure_background", "probe_source_sessions"].map((kind, i) =>
+    f.coordinator.run(() => i === 2 ? last.promise : pending.promise, { kind }));
+  await flush();
+  const preparing = f.coordinator.prepare("A");
+  await assert.rejects(f.coordinator.run(() => {}, { kind: "ping" }), { transientFence: true });
+  await assert.rejects(f.coordinator.complete("A"), { code: "reload_busy" });
+  pending.resolve();
+  await flush();
+  assert.equal(inspections, 0);
+  last.resolve();
+  await Promise.all(work);
+  await preparing;
+  assert.equal(inspections, 1);
+  await f.coordinator.complete("A");
+  assert.equal(f.reloads(), 1);
+});
+
+test("startup timeout releases admission without cancelling work or retrying reload", async () => {
+  const pending = deferred();
+  const f = fixture({ owner: () => "host", startupWaitMs: 5, inspect: async () => assert.fail("unexpected inspection") });
+  const work = f.coordinator.run(() => pending.promise, { kind: "ping" });
+  await flush();
+  await assert.rejects(f.coordinator.prepare("timeout"), { code: "reload_startup_timeout" });
+  assert.equal(await f.coordinator.run(() => 1), 1);
+  assert.equal(f.data.akuBridgeReloadCoordinatorV1.active, 1);
+  pending.resolve();
+  await work;
+  assert.equal(f.reloads(), 0);
+  assert.equal(f.data.akuBridgeReloadCoordinatorV1.fenced, false);
+});
+
+test("owner changes during wait or after inspection cannot reload the new owner", async () => {
+  let owner = "first";
+  const pending = deferred(), f = fixture({ owner: () => owner });
+  const work = f.coordinator.run(() => pending.promise, { kind: "configure_background" });
+  await flush();
+  const preparing = f.coordinator.prepare("A");
+  await flush();
+  owner = "second";
+  pending.resolve();
+  await work;
+  await assert.rejects(preparing, { code: "reload_owner_changed" });
+  await f.coordinator.prepare("B");
+  owner = "third";
+  await assert.rejects(f.coordinator.complete("B"), { code: "reload_owner_changed" });
+  assert.equal(f.reloads(), 0);
+  assert.equal(await f.coordinator.run(() => 1), 1);
+});
+
 test("already admitted and still unsettled operations reject reload", async () => {
   const operation = deferred(), f = fixture();
   const capture = f.coordinator.run(() => operation.promise);
@@ -49,6 +102,18 @@ test("already admitted and still unsettled operations reject reload", async () =
   await f.coordinator.prepare("settled");
   await f.coordinator.complete("settled");
   assert.equal(f.reloads(), 1);
+});
+
+test("cancel during cleanup cannot grant reload or admit work before inspection finishes", async () => {
+  const inventory = deferred(), f = fixture({ inspect: () => inventory.promise });
+  const preparing = f.coordinator.prepare("A");
+  await flush();
+  await f.coordinator.cancel("A");
+  await assert.rejects(f.coordinator.run(() => {}), { code: "reload_busy" });
+  inventory.resolve();
+  await assert.rejects(preparing, { code: "reload_busy" });
+  assert.equal(await f.coordinator.run(() => 1), 1);
+  assert.equal(f.reloads(), 0);
 });
 
 test("surface inspection failure rejects reload and rolls back admission fence", async () => {
@@ -176,7 +241,8 @@ test("actual direct reload handler accepts then acknowledges through the coordin
     reloadCoordinator: f.coordinator, PENDING_SELF_RELOAD_KEY: "pending", assertEndpoint() {},
     isAkuBrowserOrigin: () => true, bridgeHeaders: () => ({}),
     chrome: { storage: { local: { set: async () => {}, remove: async () => {} } } },
-    fetch: async () => { events.push("accepted"); return { ok: true }; },
+    AbortSignal,
+    fetch: async (_, options) => { assert.ok(options.signal); events.push("accepted"); return { ok: true }; },
     message: { type: "AKU_BRIDGE_RELOAD_SELF", actionId: "direct", endpoint: "loopback", token: "fixture" },
     sender: { tab: { id: 9 } },
     sendResponse(response) { events.push(response.accepted ? "ack" : "rejected"); finished.resolve(); },
