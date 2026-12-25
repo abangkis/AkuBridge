@@ -178,9 +178,9 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
   ]) {
     vm.runInContext(worker.slice(worker.indexOf(from), worker.indexOf(to)), context);
   }
-  const prepare = hydrationTimeoutMs => context.prepareLoadedSourceTab(
-    { id: 42, windowId: 1, active: true }, "instagram", Boolean(recoverHiddenFeed),
-    { hydrationTimeoutMs, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }),
+  const prepare = (hydrationTimeoutMs, videoLookup, url) => context.prepareLoadedSourceTab(
+    { id: 42, windowId: 1, active: true, url }, "instagram", Boolean(recoverHiddenFeed),
+    { hydrationTimeoutMs, videoLookup, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }),
       ownership: recoverHiddenFeed ? "managed" : "shared", recoverHiddenFeed }, {},
   );
   context.findOrOpenSourceTab = () => prepare();
@@ -390,6 +390,8 @@ test("targeted Instagram lookup finds the requested post after five other owners
   const lease = { tabId: 42, boundUrl: lookup.url };
   const { result } = await fixture.lookup(lookup, lease);
   assert.equal(result.diagnostics.otherOwnerCount, 5);
+  assert.equal(result.diagnostics.videoLookup.shortcodeMatch, true);
+  assert.equal(result.diagnostics.outcome, "candidates_found");
   assert.equal(result.observation.snapshots[0].blocks.length, 1);
   assert.match(result.observation.snapshots[0].blocks[0].platformId, /:Post_5$/);
   assert.equal((await fixture.lookup(lookup, lease)).executions, 1);
@@ -575,3 +577,91 @@ function withScripts(texts, callback) {
     else globalThis.document = previous;
   }
 }
+
+test("targeted diagnostics distinguish an unrecognized route, a changed code and an unsafe tab without scanning", async () => {
+  const url = "https://www.instagram.com/reel/SecretCode/?token=private";
+  const lease = { tabId: 42, boundUrl: url };
+  for (const [reason, request, tab, route, match] of [
+    ["invalid_target", { url: "https://example.org/reel/SecretCode/" }, lease, "reel", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: url.replace("/reel/", "/reels/") }, "reels", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: url.replace("instagram.com", "example.org") }, "other", null],
+    ["shortcode_mismatch", {}, { ...lease, boundUrl: url.replace("SecretCode", "secretCode") }, "reel", false],
+    ["lease_missing", {}, null, "missing", null],
+    ["tab_mismatch", {}, { ...lease, tabId: 43 }, "reel", true],
+    ["already_used", { used: true }, lease, "reel", true],
+    ["deadline_before_lookup", { deadline: 0 }, lease, "reel", true],
+  ]) {
+    const { result, executions } = await feedWorkerFixture(assessInstagramFixture(), [])
+      .lookup({ url, deadline: 200, ...request }, tab);
+    const d = result.diagnostics;
+    assert.equal(executions, 0);
+    assert.equal(result.observation, null);
+    assert.equal(d.attempted, false);
+    assert.equal(d.reason, reason);
+    assert.equal(d.videoLookup.boundRoute, route);
+    assert.equal(d.videoLookup.shortcodeMatch, match);
+    assert.equal(d.videoLookup.remainingMs, request.deadline ?? 200);
+    assert.doesNotMatch(JSON.stringify(d), /secretcode|private|instagram\.com/i);
+  }
+});
+
+test("targeted lookup records both route directions and distinguishes a completed empty scan", async () => {
+  for (const [from, to] of [["reel", "p"], ["p", "reel"]]) {
+    const url = "https://www.instagram.com/" + from + "/SecretCode/";
+    const tab = { tabId: 42, boundUrl: url.replace("/" + from + "/", "/" + to + "/") };
+    const { result, executions } = await feedWorkerFixture(assessInstagramFixture(), [])
+      .lookup({ url, deadline: 200 }, tab);
+    assert.equal(executions, 1);
+    assert.equal(result.diagnostics.outcome, "no_candidates");
+    assert.deepEqual({ ...result.diagnostics.videoLookup }, {
+      targetRoute: from, boundRoute: to, shortcodeMatch: true, startRemainingMs: 200, remainingMs: 200,
+    });
+    assert.doesNotMatch(JSON.stringify(result.diagnostics), /secretcode/i);
+  }
+});
+
+test("deadline and document checks discard the result and retain the lookup stage", async () => {
+  const url = "https://www.instagram.com/reel/SecretCode/";
+  const tab = { tabId: 42, boundUrl: url };
+  for (const reason of ["deadline_before_scan", "deadline_after_scan", "document_changed"]) {
+    let now = 10, checks = 0;
+    const { result, executions } = await feedWorkerFixture(assessInstagramFixture(), [])
+      .lookup({ url, deadline: 120 }, tab, {
+        Date: { now: () => now },
+        assertTabLease: async (_, stage) => {
+          if (stage === "after_video_lookup" && reason === "deadline_after_scan") now = 121;
+        },
+        completeFeedDocumentId: async () => {
+          if (reason === "deadline_before_scan") now = 120;
+          return String(++checks);
+        },
+      });
+    assert.equal(executions, Number(reason !== "deadline_before_scan"));
+    assert.equal(result.observation, null);
+    assert.equal(result.diagnostics.reason, reason);
+    assert.equal(result.diagnostics.videoLookup.startRemainingMs, 110);
+    assert.equal(result.diagnostics.videoLookup.remainingMs, reason === "document_changed" ? 110 : 0);
+  }
+});
+
+test("targeted readiness failure preserves the rejection and reports the lookup gate", async () => {
+  const url = "https://www.instagram.com/reel/SecretCode/";
+  const worker = feedWorkerFixture(assessInstagramFixture(), []);
+  await assert.rejects(worker.prepare(15000, { url, deadline: 30000 }, url.replace("/reel/", "/reels/")), error => {
+    assert.equal(error.code, "source_readiness_failed");
+    const d = error.details.structuredFeedFallback;
+    assert.equal(d.reason, "unrecognized_tab_route");
+    assert.equal(d.videoLookup.targetRoute, "reel");
+    assert.equal(d.videoLookup.boundRoute, "reels");
+    assert.ok(d.videoLookup.remainingMs > 0 && d.videoLookup.remainingMs <= 15000);
+    return true;
+  });
+  const lost = new AkuBridgeError("tab_stale", "readiness", "Lost tab", { previous: true });
+  await assert.rejects(worker.lookup({ url, deadline: 30000 }, { tabId: 42, boundUrl: url },
+    { assertTabLease: async () => { throw lost; } }), error => {
+    assert.equal(error, lost);
+    assert.equal(error.details.previous, true);
+    assert.equal(error.details.structuredFeedFallback.reason, "lease_before_scan");
+    return true;
+  });
+});
