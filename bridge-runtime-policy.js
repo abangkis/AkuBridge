@@ -67,9 +67,10 @@ export function createCommandGuard() {
 }
 
 export function serializeBridgeError(error, fallbackStage = "capture") {
+  const code = error?.code ?? classifyBridgeError(error);
   return {
-    code: error?.code ?? classifyBridgeError(error),
-    stage: error?.stage ?? fallbackStage,
+    code,
+    stage: error?.stage ?? (code === "navigation_error_page" ? "navigation" : fallbackStage),
     message: String(error?.message ?? error),
     details: error?.details ?? {},
   };
@@ -77,6 +78,9 @@ export function serializeBridgeError(error, fallbackStage = "capture") {
 
 export function classifyBridgeError(error) {
   const message = String(error?.message ?? error).toLowerCase();
+  // Only frame 0 describes the main document. A failed embed says nothing
+  // about the feed, and this message cannot identify a network cause.
+  if (/^frame with id 0 is showing error page\.?$/.test(message.trim())) return "navigation_error_page";
   if (/no tab with id|tab was closed|tab.*not found/.test(message)) return "tab_stale";
   if (/does not match|wrong.page|source url changed/.test(message)) return "wrong_page";
   if (/login_required|login required/.test(message)) return "login_required";

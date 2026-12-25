@@ -1,3 +1,5 @@
+import { shouldRecoverManagedSurface } from "../managed-load-recovery-policy.js";
+import { shouldRetrySourceTab } from "../tab-recovery-policy.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -76,4 +78,26 @@ test("bridge failures are serialized with stable codes and stages", () => {
   assert.equal(classifyBridgeError(new Error("No tab with id: 99")), "tab_stale");
   assert.equal(classifyBridgeError(new Error("capture deadline exceeded")), "deadline_exceeded");
   assert.equal(classifyBridgeError(new Error("unexpected")), "bridge_failure");
+});
+
+test("Chromium main-frame error pages have a source-independent navigation failure", () => {
+  const message = "Frame with ID 0 is showing error page";
+  const raw = new Error(message);
+  const failure = serializeBridgeError(raw);
+  assert.deepEqual(failure, { code: "navigation_error_page", stage: "navigation", message, details: {} });
+  assert.equal(classifyBridgeError(message + "."), failure.code);
+  for (const error of [raw, failure]) {
+    assert.equal(shouldRetrySourceTab({ error, acquisitionRound: 1, attempt: 0, ownership: "managed",
+      emptyObservationRecovery: "reload_managed_once" }), false);
+    assert.equal(shouldRecoverManagedSurface({ error, attempt: 0, opened: true,
+      policy: { managedLoad: "recreate_managed_once", managedReadiness: "adapter_directed" } }), false);
+  }
+  assert.equal(serializeBridgeError(Object.assign(raw, { stage: "readiness" })).stage, "readiness");
+  for (const code of ["wrong_page", "not_found", "login_required", "deadline_exceeded"]) {
+    const explicit = serializeBridgeError(new AkuBridgeError(code, "after_capture", message));
+    assert.equal(explicit.code, code);
+    assert.equal(explicit.stage, "after_capture");
+  }
+  assert.equal(classifyBridgeError("Frame with ID 12 is showing error page"), "bridge_failure");
+  assert.equal(classifyBridgeError("Feed text: " + message), "bridge_failure");
 });
