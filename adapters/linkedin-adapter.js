@@ -102,6 +102,7 @@
     platformIdFromCandidates: linkedinPlatformIdFromCandidates,
     ownership: {
       roles: ["primary","asset","comment","repost"],
+      pairMedia: pairLinkedInMedia,
       capture: "recheck",
     },
     qualityProfile: "social-post-v2",
@@ -151,8 +152,16 @@
       quietRecovery: "bounded_dom",
       detectExpectedKinds: detectLinkedInExpectedMediaKinds,
       isComplete: linkedInMediaComplete,
+      selectDOMPlayback: selectLinkedInDOMPlayback,
       createOwnerGuard: linkedInOwnerGuard,
       allowDeferred(block, incoming) {
+        // Deferred lookups are keyed by post, not by player. Do not let a
+        // later candidate displace a complete, owned player on that post.
+        const playing = block.media?.filter(item => item.kind === "video" && item.playbackUrl) ?? [];
+        if (block.platformId && playing.length) {
+          const asset = linkedInAsset(playing[0].playbackUrl);
+          if (!asset || playing.length !== 1 || incoming.length !== 1 || linkedInAsset(incoming[0].playbackUrl) !== asset) return false;
+        }
         // Embed recovery cannot use a different asset from a page-wide cache.
         if (block.presentation?.permalinkSource !== "embed_urn") return true;
         return block.media?.length === 1 && incoming.length === 1 &&
@@ -845,6 +854,44 @@
     } catch { return null; }
   }
 
+  function selectLinkedInDOMPlayback(video, poster) {
+    const asset = linkedInAsset(safeLinkedInStructuredMediaURL(poster, "poster"));
+    if (!asset) return null;
+    // A player may expose several renditions, but never borrow a different asset.
+    // A recycled player can briefly expose its previous source and its new poster.
+    const sources = [video.currentSrc, video.src];
+    const children = video.querySelectorAll?.("source[src]") ?? [];
+    for (let i = 0; i < Math.min(16, children.length); i++) sources.push(children[i].src);
+    let selected = null;
+    for (const raw of sources) {
+      const url = safeLinkedInStructuredMediaURL(raw, "video");
+      if (!url) continue;
+      if (linkedInAsset(url) !== asset) return null;
+      selected ??= url;
+    }
+    return selected;
+  }
+
+  // The player may hydrate with a different thumbnail URL. Keep a known cover
+  // in its original slot and never upgrade it with a different player's video.
+  function pairLinkedInMedia(primary, incoming) {
+    if (!incoming.some(item => item.kind === "video" && item.playbackUrl)) return null;
+    const covers = primary.filter(item => item.kind === "video" ||
+      /\/(?:videocover|thumbnail)(?:-|\/)/i.test(item.posterUrl || item.url || ""));
+    if (!covers.length) return null;
+    const expected = new Set(covers.map(item =>
+      linkedInAsset(safeLinkedInStructuredMediaURL(item.posterUrl || item.url, "poster"))));
+    const selected = incoming.length === 1 && normalizeLinkedInStructuredMedia(incoming[0]);
+    if (!selected || expected.size !== 1 || !expected.has(linkedInAsset(selected.playbackUrl))) {
+      // Already complete, independent observations remain distinct. An
+      // unresolved slot cannot acquire an additional conflicting candidate.
+      return covers.every(item => item.playbackUrl) ? null : primary.map(item => [item, undefined]);
+    }
+    const target = covers.find(item => item.kind === "video") || covers[0];
+    return primary.filter(item => item === target || !covers.includes(item))
+      .map(item => [item, item === target ? incoming[0] : undefined]);
+  }
+
   function ingestLinkedInMedia(payload) {
     const candidates = Array.isArray(payload) ? payload : payload?.candidates;
     if (!Array.isArray(candidates) || candidates.length > 24) return 0;
@@ -893,7 +940,7 @@
     const values = Array.isArray(media) ? media : [];
     const videos = values.filter(value => value?.kind === "video");
     if (!videos.length) return contentKind !== "video" && !expectedKinds.includes("video");
-    return videos.every(value => value.playbackMode === "inline" && normalizeLinkedInStructuredMedia(value));
+    return videos.length === 1 && videos[0].playbackMode === "inline" && Boolean(normalizeLinkedInStructuredMedia(videos[0]));
   }
 
   function linkedInOwnerGuard(container, candidateId, recoveredPermalink) {

@@ -175,6 +175,35 @@ function linkedInPlayerFixture({ candidateUrn, playbackUrl, posterUrl }) {
 
 const stream = (key, height) => "https://dms.licdn.com/playlist/vid/v2/" + key + "/mp4-" + height + "p/0/video";
 const poster = key => "https://dms.licdn.com/playlist/vid/v2/" + key + "/thumbnail-low/0/frame";
+test("two visible LinkedIn posts keep separate players regardless of DOM order", () => {
+  const posts = ["123456789", "987654321"].map((id, i) => {
+    const key = i ? "B" : "A";
+    const f = linkedInPlayerFixture({ candidateUrn: "urn:li:activity:" + id,
+      playbackUrl: stream(key, 360), posterUrl: poster(key) });
+    const root = f.request.document.querySelectorAll("[data-vjs-player]")[0];
+    root.id = "player-" + id;
+    return { root, id: "linkedin:activity:" + id, player: f.player, key };
+  });
+  for (const order of [posts, [...posts].reverse()]) {
+    const request = {
+      document: { querySelectorAll: s => s === "[data-vjs-player]" ? order.map(x => x.root) : [] },
+      videojs: { getPlayer: id => posts.find(p => p.root.id === id)?.player },
+    };
+    const all = resolveLinkedInStructuredMediaInMainWorld(request).candidates;
+    assert.equal(all.length, 2);
+    for (const p of posts) {
+      const result = player => resolveLinkedInStructuredMediaInMainWorld({
+        ...request, playerIds: [player.root.id], candidateIds: [p.id],
+      });
+      assert.equal(all.find(c => c.candidateId === p.id).media[0].playbackUrl, stream(p.key, 360));
+      assert.equal(result(p).candidates[0].media[0].playbackUrl, stream(p.key, 360));
+      const other = result(posts.find(x => x !== p));
+      assert.equal(other.candidates.length, 0);
+      assert.ok(!other.unboundMedia);
+    }
+  }
+});
+
 function scanFixture(scoped, extra, mutate) {
   const f = linkedInPlayerFixture({ candidateUrn: "urn:li:activity:123456789",
     playbackUrl: stream("A", 360), posterUrl: poster("A") });

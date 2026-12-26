@@ -19,6 +19,31 @@ test("X tries matching child sources after an unsupported or foreign current sou
   assert.equal(probe({ currentSrc: foreign, tracks: [...Array(128).fill(foreign), stream] })[0].playbackUrl, null);
 });
 
+test("LinkedIn chooses a matching player rendition and refuses conflicting asset evidence", () => {
+  const probe = createVideoProbe("linkedin");
+  const [poster, stream] = samples.linkedin;
+  const base = "https://dms.licdn.com/playlist/vid/v2/abc/";
+  const thumb = base + "thumbnail-shrink_720_1280/0/frame";
+  const rendition = base + "mp4-360p-30fp/0/video";
+  const foreign = stream.replace("/abc/", "/ABC/");
+  const blob = "blob:https://www.linkedin.com/local";
+  for (const cover of [thumb, poster]) {
+    for (const currentSrc of [blob, "https://example.invalid/video.mp4", base + "master.m3u8"]) {
+      assert.equal(probe({ poster: cover, currentSrc, tracks: [stream, rendition] })[0]?.playbackUrl, stream);
+    }
+    assert.equal(probe({ poster: cover, currentSrc: rendition, src: stream })[0]?.playbackUrl, rendition);
+    for (const input of [{ currentSrc: foreign }, { currentSrc: foreign, tracks: [stream] },
+      { currentSrc: stream, tracks: [foreign] }, { currentSrc: blob, tracks: [stream.replace("dms.", "user@dms.")] },
+      { currentSrc: blob, tracks: [...Array(16).fill(""), stream] }]) {
+      const [entry] = probe({ poster: cover, ...input });
+      assert.equal(entry.playbackUrl, null);
+      assert.equal(entry.posterUrl, cover);
+    }
+  }
+  assert.equal(probe({ poster: poster.replace("abc", "ABC") })[0]?.playbackUrl, null);
+  assert.equal(probe({ poster: "https://media.licdn.com/dms/image/generic" })[0]?.playbackUrl, null);
+});
+
 test("Instagram checks only sources of this player and rejects ambiguous fallbacks", () => {
   const probe = createVideoProbe("instagram");
   const [, stream] = samples.instagram;

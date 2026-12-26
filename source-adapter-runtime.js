@@ -51,6 +51,8 @@
     // Match one primary slot at most once. A known slide cannot be replaced
     // on poster evidence alone. Only a complete list can establish a new order.
     function mediaPairs(primary, incoming, xMatch) {
+      const owned = adapter.ownership.pairMedia?.(primary, incoming);
+      if (owned) return owned;
       const poster = item => {
         try {
           const url = new URL(item.posterUrl || item.url);

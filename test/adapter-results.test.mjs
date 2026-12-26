@@ -156,6 +156,22 @@ test("late LinkedIn media updates block and snapshot quality without rereading r
   }
 });
 
+test("LinkedIn late recovery respects the original cover even when the owner ID is unchanged", async () => {
+  for (const match of [false, true]) {
+    const { context, cache, block, snapshot } = await linkedinSnapshot();
+    const [before] = block.media;
+    const incoming = video("linkedin", match ? "12345" : "99999");
+    incoming.url = incoming.posterUrl = incoming.playbackUrl.replace("mp4-720p-30fp-crf28/example.mp4", "thumbnail-low/0/frame");
+    cache.ingestStructured([{ candidateId: block.platformId, media: [incoming] }]);
+    context.probe.enrichSnapshots("linkedin", [snapshot], cache);
+    assert.equal(block.media.length, 1);
+    assert.equal(block.media[0].posterUrl, before.posterUrl);
+    assert.equal(block.media[0].playbackUrl, match ? incoming.playbackUrl : null);
+    assert.equal(block.captureQuality.verdict, match ? "complete" : "usable_degraded");
+    assert.match(block.text, /long enough/);
+  }
+});
+
 test("Instagram refreshes a proven subset without renewing adjacent slides", () => {
   const ctx = runtime("instagram");
   let now = 0;
@@ -286,7 +302,10 @@ test("a second LinkedIn video cannot resolve the first poster or hide another li
   const key = block.platformId;
   cache.ingestStructured([{ candidateId: key, media: [video("linkedin", "67890")] }]);
   context.probe.enrichSnapshots("linkedin", [snapshot], cache);
-  assert.equal(block.media.length, 2);
+  // Do not append a playable tile when its asset contradicts the only cover.
+  assert.equal(block.media.length, 1);
+  assert.equal(block.media[0].posterUrl, video("linkedin", "12345").posterUrl);
+  assert.equal(block.media[0].playbackUrl, null);
   assert.equal(block.mediaRecovery.outcome, "unresolved");
   assert.equal(block.mediaRecovery.limitation, "video_stream_not_resolved");
   assert.equal(block.captureQuality.verdict, "usable_degraded");

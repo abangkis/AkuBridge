@@ -407,8 +407,11 @@ test("late conflicting results cannot replace a cached LinkedIn asset or enrich 
   assert.equal(put(video("B")), 0);
   assert.equal(cache.lookup(target)[0].playbackUrl, video("A").playbackUrl);
   const block = { platformId: target, presentation: { permalinkSource: "embed_urn" }, contentKind: "video", media: [video("B")] };
-  r.context.AkuMediaPostProcessor.processSnapshots("linkedin", [{ blocks: [block] }], id => cache.lookup(id));
-  assert.deepEqual(block.media, [video("B")]);
+  for (const permalinkSource of ["embed_urn", "direct_anchor"]) {
+    block.presentation.permalinkSource = permalinkSource;
+    r.context.AkuMediaPostProcessor.processSnapshots("linkedin", [{ blocks: [block] }], id => cache.lookup(id));
+    assert.deepEqual(block.media, [video("B")]);
+  }
 });
 
 test("attempt summaries distinguish the first rejection for each post, without raw values", async () => {
