@@ -58,7 +58,7 @@ export function captureSample() {
 // Only the synthetic post envelope is supplied here. Media comes from the registered extractor.
 export function videoContract() {
   const x = createVideoProbe("x");
-  const primary = x();
+  const primary = x({ currentSrc: "https://unsupported.invalid/first.mp4", tracks: [samples.x[1]] });
   const quote = x({ poster: "https://pbs.twimg.com/ext_tw_video_thumb/45678/img/test.jpg",
     currentSrc: "blob:https://x.com/fixture", resources: ["https://video.twimg.com/ext_tw_video/45678/pu/pl/master.m3u8"] });
   const instagram = createVideoProbe("instagram")();

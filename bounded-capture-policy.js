@@ -412,11 +412,12 @@
       const box = rect(video);
       const poster = [video.poster, video.getAttribute?.("poster"),
         ...[video, ...query(video, "*")].filter(owns).map(background)].find(mediaURL);
-      const direct = [video.currentSrc, video.src, ...query(video, "source[src]").map((element) => element.src)]
-        .find((value) => /^https:\/\//i.test(value ?? ""));
+      const sources = [video.currentSrc, video.src, ...query(video, "source[src]").filter(owns).map((element) => element.src)];
+      const { direct, alternate } = xDOMPlayback(poster, sources);
       const urlSource = video.poster || video.getAttribute?.("poster") ? "poster" : "css_background";
       add({ kind: "video", url: poster, posterUrl: poster, playbackUrl: direct,
         playbackMode: direct ? "inline" : "native", alt: video.getAttribute?.("aria-label") || "Video preview",
+        ...(alternate ? { playbackAlternatives: [alternate] } : {}),
         width: box.width || video.videoWidth, height: box.height || video.videoHeight,
         trustedMediaRoot: rendering.trustedVideo === true, urlSource,
         domObservation: { loaded: video.readyState > 0, loadedMeaning: "video_metadata_ready", urlSource,
@@ -442,7 +443,7 @@
       if (candidate.kind !== "video") continue;
       entries ??= globalThis.performance?.getEntriesByType?.("resource") || [];
       const playback = xPlaybackUrl(candidate.posterUrl, candidate.playbackUrl, entries);
-      if (playback && isXMP4(playback)) {
+      if (playback && isXMP4(playback) && !candidate.playbackAlternatives) {
         const master = findXHlsMasterUrl(candidate.posterUrl, entries);
         if (master) candidate.playbackAlternatives = [master];
       }
@@ -451,6 +452,23 @@
     }
     const media = normalizeMediaCandidates("x", candidates, { observations: true });
     return { media, observations: media.observations, bounded };
+  }
+
+  function xDOMPlayback(poster, sources) {
+    // A child can replace an unsupported current source only with positive
+    // family and asset proof. A generic image cannot identify a variant.
+    if (!xAssetIdentity(poster).startsWith("x-video:")) {
+      return { direct: sources.find(value => /^https:\/\//i.test(value ?? "")) };
+    }
+    let progressive, master;
+    for (const value of sources) {
+      const admitted = xPlaybackUrl(poster, value);
+      if (!admitted) continue;
+      if (isXMP4(admitted)) progressive ??= admitted;
+      else master ??= admitted;
+      if (progressive && master) break;
+    }
+    return { direct: progressive || master, alternate: progressive && master };
   }
 
   function isXMP4(value) {
