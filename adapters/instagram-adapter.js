@@ -17,6 +17,7 @@
     candidateIdFromContainer: instagramCandidateIdFromContainer,
     normalizeCandidateId: normalizeInstagramMediaCandidateId,
     normalizeMedia: normalizeInstagramStructuredMedia,
+    refreshSubset: refreshInstagramSubset,
     ttlMs: 15 * 60 * 1_000,
   }) ?? null;
 
@@ -32,6 +33,21 @@
     }),
     platformIdFromCandidates: instagramPlatformIdFromCandidates,
     resolvePostIdentity: instagramPostIdentity,
+    scrollEligibility({ targeted, continuing, seq, feedMutation, windowRoot, restore }) {
+      if (targeted) return "targeted";
+      if (continuing || seq !== 1) return "continuation";
+      if (feedMutation) return "feed_mutation";
+      return windowRoot && restore ? "eligible" : "ineligible_capture";
+    },
+    async inspectFrontier({ advanced, allowWait, root, discover, seen, ...timing }) {
+      if (!advanced) return false;
+      const inspect = () => this.hasUnseenNextCandidate({ root, candidates: discover(), seen });
+      if (inspect()) return true;
+      if (!allowWait || window.location.pathname !== "/") return false;
+      return this.waitForNextCandidate({ ...timing, inspect,
+        loading: () => Boolean(document.querySelector('main [aria-busy="true"], main [role="progressbar"]')),
+      });
+    },
     beginScrollCheck,
     internalFeedScroll,
     restoreAfterScrollRetry(position) {
@@ -56,6 +72,10 @@
         const post = instagramPostIdentity(candidate);
         return post.status === "identified" && !seen(post.id);
       });
+    },
+    ownership: {
+      roles: ["primary","asset","slide"],
+      capture: "pin",
     },
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({
@@ -525,6 +545,19 @@
     const platformId = instagramPlatformIdFromCandidates([value]);
     const shortcode = platformId?.match(/^instagram:(?:p|reel|tv):([A-Za-z0-9_-]+)$/i)?.[1];
     return shortcode ? `instagram:post:${shortcode}` : null;
+  }
+
+  function refreshInstagramSubset(previous, fresh) {
+    // Only a strict, uniquely identifiable subset proves which slots to refresh.
+    if (fresh.length >= previous.length) return fresh;
+    const key = ({ value }) => value.videoBinding || JSON.stringify([value.kind, value.posterUrl || value.url]);
+    const owners = new Set([...previous, ...fresh].filter(s => s.value.videoBinding)
+      .map(s => s.value.videoBinding.split(":").slice(0, 4).join(":")));
+    const existing = new Set(previous.map(key));
+    const updates = new Map(fresh.map(item => [key(item), item]));
+    if (owners.size > 1 || existing.size !== previous.length || updates.size !== fresh.length ||
+        fresh.some(item => !existing.has(key(item)))) return fresh;
+    return previous.map(item => updates.get(key(item)) ?? item);
   }
 
   function normalizeInstagramStructuredMedia(value) {

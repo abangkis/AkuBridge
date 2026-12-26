@@ -44,7 +44,7 @@ test("source recovery remains capability-scoped", () => {
     readyInactiveCanonicalTab: true,
   });
   assert.deepEqual(sourceDefinition("instagram").captureFallback, {
-    emptyShell: "instagram_structured_feed_v1",
+    emptyShell: "instagram_structured_feed_v1", emptyVideoTarget: true,
   });
   assert.deepEqual(sourceDefinition("linkedin").captureReuse, { readyAdaptiveRedirect: true });
   for (const source of ["x", "facebook"]) assert.equal(sourceDefinition(source).captureReuse, undefined);

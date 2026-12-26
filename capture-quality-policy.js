@@ -40,12 +40,26 @@
     ])));
   }
 
+  function terminalFacts(adapter, candidate, observed, expectedKinds = []) {
+    return {
+      ...observed,
+      stableTextIdentity: String(candidate.text ?? "").replace(/\s+/g, " ").trim().length >= 40,
+      timestampSignalDetected: observed.timestampSignalDetected || Boolean(candidate.presentation?.timestampText),
+      publishedAtNotExposed: candidate.presentation?.timestampSource === "not_exposed_promoted" ||
+        candidate.presentation?.timestampAvailability === "not_exposed_promoted",
+      mediaPlaybackMissing: typeof adapter.mediaAcquisition.isComplete === "function" &&
+        !adapter.mediaAcquisition.isComplete(candidate.media, { contentKind: candidate.contentKind,
+          expectedKinds: Array.isArray(expectedKinds) ? expectedKinds.filter(kind => ["image", "video"].includes(kind)) : [] }),
+    };
+  }
+
   function observeCandidateFacts({ container, adapter, candidate, mediaEvidence }) {
     const selectors = adapter.qualitySelectors ?? {};
     const quotedRoot = adapter.findQuotedRoot?.(container) ?? null;
     const uniqueElements = values => [...new Set(values)];
+    const owned = node => !quotedRoot?.contains?.(node) && adapter.ownsPostNode?.(container, node) !== false;
     const detectedOutside = selector => Boolean(selector && [...container.querySelectorAll(selector)]
-      .some(element => !quotedRoot?.contains?.(element)));
+      .some(owned));
     // Match the Windowed acquisition observer's ownership signal without
     // acquiring candidates, waiting, or widening the media owner.
     if (mediaEvidence === undefined && typeof adapter.mediaAcquisition.observeEvidence === "function") {
@@ -58,12 +72,12 @@
     const potentialMediaRoot = () => {
       if (detectedOutside(selectors.media)) return true;
       for (const image of container.querySelectorAll(adapter.imageSelector ?? "img")) {
-        if (quotedRoot?.contains?.(image) || adapter.shouldSkipImage?.(image)) continue;
+        if (!owned(image) || adapter.shouldSkipImage?.(image)) continue;
         const rect = image.getBoundingClientRect();
         if ((rect.width || image.naturalWidth) >= 180 && (rect.height || image.naturalHeight) >= 90) return true;
       }
       return [...container.querySelectorAll("video")].some(video => {
-        if (quotedRoot?.contains?.(video)) return false;
+        if (!owned(video)) return false;
         const rect = video.getBoundingClientRect();
         return (rect.width || video.videoWidth) >= 180 && (rect.height || video.videoHeight) >= 90;
       });
@@ -298,6 +312,7 @@
     profiles,
     evaluateCandidate,
     normalizeFacts,
+    terminalFacts,
     observeCandidateFacts,
     summarize,
   });

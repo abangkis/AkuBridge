@@ -37,6 +37,101 @@
     'a[href*="/article/"]',
   ].join(", ");
 
+  function selectXRecaptureCandidate(adapter, candidates, targetId, visible) {
+    const maxCandidates = 64;
+    const diagnostics = {
+      outcome: "target_not_identified", scannedCount: 0, missingIdentityCount: 0,
+      conflictingIdentityCount: 0, targetMatchCount: 0, visibleTargetMatchCount: 0,
+      scanBounded: candidates.length > maxCandidates, rescanned: false,
+    };
+    if (!targetId || xRecaptureStatusID(window.location.href) !== targetId) {
+      diagnostics.outcome = targetId ? "target_route_mismatch" : "invalid_target";
+      return { container: null, diagnostics };
+    }
+    let container = null;
+    for (const candidate of candidates.slice(0, maxCandidates)) {
+      diagnostics.scannedCount++;
+      const identity = adapter.resolveIdentity?.(candidate, adapter.findQuotedRoot?.(candidate) ?? null);
+      const candidateId = identity?.status === "identified" ? xRecaptureStatusID(identity.permalink) : null;
+      if (identity?.status === "conflicting") {
+        diagnostics.conflictingIdentityCount++;
+      } else if (!candidateId) {
+        diagnostics.missingIdentityCount++;
+      } else if (candidateId === targetId) {
+        diagnostics.targetMatchCount++;
+        if (visible(candidate)) {
+          diagnostics.visibleTargetMatchCount++;
+          container = candidate;
+        }
+      }
+    }
+    if (diagnostics.visibleTargetMatchCount > 1) {
+      diagnostics.outcome = "ambiguous_target";
+      container = null;
+    } else if (container) {
+      diagnostics.outcome = "target_selected";
+    } else if (diagnostics.targetMatchCount > 0) {
+      diagnostics.outcome = "target_not_visible";
+    }
+    return { container, diagnostics };
+  }
+
+  function xRecaptureBlockRejection(block, targetId) {
+    if (xRecaptureStatusID(window.location.href) !== targetId) return "target_route_mismatch";
+    if (!block) return "target_extraction_empty";
+    if (block.platformId !== `x:status:${targetId}` || xRecaptureStatusID(block.permalink) !== targetId) {
+      return "target_identity_changed";
+    }
+    return null;
+  }
+
+  function xRecaptureStatusID(value) {
+    try {
+      const url = new URL(value);
+      if (url.origin !== "https://x.com" || url.username || url.password) return null;
+      return /^\/(?:[\w]{1,15}|i\/web)\/status\/(\d{5,30})(?:\/|$)/i.exec(url.pathname)?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function annotateIdentity({ presentation, ownTimes, directPermalink, sharedIdentity, recoveredPermalink,
+      legacyPermalink, quoteEvidence, quotedPost, permalink }) {
+    const primaryPermalinks = ownTimes
+      .map((candidate) => candidate.closest?.("a[href]")?.href)
+      .filter(Boolean);
+    if (directPermalink?.url) primaryPermalinks.push(directPermalink.url);
+    presentation.primaryIdentity = sharedIdentity ?? capturePrimitives.resolvePrimaryIdentity({
+      permalinks: primaryPermalinks,
+      expectedPermalink: recoveredPermalink?.url ?? directPermalink?.url ?? null,
+    });
+    const sharedPermalink = presentation.primaryIdentity.permalink;
+    presentation.identityComparison = {
+      legacyDecision: legacyPermalink ? "identified" : "missing",
+      legacyPermalink,
+      sharedDecision: presentation.primaryIdentity.status,
+      sharedPermalink,
+      agrees: Boolean(
+        legacyPermalink && presentation.primaryIdentity.status === "identified" &&
+        sharedPermalink === capturePrimitives.canonicalizeXPermalink(legacyPermalink) ||
+        !legacyPermalink && presentation.primaryIdentity.status === "missing",
+      ),
+    };
+    if (quoteEvidence?.identityConflictReason) {
+      presentation.quoteIdentity = {
+        status: "conflicting_identity", id: null, permalink: null, source: null,
+        conflictReason: quoteEvidence.identityConflictReason,
+      };
+    } else if (quotedPost) {
+      presentation.quoteIdentity = capturePrimitives.resolveQuoteIdentity({
+        primaryId: permalink?.match(/\/status\/(\d+)/)?.[1] ?? null,
+        domPermalink: quotedPost.permalink,
+        explicitQuoteIds: [],
+        bounded: false,
+      });
+    }
+  }
+
   function canonicalizeXPermalink(value) {
     return capturePrimitives.canonicalizeXPermalink(value);
   }
@@ -70,6 +165,15 @@
       label: "X media evidence",
     }),
     canonicalizePermalink: canonicalizeXPermalink,
+    recapture: Object.freeze({
+      id: xRecaptureStatusID,
+      select: selectXRecaptureCandidate,
+      reject: xRecaptureBlockRejection,
+      applies: mode => ["recapture_media", "capture_single_post"].includes(mode),
+    }),
+    annotateIdentity,
+    shouldProbeAhead: ({ performedScrolls, discovered, blocks }) =>
+      performedScrolls > 0 && discovered > 0 && blocks.some(block => block.platformId || block.permalink),
     unseenAhead({ root, candidates, seen, reach }) {
       if (window.location.pathname !== "/home" || !Number.isFinite(reach) || reach <= 0) return;
       const bottom = root === window ? window.innerHeight : root.getBoundingClientRect().bottom;
@@ -89,6 +193,10 @@
         if (statusId) return `x:status:${statusId}`;
       }
       return null;
+    },
+    ownership: {
+      roles: ["primary","asset","quote"],
+      capture: "recheck",
     },
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({

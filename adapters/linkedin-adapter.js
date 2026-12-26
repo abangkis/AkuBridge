@@ -70,6 +70,19 @@
     ownsPostNode,
     isCandidateVisible,
     assessFinalScroll,
+    snapshotOptions: ({ actions, delivery }) => ({ actions, ...(delivery ? { recoveryHistory: new WeakMap() } : {}) }),
+    continuation: Object.freeze({
+      enabled: frame => frame.seq === 1 || frame.stream === true,
+      begin: (payload, plan, io) => globalThis.AkuLinkedInContinuation.begin(payload, plan, io),
+      remember: (...args) => globalThis.AkuLinkedInContinuation.remember(...args),
+      finalScroll({ recovery, discovered, allowRepeat, ...sample }) {
+        const repeated = allowRepeat && recovery && discovered === 0 && recovery.repeatedFrontier(sample.snapshot);
+        const decision = assessFinalScroll({ ...sample, repeated });
+        const stop = decision === "same_card" ? "covered_by_captured_card"
+          : decision === "repeated_frontier" ? decision : null;
+        return { decision, stop };
+      },
+    }),
     estimateRelativeTimestamp: (timestampText, capturedAt) =>
       globalThis.AkuLinkedInTimestampPolicy?.estimateFromRelativeText(timestampText, capturedAt) ?? null,
     recoverPermalinks: recoverLinkedInPermalinks,
@@ -82,6 +95,10 @@
       label: "LinkedIn media evidence",
     }),
     platformIdFromCandidates: linkedinPlatformIdFromCandidates,
+    ownership: {
+      roles: ["primary","asset","comment","repost"],
+      capture: "recheck",
+    },
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({
       contentFamily: "feed_post",
@@ -158,11 +175,7 @@
     extractSemantics: (container, { compactText, normalizeHttpUrl }) => {
       const banner = interactionBanner(container, compactText);
       const relationshipType = /\breposted\b/i.test(banner?.text || "") ? "repost" : "original";
-      const parentPermalink = relationshipType === "original"
-        ? null
-        : [...container.querySelectorAll('a[href]')]
-            .map((anchor) => normalizeHttpUrl(anchor.href))
-            .find((href) => /\/feed\/update\/|activity-\d+/i.test(href ?? "")) ?? null;
+      const parentPermalink = relationshipType === "repost" ? repostParent(container) : null;
       return {
         contentKind: firstOwned(container, "video")
           ? "video"
@@ -202,8 +215,13 @@
       const connectionDegree = connectionIndex >= 0
         ? afterAuthor[connectionIndex].replace(/^[\u2022\u00b7]\s*/, "")
         : "";
-      const timestampLine = afterAuthor.find((line) =>
-        /^\d+\s*(?:m|h|d|w|mo|yr)s?\b/i.test(line),
+      // Do not promote a comment's relative time when the main header has none.
+      const policy = globalThis.AkuLinkedInPermalinkPolicy;
+      const nestedLines = new Set(policy ? [...container.querySelectorAll(
+        [policy.excludedSelector, policy.authoredBodySelector, policy.primaryCardSelector].join(", "),
+      )].flatMap(node => String(node.innerText ?? "").split(/\n+/).map(compactText)) : []);
+      const timestampLine = afterAuthor.find(line =>
+        /^\d+\s*(?:m|h|d|w|mo|yr)s?\b/i.test(line) && !nestedLines.has(line),
       ) ?? "";
       const timestampText = timestampLine.replace(/\s*[\u2022\u00b7]\s*$/, "");
       const timestampIndex = timestampLine ? afterAuthor.indexOf(timestampLine) : -1;
@@ -518,11 +536,9 @@
 
   function linkedInMediaComplete(media, { contentKind, expectedKinds = [] } = {}) {
     const values = Array.isArray(media) ? media : [];
-    const expectsVideo = contentKind === "video" || expectedKinds.includes("video") ||
-      values.some(value => value?.kind === "video");
-    return expectsVideo
-      ? values.some(value => value?.playbackMode === "inline" && normalizeLinkedInStructuredMedia(value))
-      : true;
+    const videos = values.filter(value => value?.kind === "video");
+    if (!videos.length) return contentKind !== "video" && !expectedKinds.includes("video");
+    return videos.every(value => value.playbackMode === "inline" && normalizeLinkedInStructuredMedia(value));
   }
 
   function linkedInOwnerGuard(container, candidateId) {
@@ -1141,6 +1157,7 @@
   function engagementCounts(container, compactText) {
     const result = {};
     for (const element of container.querySelectorAll('button,[role="button"]')) {
+      if (!ownsPostNode(container, element)) continue;
       const label = compactText(element.getAttribute("aria-label") || element.innerText);
       const visibleCount = compactText(element.innerText).match(/[\d,.]+(?:[KMB])?/i)?.[0] ?? "";
       if (/^Reaction button state:/i.test(label) && visibleCount) {
@@ -1293,6 +1310,21 @@
       if (match?.[1]) return match[1].slice(0, 300);
     }
     return "";
+  }
+
+  function repostParent(container) {
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    const primary = resolvePostIdentity(container);
+    if (primary.status !== "identified" || !policy?.repostSelector) return null;
+    const parents = new Map();
+    for (const anchor of container.querySelectorAll("a[href]")) {
+      const repost = anchor.closest?.(policy.repostSelector);
+      if (!repost || !container.contains(repost) || anchor.closest(policy.commentSelector) ||
+          anchor.closest(policy.authoredBodySelector)) continue;
+      const post = policy.nativePostFromUrl(anchor.href);
+      if (post) parents.set(post.id, post.url);
+    }
+    return parents.size === 1 && !parents.has(primary.id) ? parents.values().next().value : null;
   }
 
   function interactionBanner(container, compactText) {

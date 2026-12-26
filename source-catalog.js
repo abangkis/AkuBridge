@@ -80,7 +80,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     hydration: Object.freeze({ defaultTimeoutMs: 15_000, minTimeoutMs: 10_000, maxTimeoutMs: 20_000 }),
     readiness: Object.freeze({ initialTimeoutMs: 15_000, activateWhenBackground: true }),
     captureReuse: Object.freeze({ readyInactiveCanonicalTab: true }),
-    captureFallback: Object.freeze({ emptyShell: "instagram_structured_feed_v1" }),
+    captureFallback: Object.freeze({ emptyShell: "instagram_structured_feed_v1", emptyVideoTarget: true }),
     captureRecovery: Object.freeze({
       hiddenFeed: "move_isolated_once",
       hiddenShellMs: 1_500,

@@ -1,7 +1,9 @@
 (() => {
   const supportedUrnPattern = /urn:li:(activity|share|ugcPost):(\d+)/i;
   const primaryCard = 'article, [role="article"], [role="listitem"], [data-view-name="feed-full-update"], .feed-shared-update-v2, [data-urn*="activity" i], [data-id*="activity" i]';
-  const excluded = '[data-comment-id], [data-commentid], [role="comment"], .comments-comment-item, .comments-comment-entity, .comments-comments-list, [id^="replaceableComment_"], [componentkey^="replaceableComment_"], [data-urn*="comment" i], [data-id*="comment" i], [data-testid*="comment" i], .update-components-mini-update-v2, [data-view-name="feed-shared-update-repost-content"]';
+  const commentSelector = '[data-comment-id], [data-commentid], [role="comment"], .comments-comment-item, .comments-comment-entity, .comments-comments-list, [id^="replaceableComment_"], [componentkey^="replaceableComment_"], [data-urn*="comment" i], [data-id*="comment" i], [data-testid*="comment" i]';
+  const repostSelector = '.update-components-mini-update-v2, [data-view-name="feed-shared-update-repost-content"]';
+  const excluded = commentSelector + ", " + repostSelector;
   const authoredBody = '[data-testid="expandable-text-box"], .update-components-text, .feed-shared-update-v2__description';
 
   function ownsPrimaryNode(root, node, candidates = []) {
@@ -125,6 +127,8 @@
     ownsPrimaryNode,
     primaryCardSelector: primaryCard,
     excludedSelector: excluded,
+    commentSelector,
+    repostSelector,
     authoredBodySelector: authoredBody,
     primaryIdentityClaims,
     resolvePostIdentity,

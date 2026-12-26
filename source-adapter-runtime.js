@@ -19,6 +19,70 @@
 
   const adapters = new Map();
 
+  function ownershipContract(adapter) {
+    const { roles, capture } = adapter.ownership ?? {};
+    const allowed = ["primary", "asset", "quote", "comment", "repost", "slide"];
+    if (!Array.isArray(roles) || !roles.includes("primary") || !roles.includes("asset") ||
+        new Set(roles).size !== roles.length || roles.some(role => !allowed.includes(role))) {
+      throw new Error(`Invalid evidence ownership roles for ${adapter.source}`);
+    }
+    if (!["pin", "pin_if_known", "recheck"].includes(capture) ||
+        (capture !== "recheck" && (typeof adapter.resolvePostIdentity !== "function" ||
+          typeof adapter.mediaAcquisition.createOwnerGuard !== "function"))) {
+      throw new Error(`Invalid capture ownership guard for ${adapter.source}`);
+    }
+    const supported = Object.freeze([...roles]);
+    // Evidence stays local. A card without a stable ID cannot prove an asset binding.
+    function assess({ role, postId, assetId, expectedPostId, provenance, rejected = false }) {
+      const key = value => typeof value === "string" && value.trim() ? value.trim() : null;
+      const owner = key(postId);
+      const asset = key(assetId);
+      const origin = key(provenance);
+      const decision = (status, reason) => Object.freeze({
+        source: adapter.source, role, postId: owner, provenance: origin, status, reason,
+        assetId: status === "verified" ? asset : null,
+      });
+      if (rejected || !supported.includes(role)) return decision("rejected", "owner_excluded");
+      if (owner && expectedPostId && owner !== expectedPostId) return decision("conflicting", "owner_changed");
+      if (!owner || !origin) return decision("missing", "unverified_owner");
+      if ((role === "asset" || role === "slide") && !asset) return decision("missing", "asset_unverified");
+      return decision("verified", null);
+    }
+    // Match one primary slot at most once. A known slide cannot be replaced
+    // on poster evidence alone. Only a complete list can establish a new order.
+    function mediaPairs(primary, incoming, xMatch) {
+      const poster = item => {
+        try {
+          const url = new URL(item.posterUrl || item.url);
+          url.hash = "";
+          url.searchParams.sort();
+          return url.href;
+        } catch { return null; }
+      };
+      const matches = (left, right) => {
+        if (adapter.source === "x") return Boolean(xMatch?.(left, right));
+        if (left.videoBinding) return left.videoBinding === right.videoBinding;
+        const key = poster(left);
+        return Boolean(key && key === poster(right));
+      };
+      const available = new Set(primary);
+      const pairs = [];
+      for (const item of incoming) {
+        if (pairs.some(([, other]) => matches(other, item) && matches(item, other))) continue;
+        const match = primary.find(value => available.has(value) && matches(value, item));
+        available.delete(match);
+        pairs.push([match, item]);
+      }
+      if (available.size && pairs.every(([match]) => match)) {
+        const updates = new Map(pairs);
+        return primary.map(item => [item, updates.get(item)]);
+      }
+      for (const item of available) pairs.push([item, undefined]);
+      return pairs;
+    }
+    return Object.freeze({ roles: supported, capture, assess, mediaPairs });
+  }
+
   function register(adapter) {
     if (!adapter?.source || typeof adapter.source !== "string") {
       throw new Error("AkuBridge source adapter requires a source id.");
@@ -123,7 +187,11 @@
     if (adapter.extractReplyContext !== undefined && typeof adapter.extractReplyContext !== "function") {
       throw new Error(`AkuBridge ${adapter.source} adapter has an invalid reply extractor.`);
     }
+    if (adapter.nextCaptureStep !== undefined && typeof adapter.nextCaptureStep !== "function") {
+      throw new Error(`Invalid capture strategy for ${adapter.source}`);
+    }
     const registered = { ...adapter };
+    if (adapter.ownership !== undefined) registered.ownership = ownershipContract(adapter);
     if (adapter.extractReplyContext) {
       // extractReplyContext(container, context) returns null or
       // { provenance, capturedAt?, observedText?, target: { kind: "post",

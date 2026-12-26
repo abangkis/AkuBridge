@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v195";
+  const runtimeRevision = "source-adapters-v196";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -580,16 +580,17 @@
       : Promise.resolve(null);
 
     const plan = capturePolicy.normalizeCapturePlan(payload);
+    const strategy = sourceAdapters.get(source);
     const delivery = payload.adapterGrant ? capturePolicy.deliveryWindow(payload) : null;
-    const linkedInDelivery = source === "linkedin" && delivery;
-    const snapshotPlan = source === "x" && ["recapture_media", "capture_single_post"].includes(payload.mode)
+    const continuation = delivery && strategy.continuation;
+    const snapshotPlan = strategy.recapture?.applies(payload.mode)
       ? { ...plan, recaptureTarget: payload.targetUrl ?? "" }
-      : source === "linkedin" ? { ...plan, actions, ...(linkedInDelivery ? { recoveryHistory: new WeakMap() } : {}) } : plan;
+      : strategy.snapshotOptions ? { ...strategy.snapshotOptions({ actions, delivery }), ...plan } : plan;
     const captureVisibilityMode =
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
     const startedAt = performance.now();
-    const timing = linkedInDelivery ? linkedInCaptureTiming(startedAt) : null;
+    const timing = continuation ? linkedInCaptureTiming(startedAt) : null;
     let operationDeadlineAtMs = Math.min(delivery?.deadline ?? Infinity, Date.now() + Math.max(
       1_000,
       plan.captureTimeoutMs - CAPTURE_DEADLINE_RESERVE_MS,
@@ -616,13 +617,15 @@
       scrollToContext(scrollContext, { x: 0, y: 0 });
       await delay(120);
     }
-    const firstInstagram = source === "instagram" && scrollContext === window && delivery &&
-      payload.adapterDelivery.seq === 1 && plan.restoreScroll && !plan.continuation &&
-      !payload.targetUrl && !feedMutation;
+    const eligibility = delivery && strategy.scrollEligibility?.({
+      targeted: Boolean(payload.targetUrl), continuing: Boolean(plan.continuation), seq: payload.adapterDelivery.seq,
+      feedMutation, windowRoot: scrollContext === window, restore: plan.restoreScroll,
+    });
+    const firstInstagram = eligibility === "eligible";
     const instagramDeadline = firstInstagram ? Math.min(operationDeadlineAtMs,
       payload.instagramCommandStartMs + payload.adapterGrant.browserMs - payload.adapterDelivery.usedMs -
         CAPTURE_DEADLINE_RESERVE_MS, delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS) : 0;
-    const scrollSelection = source === "instagram" && delivery
+    const scrollSelection = eligibility
       ? { version: 1, before: {}, after: { reason: "not_requested" } } : null;
     const markProbe = probe => { probe.atMs = Math.round(performance.now() - startedAt); };
     let initialFeed;
@@ -632,10 +635,7 @@
         probe.reason = reason;
         return null;
       }
-      if (payload.targetUrl) return skip("targeted");
-      if (plan.continuation || payload.adapterDelivery.seq !== 1) return skip("continuation");
-      if (feedMutation) return skip("feed_mutation");
-      if (!firstInstagram) return skip("ineligible_capture");
+      if (!firstInstagram) return skip(eligibility);
       if (!capturePolicy.instagramInternalScroll) return skip("disabled");
       if (!plan.scrolls) return skip("no_steps");
       if (delivery.full()) return skip("quota");
@@ -663,9 +663,9 @@
       operationDeadlineAtMs = instagramDeadline;
     }
     let restorePosition = readScrollPosition(scrollContext);
-    const canContinue = linkedInDelivery && (payload.adapterDelivery.seq === 1 || payload.adapterDelivery.stream === true);
-    const recovery = linkedInDelivery && payload.adapterDelivery.seq > 1
-      ? globalThis.AkuLinkedInContinuation.begin(payload, plan, {
+    const canContinue = continuation?.enabled(payload.adapterDelivery);
+    const recovery = continuation && payload.adapterDelivery.seq > 1
+      ? continuation.begin(payload, plan, {
         deadline: operationDeadlineAtMs, now: Date.now, sleep: delay,
         position: () => readScrollPosition(scrollContext).y,
         height: () => viewportHeight(scrollContext),
@@ -723,6 +723,10 @@
       }
       const scrollLimit = plan.scrolls - (recovery?.trace.adjustments ?? 0);
       for (let index = 0; index <= scrollLimit; index += 1) {
+        if (payload.signal?.aborted) {
+          scrollStopReason = "cancelled";
+          break;
+        }
         if (delivery && !recovery && Date.now() >= delivery.deadline && index === 0) {
           throw new Error("Adapter time allowance expired before the first snapshot.");
         }
@@ -815,10 +819,17 @@
           scrollStopReason = "adapter_exhausted";
           break;
         }
+        const stop = captureStepStop(strategy, {
+          index, scrollLimit, performedScrolls, discovered: snapshot.newCandidateCount,
+          retained: snapshot.blocks.length, targeted: Boolean(payload.targetUrl),
+        }, operationDeadlineAtMs, payload.signal);
+        if (stop) {
+          scrollStopReason = stop;
+          break;
+        }
         if (index >= scrollLimit) {
-          if (source === "x" && capturePolicy.xUnseenAhead === true && delivery && plan.restoreScroll &&
-              !payload.targetUrl && performedScrolls > 0 &&
-              delivery.discovered > 0 && snapshot.blocks.some(b => b.platformId || b.permalink) &&
+          if (capturePolicy.xUnseenAhead === true && delivery && plan.restoreScroll && !payload.targetUrl &&
+              strategy.shouldProbeAhead?.({ performedScrolls, discovered: delivery.discovered, blocks: snapshot.blocks }) &&
               Date.now() < operationDeadlineAtMs && sourceMatchesPage(source)) {
             try {
               unseenAhead = sourceAdapters.get(source).unseenAhead({
@@ -830,28 +841,23 @@
               unseenAhead = undefined;
             }
           }
-          if (delivery && source === "instagram" && !internalFeed) {
-            const instagram = sourceAdapters.get(source);
-            const inspect = () => instagram.hasUnseenNextCandidate({
-              root: scrollContext, candidates: discoverSourceCandidates(source).candidates, seen: delivery.seen,
+          if (delivery && strategy.inspectFrontier && !internalFeed) {
+            const route = window.location.href;
+            continuationReady = await strategy.inspectFrontier({
+              root: scrollContext, discover: () => discoverSourceCandidates(source).candidates, seen: delivery.seen,
+              advanced: performedScrolls > 0 && snapshot.newCandidateCount > 0,
+              allowWait: capturePolicy.discoveryTrialSource === source && plan.restoreScroll &&
+                !plan.continuation && !payload.targetUrl,
+              now: Date.now, deadline: operationDeadlineAtMs,
+              sleep: async requestedMs => {
+                const before = Date.now();
+                if (before + requestedMs >= operationDeadlineAtMs || payload.signal?.aborted) return;
+                await delay(requestedMs);
+                instagramLateMount = { requestedMs, elapsedMs: Math.max(0, Date.now() - before) };
+              },
+              valid: () => !payload.signal?.aborted && window.location.href === route && sourceMatchesPage(source) &&
+                getScrollContext(source) === scrollContext && !delivery.full(),
             });
-            const advanced = performedScrolls > 0 && snapshot.newCandidateCount > 0;
-            continuationReady = advanced && inspect();
-            if (advanced && !continuationReady && capturePolicy.discoveryTrialSource === source &&
-                plan.restoreScroll && !plan.continuation && !payload.targetUrl && window.location.pathname === "/") {
-              const route = window.location.href;
-              continuationReady = await instagram.waitForNextCandidate({
-                now: Date.now, inspect, deadline: operationDeadlineAtMs,
-                sleep: async requestedMs => {
-                  const before = Date.now();
-                  await delay(requestedMs);
-                  instagramLateMount = { requestedMs, elapsedMs: Math.max(0, Date.now() - before) };
-                },
-                valid: () => window.location.href === route && sourceMatchesPage(source) &&
-                  getScrollContext(source) === scrollContext && !delivery.full(),
-                loading: () => Boolean(document.querySelector('main [aria-busy="true"], main [role="progressbar"]')),
-              });
-            }
           }
           break;
         }
@@ -867,20 +873,15 @@
         const scrollStepMultiplier = captureTuning.scrollStepMultiplier ?? 1;
         const step = Math.max(320, viewportHeight(scrollContext) * plan.scrollFraction * scrollStepMultiplier);
         if (canContinue && index > 0 && index === scrollLimit - 1 &&
-            adapter.assessFinalScroll && captureTuning.scrollStrategy !== "next_candidate") {
-          const repeated = capturePolicy.linkedInRepeatedFrontier === true && recovery &&
-            delivery.discovered === 0 && recovery.repeatedFrontier(snapshot);
-          linkedInScrollDecision = adapter.assessFinalScroll({
-            repeated,
+            continuation.finalScroll && captureTuning.scrollStrategy !== "next_candidate") {
+          const decision = continuation.finalScroll({
+            allowRepeat: capturePolicy.linkedInRepeatedFrontier === true, recovery, discovered: delivery.discovered,
             snapshot, root: scrollContext, step, history: snapshotPlan.recoveryHistory,
             discover: () => discoverSourceCandidates(source).candidates,
           });
-          if (linkedInScrollDecision === "repeated_frontier") {
-            scrollStopReason = "repeated_frontier";
-            break;
-          }
-          if (linkedInScrollDecision === "same_card") {
-            scrollStopReason = "covered_by_captured_card";
+          linkedInScrollDecision = decision.decision;
+          if (decision.stop) {
+            scrollStopReason = decision.stop;
             break;
           }
         }
@@ -994,9 +995,9 @@
     const replyReport = xReplyDiagnostics?.createReport();
     let detailDiagnostics = null;
     if (source === "x") {
-      const detailId = payload.mode === "capture_single_post" ? xRecaptureStatusID(payload.targetUrl) : null;
+      const detailId = payload.mode === "capture_single_post" ? strategy.recapture?.id(payload.targetUrl) : null;
       let detailReply = null;
-      if (detailId && xRecaptureStatusID(window.location.href) === detailId) {
+      if (detailId && strategy.recapture.id(window.location.href) === detailId) {
         const early = globalThis.AkuXDetailDocumentReply?.lookup(detailId);
         const current = capturePrimitives.xDetailReplyTarget(document, detailId);
         detailDiagnostics = { documentStart: globalThis.AkuXDetailDocumentReply?.diagnostics() ?? null,
@@ -1044,11 +1045,11 @@
     );
     const lastSnapshot = snapshots.at(-1);
     const frontierAnchorKeys = (lastSnapshot?.blocks ?? [])
-      .filter(block => !delivery || linkedInDelivery || block.platformId || block.permalink)
+      .filter(block => !delivery || continuation || block.platformId || block.permalink)
       .map(blockIdentity).filter(Boolean).slice(0, 20);
     if (canContinue && !delivery.full() && performedScrolls > 0 && scrollStopReason === "budget_exhausted" &&
         lastSnapshot?.newCandidateCount > 0 && frontierAnchorKeys.length) {
-      globalThis.AkuLinkedInContinuation.remember(payload, snapshots, window.location.href, scrollContext,
+      continuation.remember(payload, snapshots, window.location.href, scrollContext,
         blockIdentity, recovery?.history);
     }
     const finalScrollY = Math.round(readScrollPosition(scrollContext).y);
@@ -1281,6 +1282,20 @@
   }
 
   // Round boundaries on one monotonic clock so nested spans cannot double count.
+  // Strategies can shorten a command. Only the controller may schedule interactions.
+  function captureStepStop(adapter, facts, deadline, signal) {
+    if (signal?.aborted) return "cancelled";
+    if (Date.now() >= deadline) return "deadline";
+    if (!adapter.nextCaptureStep) return null;
+    const action = adapter.nextCaptureStep(Object.freeze(facts));
+    if (signal?.aborted) return "cancelled";
+    if (Date.now() >= deadline) return "deadline";
+    if (action === "continue") return null;
+    if (action === "stop") return "source_stop";
+    if (action === "partial") return "source_partial";
+    return "action_denied";
+  }
+
   function linkedInCaptureTiming(startedAt) {
     const elapsed = () => Math.round(performance.now() - startedAt);
     const snapshots = [];
@@ -1362,17 +1377,19 @@
     const capturedAt = new Date().toISOString();
     const adapter = sourceAdapters.get(source);
     const recaptureTarget = payload.recaptureTarget ?? null;
-    const targetId = recaptureTarget === null ? null : xRecaptureStatusID(recaptureTarget);
+    const targetId = recaptureTarget === null ? null : adapter.recapture.id(recaptureTarget);
+    const selectTarget = candidates => adapter.recapture.select(adapter, candidates, targetId,
+      element => isVisibleInViewport(element, scrollContext));
     let discovery = discoverSourceCandidates(source);
     let targetSelection = recaptureTarget === null ? null
-      : selectXRecaptureCandidate(adapter, discovery.candidates, targetId, scrollContext);
+      : selectTarget(discovery.candidates);
     const settleMs = payload.qualityRetrySettleMs;
     if (targetSelection?.diagnostics.outcome === "target_not_identified" &&
         payload.qualityRetryBudget > 0 && Date.now() + settleMs < operationDeadlineAtMs) {
       await delay(settleMs);
       assertNoXAccessChallenge(source);
       discovery = discoverSourceCandidates(source);
-      targetSelection = selectXRecaptureCandidate(adapter, discovery.candidates, targetId, scrollContext);
+      targetSelection = selectTarget(discovery.candidates);
       targetSelection.diagnostics.rescanned = true;
     }
     const selectorCandidates = discovery.candidates;
@@ -1433,9 +1450,10 @@
         identityRejections[reason] = (identityRejections[reason] ?? 0) + 1;
         continue;
       }
-      if (source === "instagram" && status !== "identified") continue;
-      const matchesCapture = source === "instagram" || (source === "facebook" && initialIdentity?.id)
-        ? adapter.mediaAcquisition.createOwnerGuard(container, initialIdentity.id) : null;
+      const ownership = adapter.ownership;
+      const pin = ownership?.capture === "pin" || (ownership?.capture === "pin_if_known" && initialIdentity?.id);
+      if (pin && status !== "identified") continue;
+      const matchesCapture = pin ? adapter.mediaAcquisition.createOwnerGuard(container, initialIdentity.id) : null;
       const expansion = await expandSourceContent(container, source, operationDeadlineAtMs);
       let block;
       let captureQuality;
@@ -1458,8 +1476,11 @@
           expansion,
           capturedAt,
         );
-        const firstRejection = targetSelection ? xRecaptureBlockRejection(block, targetId) : null;
-        if (!block || firstRejection || (matchesCapture && block.platformId !== initialIdentity.id)) {
+        const firstRejection = targetSelection ? adapter.recapture.reject(block, targetId) : null;
+        const ownerDecision = initialIdentity?.id && ownership?.assess({
+          role: "primary", postId: block?.platformId, expectedPostId: initialIdentity.id, provenance: "dom",
+        });
+        if (!block || firstRejection || (ownerDecision && ownerDecision.status !== "verified")) {
           if (targetSelection) targetSelection.diagnostics.outcome = firstRejection;
           continue;
         }
@@ -1467,7 +1488,7 @@
         let mediaEvidence = observeMedia();
         let qualityAttempt = 0;
         const assess = remaining => evaluateBlockQuality(container, source, block, candidateKey,
-          qualityAttempt, remaining, mediaEvidence, matchesCapture ? deferredQualityFacts : null);
+          qualityAttempt, remaining, mediaEvidence, matchesCapture || structuredMediaRuntime ? deferredQualityFacts : null);
         captureQuality = assess(retryBudget - qualityAttempt);
         while (
           captureQuality.verdict === "retryable" &&
@@ -1523,8 +1544,11 @@
             expansion,
             capturedAt,
           );
-          if (!block || targetSelection && xRecaptureBlockRejection(block, targetId)) break;
-          if ((mediaEvidence && block.platformId !== mediaEvidence.candidateId) ||
+          if (!block || targetSelection && adapter.recapture.reject(block, targetId)) break;
+          const changedOwner = ownership && recoveryOwnerId && ownership.assess({
+            role: "primary", postId: block.platformId, expectedPostId: recoveryOwnerId, provenance: "retry",
+          }).status !== "verified";
+          if (changedOwner || (mediaEvidence && block.platformId !== mediaEvidence.candidateId) ||
               (typeof adapter.mediaAcquisition.isComplete === "function" &&
                 (!recoveryOwnerId || block.platformId !== recoveryOwnerId))) {
             mediaRecovery = null;
@@ -1544,7 +1568,7 @@
           mediaEvidence = observeMedia();
           captureQuality = assess(retryBudget - qualityAttempt);
         }
-        const rejection = targetSelection ? xRecaptureBlockRejection(block, targetId) : null;
+        const rejection = targetSelection ? adapter.recapture.reject(block, targetId) : null;
         if (!block || rejection) {
           if (targetSelection) targetSelection.diagnostics.outcome = rejection;
           continue;
@@ -1570,7 +1594,8 @@
             extractPrimary: () => block.media,
             delay,
           });
-          if ((mediaEvidence || matchesCapture) && mediaRecovery.media.length > 0) {
+          const ownedResult = block.platformId && adapter.mediaAcquisition.createOwnerGuard?.(container, block.platformId)();
+          if ((mediaEvidence || matchesCapture || ownedResult) && mediaRecovery.media.length > 0) {
             block.media = mediaRecovery.media;
             if (block.media.some((entry) => entry.kind === "video")) block.contentKind = "video";
             captureQuality = assess(0);
@@ -1628,69 +1653,11 @@
   }
 
   function candidateVisible(adapter, element, scrollContext) {
-    if (adapter.source === "instagram" && scrollContext !== window &&
+    if (adapter.internalFeedScroll && scrollContext !== window &&
         (!scrollContext.contains(element) || !isVisibleInViewport(element, window))) return false;
     return adapter.isCandidateVisible
       ? adapter.isCandidateVisible(element, node => isVisibleInViewport(node, scrollContext))
       : isVisibleInViewport(element, scrollContext);
-  }
-
-  function selectXRecaptureCandidate(adapter, candidates, targetId, scrollContext) {
-    const maxCandidates = 64;
-    const diagnostics = {
-      outcome: "target_not_identified", scannedCount: 0, missingIdentityCount: 0,
-      conflictingIdentityCount: 0, targetMatchCount: 0, visibleTargetMatchCount: 0,
-      scanBounded: candidates.length > maxCandidates, rescanned: false,
-    };
-    if (!targetId || xRecaptureStatusID(window.location.href) !== targetId) {
-      diagnostics.outcome = targetId ? "target_route_mismatch" : "invalid_target";
-      return { container: null, diagnostics };
-    }
-    let container = null;
-    for (const candidate of candidates.slice(0, maxCandidates)) {
-      diagnostics.scannedCount++;
-      const identity = adapter.resolveIdentity?.(candidate, adapter.findQuotedRoot?.(candidate) ?? null);
-      const candidateId = identity?.status === "identified" ? xRecaptureStatusID(identity.permalink) : null;
-      if (identity?.status === "conflicting") {
-        diagnostics.conflictingIdentityCount++;
-      } else if (!candidateId) {
-        diagnostics.missingIdentityCount++;
-      } else if (candidateId === targetId) {
-        diagnostics.targetMatchCount++;
-        if (isVisibleInViewport(candidate, scrollContext)) {
-          diagnostics.visibleTargetMatchCount++;
-          container = candidate;
-        }
-      }
-    }
-    if (diagnostics.visibleTargetMatchCount > 1) {
-      diagnostics.outcome = "ambiguous_target";
-      container = null;
-    } else if (container) {
-      diagnostics.outcome = "target_selected";
-    } else if (diagnostics.targetMatchCount > 0) {
-      diagnostics.outcome = "target_not_visible";
-    }
-    return { container, diagnostics };
-  }
-
-  function xRecaptureBlockRejection(block, targetId) {
-    if (xRecaptureStatusID(window.location.href) !== targetId) return "target_route_mismatch";
-    if (!block) return "target_extraction_empty";
-    if (block.platformId !== `x:status:${targetId}` || xRecaptureStatusID(block.permalink) !== targetId) {
-      return "target_identity_changed";
-    }
-    return null;
-  }
-
-  function xRecaptureStatusID(value) {
-    try {
-      const url = new URL(value);
-      if (url.origin !== "https://x.com" || url.username || url.password) return null;
-      return /^\/(?:[\w]{1,15}|i\/web)\/status\/(\d{5,30})(?:\/|$)/i.exec(url.pathname)?.[1] ?? null;
-    } catch {
-      return null;
-    }
   }
 
   function assertNoXAccessChallenge(source) {
@@ -1759,36 +1726,12 @@
     factsByBlock = null,
   ) {
     const adapter = sourceAdapters.get(source);
-    const selectors = adapter.qualitySelectors ?? {};
-    const quotedRoot = adapter.findQuotedRoot?.(container) ?? null;
     const saved = factsByBlock?.get(block);
-    const facts = saved ?? (["x", "linkedin"].includes(source) ? qualityPolicy.observeCandidateFacts({
+    let facts = saved ?? qualityPolicy.observeCandidateFacts({
       container, adapter, candidate: block, mediaEvidence,
-    }) : {
-      contentRootDetected: selectorDetectedOutside(container, selectors.content, quotedRoot),
-      authorRootDetected: selectorDetectedOutside(container, selectors.author, quotedRoot),
-      primaryAvatarRootDetected: selectorDetectedOutside(container, selectors.avatar, quotedRoot),
-      mediaRootDetected: mediaEvidence
-        ? mediaEvidence.signal === "owned"
-        : hasPotentialMediaRoot(container, source, quotedRoot),
-      mediaEvidence,
-      mediaPlaybackMissing: typeof adapter.mediaAcquisition.isComplete === "function" &&
-        !adapter.mediaAcquisition.isComplete(block.media, { contentKind: block.contentKind,
-          expectedKinds: mediaEvidence?.expectedKinds ?? adapter.mediaAcquisition.detectExpectedKinds(container, {
-            excludeRoot: quotedRoot, uniqueElements,
-          }) }),
-      timestampSignalDetected:
-        selectorDetectedOutside(container, selectors.timestamp, quotedRoot) ||
-        Boolean(block.presentation?.timestampText),
-      publishedAtNotExposed:
-        block.presentation?.timestampSource === "not_exposed_promoted" ||
-        block.presentation?.timestampAvailability === "not_exposed_promoted",
-      stableTextIdentity: compactText(block.text).length >= 40,
     });
-    if (saved && source === "facebook") {
-      facts.mediaPlaybackMissing = !adapter.mediaAcquisition.isComplete(block.media, {
-        contentKind: block.contentKind, expectedKinds: block.mediaRecovery?.expectedKinds,
-      });
+    if (saved && typeof adapter.mediaAcquisition.isComplete === "function") {
+      facts = qualityPolicy.terminalFacts(adapter, block, saved, block.mediaRecovery?.expectedKinds);
     }
     factsByBlock?.set(block, facts);
     const quality = qualityPolicy.evaluateCandidate({
@@ -1808,7 +1751,12 @@
   }
 
   function enrichSnapshots(source, snapshots, runtime) {
-    const lookup = candidateId => runtime.lookup?.(candidateId) ?? [];
+    const lookup = candidateId => {
+      const ownership = sourceAdapters.get(source).ownership;
+      const claim = ownership?.assess({ role: "primary", postId: candidateId, provenance: "snapshot" });
+      if (claim && claim.status !== "verified") return [];
+      return runtime.lookup?.(candidateId) ?? [];
+    };
     return mediaPostProcessor.processSnapshots(source, snapshots, lookup, (snapshot, block) => {
       // The feed can recycle a DOM card before the deferred media arrives.
       if (!deferredQualityFacts.has(block)) return;
@@ -1849,32 +1797,6 @@
     return (hash >>> 0).toString(16).padStart(8, "0");
   }
 
-  function selectorDetectedOutside(container, selector, excludeRoot) {
-    if (!selector) return false;
-    return [...container.querySelectorAll(selector)].some((element) =>
-      !excludeRoot?.contains?.(element),
-    );
-  }
-
-  function hasPotentialMediaRoot(container, source, excludeRoot) {
-    const adapter = sourceAdapters.get(source);
-    if (selectorDetectedOutside(container, adapter.qualitySelectors?.media, excludeRoot)) {
-      return true;
-    }
-    for (const image of container.querySelectorAll(adapter.imageSelector ?? "img")) {
-      if (excludeRoot?.contains?.(image) || adapter.shouldSkipImage?.(image)) continue;
-      const rect = image.getBoundingClientRect();
-      if ((rect.width || image.naturalWidth) >= 180 && (rect.height || image.naturalHeight) >= 90) {
-        return true;
-      }
-    }
-    return [...container.querySelectorAll("video")].some((video) => {
-      if (excludeRoot?.contains?.(video)) return false;
-      const rect = video.getBoundingClientRect();
-      return (rect.width || video.videoWidth) >= 180 && (rect.height || video.videoHeight) >= 90;
-    });
-  }
-
   function extractBlock(
     container,
     source,
@@ -1897,7 +1819,9 @@
     const ownTimes = source === "x"
       ? [...container.querySelectorAll("time")].filter((node) => !quotedRoot?.contains(node))
       : [];
-    const legacyTime = source === "x" && quotedRoot ? ownTimes[0] : container.querySelector("time");
+    const legacyTime = source === "x" && quotedRoot ? ownTimes[0]
+      : adapter.ownsPostNode ? [...container.querySelectorAll("time")].find(node => adapter.ownsPostNode(container, node))
+      : container.querySelector("time");
     const time = sharedIdentity ? ownTimes.find((node) =>
       capturePrimitives.canonicalizeXPermalink(node.closest("a[href]")?.href) === sharedIdentity.permalink) : legacyTime;
     const postIdentity = adapter.resolvePostIdentity?.(container);
@@ -1960,41 +1884,8 @@
       textStatus: rawText.length > maxCharacters ? "truncated" : "unknown",
       expansionState: contentExpansion?.state ?? "unknown",
     });
-    if (source === "x") {
-      const primaryPermalinks = ownTimes
-        .map((candidate) => candidate.closest?.("a[href]")?.href)
-        .filter(Boolean);
-      if (directPermalink?.url) primaryPermalinks.push(directPermalink.url);
-      presentation.primaryIdentity = sharedIdentity ?? capturePrimitives.resolvePrimaryIdentity({
-        permalinks: primaryPermalinks,
-        expectedPermalink: recoveredPermalink?.url ?? directPermalink?.url ?? null,
-      });
-      const sharedPermalink = presentation.primaryIdentity.permalink;
-      presentation.identityComparison = {
-        legacyDecision: legacyPermalink ? "identified" : "missing",
-        legacyPermalink,
-        sharedDecision: presentation.primaryIdentity.status,
-        sharedPermalink,
-        agrees: Boolean(
-          legacyPermalink && presentation.primaryIdentity.status === "identified" &&
-          sharedPermalink === capturePrimitives.canonicalizeXPermalink(legacyPermalink) ||
-          !legacyPermalink && presentation.primaryIdentity.status === "missing",
-        ),
-      };
-      if (quoteEvidence?.identityConflictReason) {
-        presentation.quoteIdentity = {
-          status: "conflicting_identity", id: null, permalink: null, source: null,
-          conflictReason: quoteEvidence.identityConflictReason,
-        };
-      } else if (quotedPost) {
-        presentation.quoteIdentity = capturePrimitives.resolveQuoteIdentity({
-          primaryId: permalink?.match(/\/status\/(\d+)/)?.[1] ?? null,
-          domPermalink: quotedPost.permalink,
-          explicitQuoteIds: [],
-          bounded: false,
-        });
-      }
-    }
+    adapter.annotateIdentity?.({ presentation, ownTimes, directPermalink, sharedIdentity, recoveredPermalink,
+      legacyPermalink, quoteEvidence, quotedPost, permalink });
     const contentRoot = findContentRoot(container, source);
     const media = findMedia(container, source, { excludeRoot: quotedRoot });
     let directContext = [], replyDOM;
@@ -2133,14 +2024,16 @@
     });
     if (normalizeHttpUrl(adapterAvatar)) return normalizeHttpUrl(adapterAvatar);
     for (const selector of adapter.avatarFallbackSelectors ?? []) {
-      const image = firstOutside(container, selector, quotedRoot);
+      const image = adapter.ownsPostNode
+        ? [...container.querySelectorAll(selector)].find(node => !quotedRoot?.contains(node) && adapter.ownsPostNode(container, node))
+        : firstOutside(container, selector, quotedRoot);
       const url = normalizeHttpUrl(readImageUrl(image));
       if (url) return url;
     }
     if (adapter.avatarBackgroundSelectors?.length) {
       const avatarRoots = container.querySelectorAll(adapter.avatarBackgroundSelectors.join(", "));
       for (const avatarRoot of avatarRoots) {
-        if (quotedRoot?.contains(avatarRoot)) continue;
+        if (quotedRoot?.contains(avatarRoot) || adapter.ownsPostNode?.(container, avatarRoot) === false) continue;
         const url = renderedBackgroundUrl(avatarRoot);
         if (url) return url;
       }

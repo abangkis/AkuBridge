@@ -843,7 +843,7 @@ async function captureXRecaptureFixture(candidates, options = {}) {
   for (const [start, end] of [
     ["  async function collectBoundedObservation(", "  async function captureVisibleSnapshot("],
     ["  async function captureVisibleSnapshot(", "  function assertNoXAccessChallenge("],
-    ["  function admittedBlockKey(", "  function selectorDetectedOutside("],
+    ["  function admittedBlockKey(", "  function extractBlock("],
     ["  function discoverSourceCandidates(", "  function sourceMatchesPage("],
   ]) {
     vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);

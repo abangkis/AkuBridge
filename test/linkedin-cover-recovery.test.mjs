@@ -87,13 +87,13 @@ async function windowedCapture({ send, budget = 1, capturedBlock = persisted.blo
   });
   let source = fs.readFileSync(new URL("content-script.js", root), "utf8");
   if (legacyFallback) {
-    // Revert only the quality fallback in memory to prove this fixture detects the original miss.
-    source = source.replace('["x", "linkedin"].includes(source) ? qualityPolicy.observeCandidateFacts',
-      'source === "x" ? qualityPolicy.observeCandidateFacts');
-    const previous = source;
-    source = source.replace(/expectedKinds: mediaEvidence\?\.expectedKinds \?\? adapter\.mediaAcquisition\.detectExpectedKinds\(container, \{\s*excludeRoot: quotedRoot, uniqueElements,\s*\}\)/,
-      "expectedKinds: mediaEvidence?.expectedKinds ?? []");
-    assert.notEqual(source, previous);
+    // Simulate the former missing expected-kind fallback in the shared observer.
+    const policy = r.context.qualityPolicy;
+    r.context.qualityPolicy = { ...policy, observeCandidateFacts(input) {
+      const strategy = input.adapter.mediaAcquisition;
+      const adapter = { ...input.adapter, mediaAcquisition: { ...strategy, detectExpectedKinds: () => [] } };
+      return policy.observeCandidateFacts({ ...input, adapter });
+    } };
   }
   vm.runInContext(source.slice(source.indexOf("  async function captureVisibleSnapshot("),
     source.indexOf("  function assertNoXAccessChallenge(")), r.context);

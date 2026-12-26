@@ -33,6 +33,10 @@ function fixture() {
   });
   for (const name of ["bounded-capture-policy.js", "linkedin-continuation.js"]) vm.runInContext(read(name), context);
   context.capturePolicy = context.AkuBoundedCapturePolicy;
+  for (const name of ["source-adapter-runtime.js", "adapters/linkedin-adapter.js"]) vm.runInContext(read(name), context);
+  const linkedin = context.AkuSourceAdapters.get("linkedin");
+  context.sourceAdapters.get = source => source === "linkedin"
+    ? { ...linkedin, continuation: { ...linkedin.continuation, finalScroll: undefined } } : {};
   for (const name of ["compactText", "blockIdentity", "snapshotMatchesContinuation"]) {
     const i = source.indexOf("  function " + name + "(");
     vm.runInContext(source.slice(i, source.indexOf("\n  }", i) + 4), context);
@@ -846,4 +850,26 @@ test("X stream enforces remaining slots, anchor continuity and deadline", async 
   await assert.rejects(f.follow(() => posts, { ...payload, continuation: null }), /continuation/);
   payload.adapterDelivery.expiresAtMs = 2000;
   await assert.rejects(f.follow(() => posts, payload), /allowance/);
+});
+
+test("strategy decisions cannot extend scroll permission or bypass cancellation", async () => {
+  for (const [action, reason] of [["stop", "source_stop"], ["partial", "source_partial"], ["click", "action_denied"],
+    ["continue", "budget_exhausted"], ["cancel", "cancelled"]]) {
+    const f = fixture();
+    const signal = { aborted: false };
+    f.context.sourceAdapters.get = () => ({
+      nextCaptureStep(facts) {
+        assert.ok(Object.isFrozen(facts));
+        if (action === "cancel") signal.aborted = true;
+        return action;
+      },
+    });
+    const result = await f.context.collectBoundedObservation({ ...f.payload, signal });
+    assert.equal(result.coverage.scrollStopReason, reason);
+    assert.equal(result.coverage.performedScrolls, action === "continue" ? 1 : 0);
+    assert.equal(result.snapshots[0].blocks.length, 1);
+    assert.equal(f.y(), 0);
+  }
+  const f = fixture();
+  assert.equal(f.context.captureStepStop({ nextCaptureStep: () => "continue" }, {}, 1000), "deadline");
 });

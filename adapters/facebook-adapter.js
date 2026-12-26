@@ -37,6 +37,10 @@
     platformIdFromCandidates: facebookPlatformIdFromCandidates,
     resolvePostIdentity: facebookPostIdentity,
     ownsPostNode: ownsFacebookNode,
+    ownership: {
+      roles: ["primary","asset","comment","repost"],
+      capture: "pin_if_known",
+    },
     qualityProfile: "social-post-v2",
     evidenceProfile: Object.freeze({
       contentFamily: "feed_post",

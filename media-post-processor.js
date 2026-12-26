@@ -48,19 +48,21 @@
           counters.rejected += 1;
           continue;
         }
-        put(candidateId, media);
+        put(candidateId, media, candidate.complete === true && media.length === candidate.media.length);
         acceptedCandidateCount += 1;
       }
       return acceptedCandidateCount;
     }
 
-    function put(candidateId, media) {
+    function put(candidateId, media, complete) {
       purgeExpired();
+      const previous = entries.get(candidateId);
+      const expiresAtMs = now() + ttlMs;
+      const fresh = media.map(value => ({ value: Object.freeze({ ...value }), expiresAtMs }));
+      const slots = previous && !complete && options.refreshSubset
+        ? options.refreshSubset(previous, fresh) : fresh;
       entries.delete(candidateId);
-      entries.set(candidateId, {
-        expiresAtMs: now() + ttlMs,
-        media: media.map((value) => Object.freeze({ ...value })),
-      });
+      entries.set(candidateId, slots.slice(0, maxMediaPerCandidate));
       counters.accepted += 1;
       while (entries.size > maxCandidates) {
         entries.delete(entries.keys().next().value);
@@ -76,7 +78,7 @@
       if (!entry) return [];
       entries.delete(normalized);
       entries.set(normalized, entry);
-      return entry.media.map((value) => Object.freeze({ ...value }));
+      return entry.map(slot => slot.value);
     }
 
     function lookupContainer(container) {
@@ -86,7 +88,12 @@
     function purgeExpired() {
       const current = now();
       for (const [candidateId, entry] of entries) {
-        if (entry.expiresAtMs > current) continue;
+        if (entry.every(slot => slot.expiresAtMs > current)) continue;
+        const live = entry.filter(slot => slot.expiresAtMs > current);
+        if (live.length) {
+          entries.set(candidateId, live);
+          continue;
+        }
         entries.delete(candidateId);
         counters.expired += 1;
       }
@@ -121,29 +128,25 @@
       return Object.freeze({ media: primary, enrichedCount: 0, structuredCount: 0 });
     }
 
-    const unusedPrimary = new Set(primary);
+    const pair = globalThis.AkuSourceAdapters?.get?.(source)?.ownership?.mediaPairs;
+    const matches = (a, b) => sameMediaAsset(a, b, source);
     const combined = [];
     let enrichedCount = 0;
-    const primaryVideos = primary.filter((value) => value.kind === "video");
-    const structuredVideos = structured.filter((value) => value.kind === "video");
+    // A single video in each partial observation can still refer to different slides.
 
     // Structured carousel evidence carries the source order. Walk it first and
     // enrich matching DOM media in place so partially rendered neighboring
     // slides cannot move ahead of the actual first slide.
-    for (const structuredValue of structured) {
-      const match = primary.find((primaryValue) => (
-        unusedPrimary.has(primaryValue) &&
-        (primaryValue.videoBinding ? primaryValue.videoBinding === structuredValue.videoBinding : (
-          sameMediaAsset(primaryValue, structuredValue, source) ||
-          source !== "x" && primaryValue.kind === "video" && structuredValue.kind === "video" &&
-            primaryVideos.length === 1 && structuredVideos.length === 1
-        ))
-      ));
+    const pairs = pair ? pair(primary, structured, matches) : legacyPairs(primary, structured, matches);
+    for (const [match, structuredValue] of pairs) {
+      if (!structuredValue) {
+        combined.push(match);
+        continue;
+      }
       if (!match) {
         combined.push(structuredValue);
         continue;
       }
-      unusedPrimary.delete(match);
       if (source === "instagram" && match.playbackMode === "inline" && structuredValue.playbackMode === "native") {
         // A bound poster cannot confer its identity on an unverified DOM stream.
         combined.push(match);
@@ -172,9 +175,6 @@
       if (materiallyEnriched) enrichedCount += 1;
     }
 
-    for (const value of primary) {
-      if (unusedPrimary.has(value)) combined.push(value);
-    }
     const media = capturePolicy.normalizeMediaCandidates(source, combined);
     // Count newly recovered carousel entries as well as upgrades to existing media.
     if (source === "instagram" && primary.length) {
@@ -184,14 +184,14 @@
   }
 
   function withPlaybackStatus(source, media, audit) {
-    if (source === "linkedin" || source === "facebook") {
-      const strategy = globalThis.AkuSourceAdapters?.get?.(source)?.mediaAcquisition;
+    const strategy = globalThis.AkuSourceAdapters?.get?.(source)?.mediaAcquisition;
+    if (typeof strategy?.isComplete === "function") {
       const expectedKinds = audit.expectedKinds ?? [];
-      if (strategy?.isComplete && !strategy.isComplete(media, { expectedKinds })) {
+      if (!strategy.isComplete(media, { expectedKinds })) {
         return { ...audit, outcome: "unresolved", limitation: "video_stream_not_resolved",
           trace: [...new Set([...(audit.trace ?? []).filter(stage => !stage.endsWith("_complete")), "video_stream_not_resolved"])] };
       }
-      if (strategy?.isComplete && audit.outcome === "unresolved" && expectedKinds.includes("video")) {
+      if (audit.limitation === "video_stream_not_resolved" && media.some(entry => entry.kind === "video")) {
         return { ...audit, outcome: "recovered", limitation: "",
           trace: (audit.trace ?? []).filter(stage => stage !== "video_stream_not_resolved") };
       }
@@ -259,7 +259,7 @@
           postProcessorVersion: runtimeRevision,
           outcome: recoveredCount > 0 ? "recovered" : previousAudit.outcome,
           recoveredCount: source === "instagram" ? Math.min(block.media.length, totalRecovered) : totalRecovered,
-          ...((source === "instagram" || source === "facebook") && recoveredCount > 0 ? { limitation: "" } : {}),
+          ...(source === "instagram" && recoveredCount > 0 ? { limitation: "" } : {}),
           method: recoveredCount > 0 ? "structured_deferred" : previousAudit.method,
           acquisitionStage: recoveredCount > 0
             ? "structured_deferred"
@@ -375,6 +375,18 @@
   function deferredRequestId(value) {
     const text = typeof value === "string" ? value.trim() : "";
     return /^[a-z0-9:_-]{1,160}$/i.test(text) ? text : null;
+  }
+
+  function legacyPairs(primary, structured, matches) {
+    const unused = new Set(primary);
+    const pairs = structured.map(item => {
+      const found = primary.find(value => unused.has(value) &&
+        (value.videoBinding ? value.videoBinding === item.videoBinding : matches(value, item)));
+      unused.delete(found);
+      return [found, item];
+    });
+    for (const value of unused) pairs.push([value, undefined]);
+    return pairs;
   }
 
   function sameMediaAsset(left, right, source) {

@@ -1206,7 +1206,8 @@ async function captureWithSourceTabRecovery(command) {
   const layoutDeadline = command.type === "collect_visible" && grant?.source === "linkedin" &&
     grant.version === 2 && frame?.seq === 1 && !command.payload.targetUrl
     ? Math.min(grant.deadlineMs, frame.expiresAtMs, Date.now() + grant.browserMs - frame.usedMs) : null;
-  const videoLookup = command.type === "recapture_media" && command.payload.source === "instagram" && command.payload.videoTarget
+  const videoLookup = command.type === "recapture_media" && command.payload.videoTarget &&
+    sourceDefinition(command.payload.source)?.captureFallback?.emptyVideoTarget === true
     ? { url: command.payload.targetUrl, used: false, deadline: Date.now() + Math.min(30_000, command.payload.captureTimeoutMs ?? 30_000) }
     : null;
   const readinessScroll = command.type === "collect_visible"
@@ -1247,7 +1248,7 @@ async function captureWithSourceTabRecovery(command) {
       }
       let observation = await capturePreparedSource(command, prepared, attempt);
       if (videoLookup && !videoLookup.used && observationEvidenceBlockCount(observation) === 0) {
-        const fallback = await collectStructuredFeedFallback(prepared.tab.id, "instagram", prepared.readiness, videoLookup, prepared.lease);
+        const fallback = await collectStructuredFeedFallback(prepared.tab.id, command.payload.source, prepared.readiness, videoLookup, prepared.lease);
         if (fallback?.observation) observation = fallback.observation;
         if (fallback?.diagnostics) observation.coverage.structuredFeedFallback = fallback.diagnostics;
         if (!fallback?.observation) {

@@ -80,7 +80,10 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
       if (media.length > 0) {
         matchedMediaObjectCount += 1;
         if (requestedShortcodes.size === 0 || requestedShortcodes.has(shortcode)) {
-          mergeCandidate(shortcode, media);
+          const carousel = dataProperty(value, "carousel_media");
+          const complete = Array.isArray(carousel) && carousel.length === media.length &&
+            dataProperty(value, "carousel_media_count") === media.length;
+          mergeCandidate(shortcode, media, complete);
         }
       }
 
@@ -111,19 +114,20 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     }),
   });
 
-  function mergeCandidate(shortcode, media) {
+  function mergeCandidate(shortcode, media, complete) {
     const candidateId = `instagram:post:${shortcode}`;
-    const existing = candidates.get(candidateId)?.media ?? [];
+    if (!complete && candidates.get(candidateId)?.complete) return;
+    const existing = complete ? [] : candidates.get(candidateId)?.media ?? [];
     const merged = [];
     const mediaUrls = new Set();
     for (const entry of [...existing, ...media]) {
-      const identity = entry?.playbackUrl || entry?.url;
+      const identity = entry?.videoBinding || entry?.playbackUrl || entry?.url;
       if (!identity || mediaUrls.has(identity)) continue;
       mediaUrls.add(identity);
       merged.push(entry);
       if (merged.length >= maxMediaPerCandidate) break;
     }
-    if (merged.length > 0) candidates.set(candidateId, { candidateId, media: merged });
+    if (merged.length > 0) candidates.set(candidateId, { candidateId, media: merged, ...(complete && merged.length === media.length ? { complete: true } : {}) });
   }
 
   function canonicalInstagramPostUrl(value, shortcode) {
