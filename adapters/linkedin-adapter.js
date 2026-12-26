@@ -1124,6 +1124,7 @@
               if (container.contains(menu)) countDetail(trace, "insidePost");
               const mismatch = sidebarMismatches.get(menu);
               if (mismatch) countDetail(trace, "promotion_" + mismatch);
+              if (mismatch === "action_shape") globalThis.AkuLinkedInPromotionPolicy.countSidebarShape(menu, trace);
               const links = menu.querySelectorAll("a[href]");
               if (links.length === 1) {
                 const url = new URL(links[0].href);

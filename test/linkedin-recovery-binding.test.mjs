@@ -553,3 +553,26 @@ test("detail capture keeps the first recovery failure and cannot proceed to medi
     assert.doesNotMatch(JSON.stringify(trace), /123456789|https|Fixture|other-button/);
   }
 });
+
+test("an unfamiliar sidebar action shape stays blocking and reports only bounded categories", async () => {
+  const { trace, requests } = await embedVideo({ snapshot: true, detail: true, rejection: true, mutate(s) {
+    const nodes = Array.from({length: 28}, () => ({
+      matches: sel => sel === "a[href]" || sel === '[role="menuitem"]',
+      getAttribute: () => null, innerText: "Private fixture label",
+      href: "https://www.linkedin.com/premium/products/?secret=fixture",
+    }));
+    s.menus.push({
+      visible: true, matches: sel => sel.startsWith("div:not"),
+      closest: sel => ["main", "aside", 'main aside[aria-label="Sidebar"]'].includes(sel) ? {} : null,
+      querySelectorAll: () => nodes, querySelector: () => null,
+    });
+  } });
+  assert.equal(trace.identity.recoveryReason, "existing_menu");
+  assert.equal(trace.identity.promotion_action_shape, 1);
+  assert.equal(trace.identity.controls, 24);
+  assert.equal(trace.identity.truncatedControls, 1);
+  assert.equal(trace.identity.premiumProducts, 24);
+  assert.equal(trace.identity.otherLabel, 24);
+  assert.equal(requests.length, 0);
+  assert.doesNotMatch(JSON.stringify(trace), /Private|fixture|https|secret|123456789/);
+});
