@@ -644,3 +644,78 @@ test("changed sidebar, competing menu, dialog or stale post evidence cannot prod
     assert.equal((await s.recover()).url, null);
   }
 });
+
+test("passive probe distinguishes first rejection per link without returning labels or URLs", async () => {
+  const s = scenario();
+  const m = sidebarPair();
+  m.links[0].href = "https://www.linkedin.com/fixtures/private-123?token=confidential";
+  m.links[1].href += "?redirect=confidential";
+  m.links[1].innerText = "Private 123";
+  s.menus.push(m);
+  const facts = await s.context.AkuLinkedInPromotionPolicy.probeSidebar(() => s.container, node => node.visible);
+  assert.equal(facts.wrapper, "none");
+  assert.equal(facts.pairStable && facts.ownerStable && facts.wrapperStable && facts.separate, true);
+  assert.equal(facts.links[0].route, "unknown");
+  assert.equal(facts.links[0].rejection, "path");
+  assert.equal(facts.links[1].route, "learning");
+  assert.equal(facts.links[1].rejection, "unsafe_destination");
+  assert.equal(facts.links[1].redirect, true);
+  assert.doesNotMatch(JSON.stringify(facts), /private|123|confidential|token|fixture|https|example/i);
+  assert.equal(s.state.menuClicks, 0);
+});
+
+test("passive probe distinguishes a changed link, wrapper and owner independently", async () => {
+  for (const change of ["link", "wrapper", "owner"]) {
+    const s = scenario();
+    let owner = s.container;
+    const m = sidebarPair();
+    s.menus.push(m);
+    const pending = s.context.AkuLinkedInPromotionPolicy.probeSidebar(() => owner, node => node.visible);
+    if (change === "link") m.links[0] = { ...m.links[0] };
+    if (change === "wrapper") s.menus[0] = { ...m };
+    if (change === "owner") owner = { ...owner };
+    const facts = await pending;
+    assert.equal(facts.pairStable, change !== "link");
+    assert.equal(facts.wrapperStable, change !== "wrapper");
+    assert.equal(facts.ownerStable, change !== "owner");
+    assert.equal(s.state.menuClicks, 0);
+  }
+});
+
+test("development probe reads a pinned managed document once and always releases it", async () => {
+  const worker = fs.readFileSync(new URL("service-worker.js", root), "utf8");
+  const src = worker.slice(worker.indexOf("async function probeLinkedInSidebar("),
+    worker.indexOf("async function dispatchMediaRecapture("));
+  for (const mode of ["production", "development", "stale"]) {
+    const calls = [];
+    const context = vm.createContext({
+      BRIDGE_DEPLOYMENT: { mode: mode === "production" ? mode : "development" },
+      sourceAccessGranted: () => true, assertRecaptureTarget: () => joel.permalink,
+      async findOrOpenSourceTab(...args) {
+        calls.push("open");
+        assert.equal(args[3], "quiet");
+        assert.equal(args[6], false);
+        return { tab: { id: 2 }, ownership: "managed", closeOnExit: true, lease: { feedDocumentId: "doc" },
+          readiness: { waitMs: 42 }, restoreFocus: () => calls.push("verify") };
+      },
+      async assertTabLease(_, step) { calls.push(step); },
+      managedCaptureWindow: { release() { calls.push("release"); } },
+      chrome: { tabs: {
+        async sendMessage(id, msg, options) {
+          assert.equal(msg.type, "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE");
+          assert.equal(options.documentId, "doc");
+          calls.push("read");
+          if (mode === "stale") throw Error("secret");
+          return { sidebar: { menus: 1 } };
+        },
+        async remove(id) { assert.equal(id, 2); calls.push("remove"); },
+      } },
+    });
+    vm.runInContext(src, context);
+    const result = context.probeLinkedInSidebar({ id: "one", source: "linkedin" });
+    if (mode === "development") assert.equal((await result).waitMs, 42);
+    else await assert.rejects(result, /unavailable/);
+    assert.deepEqual(calls, mode === "production" ? [] : ["open", "before_capture", "read",
+      ...(mode === "stale" ? [] : ["after_capture"]), "verify", "remove", "release"]);
+  }
+});

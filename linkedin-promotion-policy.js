@@ -72,15 +72,101 @@
 
   // This independent sidebar is never a source of post evidence. Only known navigation
   // destinations qualify, and a new or modified link invalidates the whole exception.
-  function staticLink(node) {
-    if (!node.matches('a[href][role="menuitem"][tabindex="0"]')) return false;
+  function linkRejection(node) {
+    if (!node.matches('a[href][role="menuitem"][tabindex="0"]')) return "role";
     const label = (node.innerText || "").trim();
-    if (!label || /account|manage|settings|sign[ -]?out|log[ -]?out|akun|kelola|pengaturan|keluar/i.test(label)) return false;
+    if (!label || /account|manage|settings|sign[ -]?out|log[ -]?out|akun|kelola|pengaturan|keluar/i.test(label)) return label ? "account_label" : "empty_label";
     const url = new URL(node.href);
-    if (url.origin !== "https://www.linkedin.com" || url.username || url.password || url.hash) return false;
-    if (!/^\/(?:jobs\/|learning\/|events\/|groups\/|search\/results\/|business\/|advice\/|showcase\/|products\/|services\/|ads\/|li\/tscp\/sct(?:\/|$))/.test(url.pathname)) return false;
-    return !/account|settings|admin|manage|auth|logout|urn:li:|\/feed\/update\/|\/posts\/|redirect|returnurl|destinationurl/i
-      .test(decodeURIComponent(url.pathname + url.search));
+    if (url.origin !== "https://www.linkedin.com" || url.username || url.password || url.hash) return url.hash ? "fragment" : "origin";
+    if (!/^\/(?:jobs\/|learning\/|events\/|groups\/|search\/results\/|business\/|advice\/|showcase\/|products\/|services\/|ads\/|li\/tscp\/sct(?:\/|$))/.test(url.pathname)) return "path";
+    return /account|settings|admin|manage|auth|logout|urn:li:|\/feed\/update\/|\/posts\/|redirect|returnurl|destinationurl/i
+      .test(decodeURIComponent(url.pathname + url.search)) ? "unsafe_destination" : null;
+  }
+
+  function staticLink(node) {
+    return linkRejection(node) === null;
+  }
+
+  // This taxonomy is diagnostic only. Never emit a path segment, query key or label.
+  function routeCategory(url) {
+    if (!url) return "invalid";
+    if (url.origin !== "https://www.linkedin.com" || url.username || url.password) return "external";
+    const path = url.pathname.toLowerCase();
+    if (path === "/") return url.hash ? "root_fragment" : url.search ? "root_query" : "root";
+    if (/^\/li\/tscp\/sct(?:\/|$)/.test(path)) return "sponsored";
+    if (/^\/(?:redir|redirect|adredirect|slink|li\/(?:track|tscp)|safety\/go)(?:\/|$)/.test(path)) return "redirect";
+    if (/^\/(?:login|logout|authwall|checkpoint|uas|signup|psettings|mypreferences|mysettings|settings|account|accounts|me|manage|admin|notifications|messaging|mynetwork)(?:\/|$)/.test(path)) return "account";
+    if (/^\/(?:in|school|company|pub|people)(?:\/|$)/.test(path)) return "profile";
+    if (/^\/(?:feed|posts|pulse|news|video|newsletter|newsletters|comm|embed|preload)(?:\/|$)/.test(path)) return "content";
+    if (/^\/(?:help|legal|accessibility|about|safety|transparency)(?:\/|$)/.test(path)) return "footer";
+    const first = path.split("/", 2)[1];
+    for (const category of ["jobs", "learning", "events", "groups", "search", "business", "advice",
+      "showcase", "products", "services", "ads", "advertising", "ad", "ad-library", "campaignmanager",
+      "sales", "talent", "premium", "li", "company-beta", "dashboard", "my-items", "games", "today",
+      "recommendations", "skills", "marketplace", "directory", "home", "hiring", "recruiter", "voyager",
+      "flagship-web", "opportunities", "post-a-job", "job-posting", "enterprise", "marketing", "content-hub"]) {
+      if (first === category) return category;
+    }
+    if (/^\/(?:ad[-_]|ads|advert|sponsor|promot)/.test(path)) return "advertising_family";
+    if (/^\/(?:job|career|hire|recruit)/.test(path)) return "employment_family";
+    return "unknown";
+  }
+
+  function describeLink(node) {
+    let url = null;
+    try { if (node.matches("a[href]")) url = new URL(node.href); } catch { /* invalid */ }
+    let rejection = "malformed";
+    try { rejection = linkRejection(node) ?? "none"; } catch { /* keep closed */ }
+    const flags = {
+      role: node.matches('a[href][role="menuitem"][tabindex="0"]'),
+      query: !!url?.search, fragment: !!url?.hash, slash: !!url?.pathname.endsWith("/"),
+      depth: Math.min(6, url?.pathname.split("/").filter(Boolean).length ?? 0),
+      redirect: /(?:redirect|returnurl|destination|[?&](?:url|target|next|continue|dest|link|to)=|https?(?:%3a|:))/i.test(url?.search ?? ""),
+      account: /account|settings|admin|manage|auth|logout|sign[ -]?out|akun|kelola|pengaturan|keluar/i.test(
+        [node.innerText, node.getAttribute("aria-label"), url?.pathname, url?.search].join(" ")),
+      post: /urn(?::|%3a)li|\/feed\/update\/|\/posts\//i.test((url?.pathname ?? "") + (url?.search ?? "")),
+    };
+    return { route: routeCategory(url), rejection, ...flags };
+  }
+
+  async function probeSidebar(owner, visible) {
+    const dialog = '[role="dialog"], [data-test-modal], .artdeco-modal';
+    const sample = () => {
+      const container = owner();
+      const menus = [...document.querySelectorAll('[role="menu"]')].filter(node =>
+        visible(node) && sidebarPromotionMismatch(node, dialog));
+      const candidates = menus.filter(node => node.closest('main aside[aria-label="Sidebar"]'));
+      const menu = candidates.length === 1 ? candidates[0] : null;
+      const aside = menu?.closest('main aside[aria-label="Sidebar"]');
+      const controls = menu?.querySelectorAll(actionSelector) ?? [];
+      const nodes = Array.prototype.slice.call(controls, 0, 2);
+      const separate = !!(aside && container && !aside.contains(container) && !container.contains(aside));
+      const wrapper = !menu ? "ambiguous_or_missing" : !menu.isConnected ? "detached"
+        : sidebarPromotionMismatch(menu, dialog) !== "action_shape" ? "unexpected_wrapper"
+        : menu.matches('[aria-expanded], [aria-haspopup], [tabindex], [aria-label]') ? "named_or_focusable"
+        : menu.querySelector('[aria-expanded], [aria-controls], [aria-owns], [aria-haspopup], [popovertarget], iframe, [onclick]') ? "interactive"
+        : menu.contains(document.activeElement) ? "focused" : !container ? "owner_missing" : !separate ? "overlap"
+        : controls.length !== 2 ? "control_count" : "none";
+      const facts = {
+        wrapper, separate, menus: Math.min(8, menus.length), controls: Math.min(8, controls.length),
+        dialog: [...document.querySelectorAll(dialog)].some(node => visible(node)), links: nodes.map(describeLink),
+      };
+      return { facts, menu, aside, container, nodes,
+        values: nodes.map(node => [node.href, node.innerText, node.getAttribute("aria-label")]) };
+    };
+    const a = sample();
+    await new Promise(resolve => setTimeout(resolve, 160));
+    const b = sample();
+    const links = a.facts.links.map((link, i) => ({ ...link,
+      stable: a.nodes[i] === b.nodes[i] && a.values[i].every((value, k) => value === b.values[i][k]) &&
+        JSON.stringify(link) === JSON.stringify(b.facts.links[i]),
+    }));
+    return { ...a.facts, links,
+      ownerStable: !!a.container && a.container === b.container,
+      wrapperStable: !!a.menu && a.menu === b.menu && a.aside === b.aside &&
+        a.facts.wrapper === b.facts.wrapper && a.facts.menus === b.facts.menus && a.facts.dialog === b.facts.dialog,
+      pairStable: a.facts.controls === 2 && b.facts.controls === 2 && links.every(link => link.stable),
+    };
   }
 
   function pinDetailSidebar(menu, container, dialogSelector) {
@@ -134,5 +220,5 @@
     }
   }
 
-  globalThis.AkuLinkedInPromotionPolicy = Object.freeze({ sidebarPromotionMismatch, countSidebarShape, pinDetailSidebar });
+  globalThis.AkuLinkedInPromotionPolicy = Object.freeze({ sidebarPromotionMismatch, countSidebarShape, pinDetailSidebar, probeSidebar });
 })();

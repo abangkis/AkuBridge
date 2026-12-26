@@ -242,6 +242,7 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
     if (a.hostOnly === true) return { retired: { hostOnly: true } };
     return { retired: await managedCaptureWindow.closeBackgroundTabsForHandoff(c.tabId) };
   },
+  probe_linkedin_sidebar: a => reloadCoordinator.run(() => probeLinkedInSidebar(a)),
   media_recapture: async (a, c) => reloadCoordinator.run(async () => ({ recapture: await dispatchMediaRecapture({ ...a, endpoint: c.endpoint, token: c.token }) })),
   media_evidence: async (a) => ({ evidence: await xMediaEvidenceStore.lookup(a.candidateIds) }),
   dispatch: async (a, c) => {
@@ -1150,6 +1151,39 @@ async function releaseCaptureSurfaceWithTelemetry(message) {
     ).catch(() => undefined);
   }
   return outcome;
+}
+
+// This development action borrows only the managed tab and readiness checks.
+// It never dispatches a capture, claims a job or invokes permalink recovery.
+async function probeLinkedInSidebar(action) {
+  if (BRIDGE_DEPLOYMENT.mode !== "development" || !action.id || action.source !== "linkedin" ||
+      !await sourceAccessGranted(chrome, "linkedin")) throw new Error("Sidebar probe unavailable.");
+  const target = assertRecaptureTarget("linkedin", action.url);
+  let prepared;
+  try {
+    prepared = await findOrOpenSourceTab("linkedin", "recapture_media", true, "quiet", action.id, target, false, 18000);
+    const lease = prepared.lease;
+    if (prepared.ownership !== "managed" || !prepared.closeOnExit || !lease?.feedDocumentId ||
+        prepared.captureVisibilityMode === "managed_window_foreground") throw new Error();
+    await assertTabLease(lease, "before_capture");
+    const response = await chrome.tabs.sendMessage(prepared.tab.id, {
+      type: "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE", target, boundUrl: lease.boundUrl,
+    }, { documentId: lease.feedDocumentId });
+    await assertTabLease(lease, "after_capture");
+    if (!response?.sidebar) throw new Error();
+    return { sidebar: response.sidebar, waitMs: prepared.readiness?.waitMs ?? null };
+  } catch {
+    throw new Error("LinkedIn sidebar observation unavailable.");
+  } finally {
+    try {
+      if (prepared) {
+        try { await prepared.restoreFocus(); }
+        finally { await chrome.tabs.remove(prepared.tab.id); }
+      }
+    } finally {
+      await managedCaptureWindow.release(action.id);
+    }
+  }
 }
 
 async function dispatchMediaRecapture(message) {
