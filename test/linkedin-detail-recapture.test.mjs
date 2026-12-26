@@ -268,6 +268,41 @@ test("detail ownership expires on route, wrapper or live marker changes", () => 
   }
 });
 
+test("detail identity diagnostics distinguish v202 failures without copying post values", () => {
+  for (const [block, reason] of [
+    [null, "block_missing"], [{}, "permalink_missing"], [{ permalink: target }, "id_missing"],
+    [{ platformId: "linkedin:ugcpost:987654321", permalink: target }, "id_mismatch"],
+    [{ platformId: key, permalink: target.replace(urn, foreign) }, "permalink_mismatch"],
+    [{ platformId: key, permalink: target }, null],
+  ]) {
+    const f = fixture();
+    const selected = f.adapter.recapture.select(f.adapter, [f.add(urn)], key, () => true);
+    const trace = selected.diagnostics;
+    assert.equal(f.adapter.recapture.reject(block, key), reason ? "target_identity_mismatch" : null);
+    if (reason) {
+      selected.recordRejection("initial", block);
+      selected.recordRejection("revalidation", null);
+      assert.equal(trace.identity.reason, reason);
+      assert.equal(trace.identity.phase, "initial");
+      assert.equal(trace.identity.checkFailures, 2);
+    } else assert.equal(trace.identity, undefined);
+    assert.doesNotMatch(JSON.stringify(trace), /https|Fixture|urn:|123456789|987654321/);
+  }
+});
+
+test("detail separates changed route, invalid proof, document and late identity loss", () => {
+  for (const reason of ["route_changed", "proof_invalid", "document_changed", "id_missing"]) {
+    const f = fixture();
+    const item = f.add();
+    const selected = f.adapter.recapture.select(f.adapter, [item], key, () => true);
+    if (reason === "route_changed") f.location.href = target.replace(urn, foreign);
+    if (reason === "document_changed") item.ownerDocument = {};
+    selected.recordRejection("revalidation", { permalink: target }, reason === "proof_invalid" ? { url: target } : null);
+    assert.equal(selected.diagnostics.identity.reason, reason);
+    assert.equal(selected.diagnostics.identity.phase, "revalidation");
+  }
+});
+
 test("the content probe scopes detail discovery and preserves access and availability states", () => {
   const f = fixture();
   f.add();

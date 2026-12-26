@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v202";
+  const runtimeRevision = "source-adapters-v203";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -1433,6 +1433,7 @@
       recoveryCandidates,
       operationDeadlineAtMs,
       { findPermalinkDetails, waitForValue, isVisibleInViewport,
+        traceIdentity: Boolean(targetSelection?.recordRejection),
         actions: payload.actions, recoveryHistory: payload.recoveryHistory, snapshotIndex, scrollRoot: scrollContext,
         diagnosticMenuTracker, diagnosticScrollRoot: scrollContext, diagnosticSnapshotIndex: snapshotIndex,
         diagnosticCandidateIndex: container => selectorCandidates.indexOf(container) },
@@ -1450,10 +1451,20 @@
         break;
       }
       reportProgress("extracting_block", { source, containerIndex });
+      const rejectTarget = (block, phase) => {
+        if (!targetSelection) return null;
+        const rejection = adapter.recapture.reject(block, targetId);
+        if (rejection && targetSelection.recordRejection) {
+          targetSelection.diagnostics.outcome = rejection;
+          targetSelection.recordRejection(phase, block, recoveredPermalinks.get(container));
+        }
+        return rejection;
+      };
       const initialIdentity = adapter.resolvePostIdentity?.(container);
       const status = initialIdentity?.status;
       if (status === "conflicting" || status === "unverified") {
         const reason = status === "conflicting" ? "ambiguous_identity" : "identity_unverified";
+        targetSelection?.recordRejection?.("before_extraction", null, recoveredPermalinks.get(container), reason);
         identityRejections[reason] = (identityRejections[reason] ?? 0) + 1;
         continue;
       }
@@ -1483,7 +1494,7 @@
           expansion,
           capturedAt,
         );
-        const firstRejection = targetSelection ? adapter.recapture.reject(block, targetId) : null;
+        const firstRejection = rejectTarget(block, "initial");
         const ownerDecision = initialIdentity?.id && ownership?.assess({
           role: "primary", postId: block?.platformId, expectedPostId: initialIdentity.id, provenance: "dom",
         });
@@ -1552,7 +1563,7 @@
             expansion,
             capturedAt,
           );
-          if (!block || targetSelection && adapter.recapture.reject(block, targetId)) break;
+          if (!block || rejectTarget(block, "retry")) break;
           const changedOwner = ownership && recoveryOwnerId && ownership.assess({
             role: "primary", postId: block.platformId, expectedPostId: recoveryOwnerId, provenance: "retry",
           }).status !== "verified";
@@ -1576,7 +1587,7 @@
           mediaEvidence = observeMedia();
           captureQuality = assess(retryBudget - qualityAttempt);
         }
-        const rejection = targetSelection ? adapter.recapture.reject(block, targetId) : null;
+        const rejection = rejectTarget(block, "revalidation");
         if (!block || rejection) {
           if (targetSelection) targetSelection.diagnostics.outcome = rejection;
           continue;
@@ -1618,8 +1629,11 @@
         await restoreSourceContent(expansion);
         if (block?.presentation) block.presentation.contentExpansion = legacyExpansionState(expansion?.state);
       }
-      if (matchesCapture && (!matchesCapture() || block.platformId !== initialIdentity.id)) continue;
-      if (targetSelection && adapter.recapture.reject(block, targetId)) continue;
+      if (matchesCapture && (!matchesCapture() || block.platformId !== initialIdentity.id)) {
+        targetSelection?.recordRejection?.("after_restore", block, recoveredPermalinks.get(container), "owner_changed");
+        continue;
+      }
+      if (rejectTarget(block, "after_restore")) continue;
       qualityReports.push(captureQuality);
       if (captureQuality.verdict === "invalid") {
         if (targetSelection) targetSelection.diagnostics.outcome = "target_quality_rejected";

@@ -400,7 +400,7 @@ test("P5c: a recovered URL proves coverage only while its live owner is unchange
 });
 
 // The post has a verified embed permalink but no identifier in the feed DOM.
-async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, detail = false, afterLookup } = {}) {
+async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, detail = false, rejection = false, afterLookup } = {}) {
   const block = { author: "Fixture", text: "Synthetic video post for a verified player.",
     permalink: "https://www.linkedin.com/feed/update/urn:li:ugcPost:123456789/" };
   const s = scenario({ block, embed: true });
@@ -444,6 +444,7 @@ async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, 
       discoverSourceCandidates: () => ({ candidates: [container] }), ...s.helpers,
       updateCaptureProgress() {}, expandSourceContent() {}, restoreSourceContent() {}, legacyExpansionState: () => "unknown",
       extractBlock: (node, source, limit, scroll, proof) => {
+        if (rejection) return null;
         assert.equal(proof?.source, "embed_urn", proof?.reason);
         assert.equal(adapter.validateRecoveredPermalink(node, proof), true);
         return { ...block, platformId: candidateId, media: args.initialMedia, contentKind: "video",
@@ -462,6 +463,10 @@ async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, 
       { maxBlocksPerSnapshot: 1, qualityRetryBudget: quota, qualityRetrySettleMs: 100,
         ...(detail ? { recaptureTarget: block.permalink } : {}) },
       null, Date.now() + 5000, "same_window", null);
+    if (rejection) {
+      assert.equal(result.blocks.length, 0);
+      return { trace: result.linkedInRecaptureSelection, requests };
+    }
     assert.equal(result.blocks.length, 1);
     return { ...result.blocks[0], requests, playbackUrl };
   }
@@ -530,4 +535,21 @@ test("LinkedIn detail reaches E5 only after recovering the requested Embed ident
   assert.equal(r.requests.length, 1);
   assert.equal(r.media[0].playbackUrl, r.playbackUrl);
   assert.equal(r.mediaRecovery.outcome, "recovered");
+});
+
+test("detail capture keeps the first recovery failure and cannot proceed to media lookup", async () => {
+  for (const [reason, mutate] of [
+    ["existing_menu", s => s.menus.push({ visible: true })],
+    ["existing_dialog", s => s.dialogs.push({ visible: true })],
+    ["foreign_reference", s => { s.menu.getAttribute = () => "some-other-button"; }],
+    ["embed_navigation_link", s => { s.action.closest = () => ({ href: "#away" }); }],
+    ["no_urn", s => { s.dialog.nodes = []; }],
+  ]) {
+    const { trace, requests } = await embedVideo({ snapshot: true, detail: true, rejection: true, mutate });
+    assert.equal(trace.identity.phase, "initial");
+    assert.equal(trace.identity.reason, "permalink_unavailable");
+    assert.equal(trace.identity.recoveryReason, reason);
+    assert.equal(requests.length, 0);
+    assert.doesNotMatch(JSON.stringify(trace), /123456789|https|Fixture|other-button/);
+  }
 });

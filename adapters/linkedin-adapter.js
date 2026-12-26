@@ -529,9 +529,58 @@
   function selectDetailCandidate(adapter, candidates, expected, visible) {
     const match = expected && detailId(window.location.href) === expected && candidates.length === 1 &&
       adapter.isCandidateVisible(candidates[0], visible);
+    const container = match ? candidates[0] : null;
+    const diagnostics = { outcome: match ? "target_selected" : "target_not_identified" };
+    const originalDocument = document;
     return {
-      container: match ? candidates[0] : null,
-      diagnostics: { outcome: match ? "target_selected" : "target_not_identified" },
+      container, diagnostics,
+      recordRejection(phase, block, recovery, ownerReason) {
+        // Keep only the first failing check. Never copy a URL, ID, DOM string or error message.
+        if (diagnostics.identity) {
+          diagnostics.identity.checkFailures = Math.min(8, diagnostics.identity.checkFailures + 1);
+          return;
+        }
+        const facts = { phase, reason: "unverified", checkFailures: 1 };
+        diagnostics.identity = facts;
+        try {
+          const failure = recoveryFailures.get(recovery);
+          if (failure) Object.assign(facts, failure);
+          const anchor = recovery?.anchorMismatchDiagnostic;
+          const geometry = recovery?.anchorGeometryDiagnostic;
+          if (geometry?.last) {
+            facts.gapPx = Math.max(-1024, Math.min(1024, Math.round(geometry.last.gapY)));
+            facts.scrollChanged = geometry.last.scrollTop === geometry.scrollTopAtClick ? 0 : 1;
+          }
+          for (const name of ["mismatchPolls", "horizontalPolls", "verticalGapPolls", "verticalOverlapPolls"]) {
+            if (Number.isInteger(anchor?.[name])) facts[name] = Math.min(32, Math.max(0, anchor[name]));
+          }
+          const proof = permalinkRecoveryOwners.get(recovery);
+          const nativeId = linkedinCandidateIdFromContainer(container);
+          facts.proofBound = proof ? 1 : 0;
+          facts.hasBlock = block ? 1 : 0;
+          facts.hasId = block?.platformId ? 1 : 0;
+          facts.hasPermalink = block?.permalink ? 1 : 0;
+          facts.recoveryMatch = recovery?.url && detailId(recovery.url) === expected ? 1 : 0;
+          facts.embedEvidence = recovery?.source === "embed_urn" ? 1 : 0;
+          facts.menuEvidence = recovery?.source === "menu_urn" ? 1 : 0;
+          facts.kindChanged = block?.platformId && block.platformId.split(":")[1] !== expected.split(":")[1] ? 1 : 0;
+          facts.nativeConflict = nativeId && nativeId !== expected ? 1 : 0;
+          if (document !== originalDocument || container?.ownerDocument && container.ownerDocument !== originalDocument) {
+            facts.reason = "document_changed";
+          } else if (detailId(window.location.href) !== expected) facts.reason = "route_changed";
+          else if (container?.isConnected === false) facts.reason = "owner_detached";
+          else if (failure) facts.reason = "permalink_unavailable";
+          else if (ownerReason) facts.reason = ownerReason;
+          else if (recovery?.url && !validateLinkedInRecoveredPermalink(container, recovery)) {
+            facts.reason = "proof_invalid";
+            facts.ownerChanged = proof && !recoveryOwnerMatches(proof.owner, true) ? 1 : 0;
+          } else if (!block) facts.reason = "block_missing";
+          else if (!block.permalink) facts.reason = "permalink_missing";
+          else if (!block.platformId) facts.reason = "id_missing";
+          else if (block.platformId !== expected) facts.reason = "id_mismatch";
+          else if (detailId(block.permalink) !== expected) facts.reason = "permalink_mismatch";
+        } catch { /* A diagnostic must never change the original rejection. */ }
+      },
     };
   }
 
@@ -886,6 +935,7 @@
   }
 
   const permalinkRecoveryOwners = new WeakMap();
+  const recoveryFailures = new WeakMap();
   const linkedinMenuButtonSelector = 'button[aria-label^="Open control menu for post by"]';
   const linkedinAnchorTolerance = Object.freeze({ maxHorizontalErrorPx: 4, minVerticalGapPx: -2, maxVerticalGapPx: 16 });
   const maxLinkedInPopoverMarginPx = 8;
@@ -1033,6 +1083,7 @@
     let anchorSamples = 0;
     let anchorGeometrySamples = 0;
     const noteFailure = (result, container, index, stage, reason, visibility) => {
+      if (helpers.traceIdentity) recoveryFailures.set(result, { recoveryStage: stage, recoveryReason: reason });
       if (!diagnostic || failureSamples >= 8) return;
       result.failureDiagnostic = diagnostic.recordFailure(container, helpers, index, stage, reason,
         visibility ?? diagnostic.captureButtonVisibility(null, helpers.diagnosticScrollRoot));
@@ -1060,6 +1111,29 @@
       if (visibleMenus.length || (visibleDialogs = visible(allDialogs())).length) {
         const result = unavailable("An existing menu or dialog prevents exclusive post recovery.");
         try {
+          if (helpers.traceIdentity) {
+            const trace = {
+              recoveryStage: "before_menu", recoveryReason: visibleMenus.length ? "existing_menu" : "existing_dialog",
+              menuCount: Math.min(8, visibleMenus.length), dialogCount: Math.min(8, visibleDialogs?.length ?? 0),
+            };
+            recoveryFailures.set(result, trace);
+            for (const menu of visibleMenus.slice(0, 8)) {
+              if (menu.closest?.("aside")) countDetail(trace, "sidebarCount");
+              if (menu.closest?.("main")) countDetail(trace, "insideMain");
+              if (menu.closest?.("[popover]")) countDetail(trace, "popoverCount");
+              if (container.contains(menu)) countDetail(trace, "insidePost");
+              const mismatch = sidebarMismatches.get(menu);
+              if (mismatch) countDetail(trace, "promotion_" + mismatch);
+              const links = menu.querySelectorAll("a[href]");
+              if (links.length === 1) {
+                const url = new URL(links[0].href);
+                if (url.origin === "https://www.linkedin.com" &&
+                    ["/campaignmanager/accounts/", "/campaignmanager/claim-promo/", "/premium/products/"].includes(url.pathname)) {
+                  countDetail(trace, "promotionLink");
+                }
+              }
+            }
+          }
           result.blockerDiagnostic = diagnostic?.recordBlocker(visibleMenus, visibleDialogs, owner, helpers, diagnosticCandidateIndex,
             () => diagnostic.inspectSurfaces(visibleMenus, visibleDialogs ?? allDialogs(), owner, sidebarMismatches));
           const priorRecoveryMenus = helpers.diagnosticMenuTracker?.correlate(visibleMenus, owner);
@@ -1196,6 +1270,14 @@
         } else {
           if (evidence || observation?.evidence) reject("revalidation", "binding_or_evidence_changed");
           noteFailure(result, container, diagnosticCandidateIndex, stage, reason, visibility);
+          const trace = recoveryFailures.get(result);
+          if (trace) {
+            trace.menuObserved = observedMenu ? 1 : 0;
+            trace.menuBound = boundMenu ? 1 : 0;
+            trace.dialogBound = boundDialog ? 1 : 0;
+            trace.embedAction = observation?.action ? 1 : 0;
+            trace.ownerMenuForCleanup = cleanupOnlyMenu ? 1 : 0;
+          }
         }
         const anchorMismatchDiagnostic = anchorSamples < 8
           ? anchorPolling?.report(container, helpers, diagnosticCandidateIndex) : null;
