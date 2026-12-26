@@ -55,4 +55,27 @@ export function captureSample() {
   return results;
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) console.table(captureSample());
+// Only the synthetic post envelope is supplied here. Media comes from the registered extractor.
+export function videoContract() {
+  const x = createVideoProbe("x");
+  const primary = x();
+  const quote = x({ poster: "https://pbs.twimg.com/ext_tw_video_thumb/45678/img/test.jpg",
+    currentSrc: "blob:https://x.com/fixture", resources: ["https://video.twimg.com/ext_tw_video/45678/pu/pl/master.m3u8"] });
+  const instagram = createVideoProbe("instagram")();
+  const linkedin = createVideoProbe("linkedin")();
+  return [
+    { source: "x", block: { evidenceKey: "fixture-x", platformId: "x:status:1000000000000001111",
+      permalink: "https://x.com/fixture/status/1000000000000001111", media: primary, relationshipType: "quote",
+      parentPermalink: "https://x.com/second/status/1000000000000002222",
+      quotedPost: { permalink: "https://x.com/second/status/1000000000000002222", author: "second", text: "Quote", media: quote } } },
+    { source: "instagram", block: { evidenceKey: "fixture-ig", platformId: "instagram:p:Ab_C",
+      permalink: "https://www.instagram.com/p/Ab_C/", media: instagram } },
+    { source: "linkedin", block: { evidenceKey: "fixture-li", platformId: "linkedin:activity:7411111111111111111",
+      permalink: "https://www.linkedin.com/feed/update/urn:li:activity:7411111111111111111/", media: linkedin } },
+  ];
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  if (process.argv[2] === "--contract") process.stdout.write(JSON.stringify(videoContract(), null, 2) + "\n");
+  else console.table(captureSample());
+}
