@@ -165,6 +165,7 @@
       document.querySelector('[data-testid="mainFeed"], #workspace main, main'),
     ),
     discoverCandidates: ({ compactText, uniqueElements, recaptureTarget = null }) => {
+      detailBindings = null;
       const matches = selectors.map(selector => [...document.querySelectorAll(selector)]);
       const selectorCounts = Object.fromEntries(selectors.map((selector, i) => [selector, matches[i].length]));
       const semantic = filterCandidates(uniqueElements(matches.flat()));
@@ -374,7 +375,9 @@
   }
 
   function resolvePostIdentity(container) {
-    return globalThis.AkuLinkedInPermalinkPolicy?.resolvePostIdentity(container) ?? { status: "unverified" };
+    const shell = boundShell(container);
+    if (detailBindings?.has(container) && !shell) return { status: "unverified" };
+    return globalThis.AkuLinkedInPermalinkPolicy?.resolvePostIdentity(container, shell) ?? { status: "unverified" };
   }
 
   function detailId(value) {
@@ -428,6 +431,46 @@
     }
   }
 
+  // Set only during detail discovery. The shared policy and feed remain strict by default.
+  let detailBindings = null;
+
+  function boundShell(item) {
+    const binding = detailBindings?.get(item);
+    if (!binding) return null;
+    const { main, group, shell, expected } = binding;
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    return detailId(window.location.href) === expected && main === document.querySelector("main") &&
+      main.contains(item) && item.contains(group) && item.isConnected !== false &&
+      group.closest(policy.primaryCardSelector) === item && !item.parentElement?.closest?.(policy.primaryCardSelector) &&
+      group.closest(policy.excludedSelector) === shell && shell.matches(policy.commentTestId) &&
+      !group.closest(policy.commentBoundary + ", " + policy.repostSelector + ", " + sidePanelSelector + ", " + recommendationSelector)
+      ? shell : null;
+  }
+
+  function wrappedDetailItem(group, main, policy, expected, detail) {
+    const reject = reason => {
+      countDetail(detail.wrapperRejections ??= {}, reason);
+      return null;
+    };
+    const item = group.closest('[role="listitem"]');
+    const shell = group.closest(policy.commentTestId);
+    if (!item || !shell) return reject("missingWrapper");
+    if (shell === item || !shell.contains?.(item)) return reject("markerInsideItem");
+    if (group.closest(detailCardSelector) || item.parentElement?.closest?.(policy.primaryCardSelector)) {
+      return reject("nestedCard");
+    }
+    // One owner must contain the same controls, text and video as the action group.
+    for (const [selector, reason] of [[linkedinMenuButtonSelector, "menu"], [linkedInPostBodySelector, "body"], ["video", "video"]]) {
+      const nodes = item.querySelectorAll(selector);
+      if (nodes.length !== 1 || !group.contains(nodes[0]) ||
+          !policy.ownsPrimaryNode(item, nodes[0], [], shell)) return reject(reason);
+    }
+    detailBindings = new WeakMap([[item, { group, shell, main, expected }]]);
+    if (boundShell(item) && resolvePostIdentity(item).status === "missing" && recoveryOwner(item)) return item;
+    detailBindings = null;
+    return reject("unverifiedOwner");
+  }
+
   function detailCandidates(semantic, actions, target, uniqueElements, detail) {
     const expected = detailId(target);
     const main = document.querySelector("main");
@@ -459,6 +502,13 @@
         countDetail(detail.structure, "mainVideo");
         if (video.closest(policy.excludedSelector)) countDetail(detail.structure, "excludedVideo");
         if (video.closest(detailCardSelector)) countDetail(detail.structure, "cardVideo");
+      }
+    }
+    if (!distinct.length && !semantic.length && actions.length === 1 && detail.rejections?.comment === 1) {
+      const item = wrappedDetailItem(actions[0], main, policy, expected, detail);
+      if (item) {
+        distinct.push(item);
+        detail.wrappedItemCount = 1;
       }
     }
     const verified = [], pending = [];
@@ -499,7 +549,9 @@
   function ownsPostNode(container, node) {
     const policy = globalThis.AkuLinkedInPermalinkPolicy;
     // The shadow evaluator also supplies a prefiltered view without DOM methods.
-    return !policy || !container.contains || !node.closest || policy.ownsPrimaryNode(container, node);
+    const shell = boundShell(container);
+    if (detailBindings?.has(container) && !shell) return false;
+    return !policy || !container.contains || !node.closest || policy.ownsPrimaryNode(container, node, [], shell);
   }
 
   function firstOwned(container, selector) {

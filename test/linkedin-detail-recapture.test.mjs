@@ -57,7 +57,7 @@ function fixture(href = target) {
     ["  function discoverSourceCandidates(", "  function normalizeHttpUrl("],
   ]) vm.runInContext(script.slice(script.indexOf(from), script.indexOf(to)), context);
   const probe = url => context.probeSourceReadiness("linkedin", true, false, null, false, url);
-  return { buttons, selectors, adapter, add, discover, state, location, probe };
+  return { main, buttons, selectors, adapter, add, discover, state, location, probe };
 }
 
 test("LinkedIn detail recovers the article around nested action controls only for recapture", () => {
@@ -175,6 +175,97 @@ test("a matching wrapper hint never bypasses an excluded subtree or exposes the 
   assert.equal(d.structure.mainMenu, 1);
   assert.equal(d.structure.excludedVideo, undefined);
   assert.doesNotMatch(JSON.stringify(d), /123456789|https|Fixture/);
+});
+
+// The same coarse signals as the v201 receipt, with no saved LinkedIn markup.
+function wrappedPost(extra = "") {
+  const f = fixture();
+  const main = f.main;
+  const shell = element(main, '[data-testid*="comment" i]');
+  const item = element(shell, '[role="listitem"]');
+  const group = element(element(item, extra));
+  const video = element(group, "video");
+  const body = element(group, '[data-testid="expandable-text-box"]');
+  body.innerText = "Synthetic post body ".repeat(8);
+  const menu = element(group, 'button[aria-label^="Open control menu for post by"]');
+  menu.getAttribute = k => k === "aria-label" ? "Open control menu for post by Fixture" : null;
+  const controls = ["Like", "Comment"].map(label => {
+    const button = element(group, "button");
+    button.getAttribute = k => k === "aria-label" ? label : null;
+    return button;
+  });
+  group.innerText = body.innerText;
+  f.buttons.push(...controls);
+  main.querySelectorAll = sel => sel.startsWith("button,") ? f.buttons : find(main, sel);
+  main.querySelector = sel => find(main, sel)[0] ?? null;
+  function find(parent, sel) {
+    return (parent.nodes ?? []).flatMap(n => [...(n.matches(sel) ? [n] : []), ...find(n, sel)]);
+  }
+  function element(parentElement, marker = "") {
+    const node = { main, parentElement, marker, isConnected: true, getAttribute: () => null,
+      matches(sel) { return !!this.marker && sel.split(/,\s*/).includes(this.marker); },
+      closest(sel) { return this.matches(sel) ? this : this.parentElement.closest?.(sel) ?? null; },
+      contains(n) { return this === n || !!this.nodes?.some(child => child.contains(n)); },
+      querySelectorAll(sel) { return find(this, sel); },
+      querySelector(sel) { return find(this, sel)[0] ?? null; } };
+    (parentElement.nodes ??= []).push(node);
+    return node;
+  }
+  return { ...f, shell, item, video, menu, body, group, element };
+}
+
+test("a comment test ID above an isolated detail list item permits only pending identity recovery", () => {
+  const f = wrappedPost();
+  const d = f.discover(target);
+  assert.equal(d.actionAnchoredCandidateCount, 1);
+  assert.equal(d.semanticCandidateCount, 0);
+  assert.equal(d.linkedInDetail.rejections.comment, 1);
+  assert.equal(d.linkedInDetail.structure.directMenuVideo, 1);
+  assert.equal(d.linkedInDetail.structure.excludedVideo, 1);
+  assert.equal(d.linkedInDetail.structure.withBody, 1);
+  assert.equal(d.linkedInDetail.pendingCount, 1);
+  assert.equal(d.linkedInDetail.matchCount, 0);
+  assert.equal(d.candidates[0], f.item);
+  assert.equal(f.adapter.ownsPostNode(f.item, f.video), true);
+  assert.equal(f.selectors.ownsPrimaryNode(f.item, f.video), false);
+  assert.ok(f.adapter.recapture.reject({ permalink: target }, key));
+  assert.equal(f.discover().candidates.length, 0);
+  assert.equal(f.adapter.ownsPostNode(f.item, f.video), false);
+});
+
+test("detail shell cannot override comments, quotes, side panels, recommendations or nested cards", () => {
+  for (const marker of ['[role="comment"]', '[data-comment-id]', '.comments-comments-list',
+    '[data-testid*="comment" i]', '.update-components-mini-update-v2', 'aside',
+    '[data-view-name*="recommend" i]', 'article', '[role="listitem"]']) {
+    const f = wrappedPost(marker);
+    assert.equal(f.discover(target).candidates.length, 0, marker);
+  }
+  for (const mutate of [
+    f => { f.group.marker = '[data-testid*="comment" i]'; },
+    f => { f.video.marker = ""; },
+    f => { f.body.marker = ""; },
+    f => { f.element(f.group, "video"); },
+    f => { f.element(f.item, f.menu.marker); },
+    f => { f.item.getAttribute = k => k === "data-urn" ? foreign : null; },
+    f => { f.location.href = target.replace(urn, foreign); },
+  ]) {
+    const f = wrappedPost();
+    mutate(f);
+    assert.equal(f.discover(target).candidates.length, 0, String(mutate));
+  }
+});
+
+test("detail ownership expires on route, wrapper or live marker changes", () => {
+  for (const mutate of [
+    f => { f.location.href = target.replace(urn, foreign); },
+    f => { f.item.parentElement = f.element(f.main, '[data-testid*="comment" i]'); },
+    f => { f.group.marker = '[role="comment"]'; },
+  ]) {
+    const f = wrappedPost();
+    assert.equal(f.discover(target).candidates.length, 1);
+    mutate(f);
+    assert.equal(f.adapter.ownsPostNode(f.item, f.video), false);
+  }
 });
 
 test("the content probe scopes detail discovery and preserves access and availability states", () => {
