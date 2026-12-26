@@ -1,3 +1,4 @@
+import { resolveLinkedInStructuredMediaInMainWorld } from "../linkedin-main-world-media-resolver.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
@@ -52,9 +53,9 @@ function scenario({ block = joel, url = block.permalink, embed = false, onOpen, 
     if (selector === '[role="dialog"], [data-test-modal], .artdeco-modal') return [...dialogs, ...(state.embedClicks ? [dialog] : [])];
     return [];
   } };
-  const context = vm.createContext({ document, window: { document, location, innerWidth: 1200, innerHeight: 1000 },
+  const context = vm.createContext({ document, performance, setTimeout, clearTimeout, window: { document, location, innerWidth: 1200, innerHeight: 1000 },
     getComputedStyle: node => node.style ?? ({display:'block',visibility:'visible',opacity:'1'}), location, URL, decodeURIComponent, Date });
-  for (const file of ["source-adapter-runtime.js", "linkedin-promotion-policy.js", "linkedin-permalink-policy.js", "diagnostics/linkedin-recovery.js", "anchor-geometry.js", "adapters/linkedin-adapter.js"]) {
+  for (const file of ["source-adapter-runtime.js", "linkedin-promotion-policy.js", "linkedin-permalink-policy.js", "diagnostics/linkedin-recovery.js", "anchor-geometry.js", "bounded-capture-policy.js", "capture-quality-policy.js", "capture-primitives.js", "media-post-processor.js", "adapters/linkedin-adapter.js", "media-acquisition-engine.js"]) {
     vm.runInContext(fs.readFileSync(new URL(file, root), "utf8"), context);
   }
   const adapter = context.AkuSourceAdapters.get("linkedin");
@@ -62,7 +63,7 @@ function scenario({ block = joel, url = block.permalink, embed = false, onOpen, 
     diagnosticSnapshotIndex: 0,
     async waitForValue(read, attempts) { for (let n = 0; n < attempts; n++) { const value = read(); if (value) return value; } return null; },
   };
-  const api = { state, menu, dialog, menus, dialogs, button, body, container, adapter, helpers, location, link, code, action,
+  const api = { context, state, menu, dialog, menus, dialogs, button, body, container, adapter, helpers, location, link, code, action,
     async recover() { return (await adapter.recoverPermalinks([container], Date.now() + 5000, helpers)).get(container); } };
   return api;
 }
@@ -396,4 +397,128 @@ test("P5c: a recovered URL proves coverage only while its live owner is unchange
   assert.equal(decide(), "same_card");
   s.state.text = mixed.text;
   assert.equal(decide(), "changed");
+});
+
+// The post has a verified embed permalink but no identifier in the feed DOM.
+async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, afterLookup } = {}) {
+  const block = { author: "Fixture", text: "Synthetic video post for a verified player.",
+    permalink: "https://www.linkedin.com/feed/update/urn:li:ugcPost:123456789/" };
+  const s = scenario({ block, embed: true });
+  const poster = "https://dms.licdn.com/playlist/vid/v2/sample/thumbnail-low/0/frame";
+  const playbackUrl = "https://dms.licdn.com/playlist/vid/v2/sample/mp4-720p-30fp/0/video";
+  const video = { poster, videoWidth: 1280, videoHeight: 720 };
+  const rootNode = { id: "owned-player", matches: () => true,
+    closest: selector => selector.includes("feed-full-update") ? s.container : null,
+    querySelector: selector => selector === "video" ? video : null };
+  const player = { currentSources: () => [{ src: playbackUrl, poster }] };
+  if (noise) player.noise = Array.from({ length: 90 }, () => Array.from({ length: 90 }, () => ({})));
+  const players = [rootNode];
+  const { container, context, adapter } = s;
+  container.contains = node => node === container || players.includes(node);
+  container.querySelectorAll = selector => selector === "[data-vjs-player][id]" ||
+    selector.startsWith("video, ") ? players : [];
+  const recovered = snapshot ? null : await s.recover();
+  if (!snapshot) assert.equal(recovered.source, "embed_urn");
+  const candidateId = adapter.platformIdFromCandidates([block.permalink]);
+  const args = { source: "linkedin", container, candidateId, recoveredPermalink: recovered,
+    initialMedia: [{ kind: "image", url: poster, width: 1280, height: 720 }],
+    contentKind: "video", mediaRootDetected: true, attemptsAvailable: quota,
+    delay: async () => {}, deadlineAtMs: Date.now() + 3000 };
+  const state = { ...s, players, player, video, rootNode, args };
+  mutate?.(state);
+  const requests = [];
+  context.chrome = { runtime: { async sendMessage(message) {
+    requests.push(message);
+    const evidence = resolveLinkedInStructuredMediaInMainWorld({ ...message,
+      document: { querySelectorAll: sel => sel === "[data-vjs-player]" ? players : [] },
+      videojs: { getPlayer: id => id === rootNode.id ? player : null } });
+    afterLookup?.(state);
+    return { ok: true, evidence };
+  } } };
+  if (snapshot) {
+    Object.assign(context, {
+      sourceAdapters: context.AkuSourceAdapters, capturePolicy: context.AkuBoundedCapturePolicy,
+      qualityPolicy: context.AkuCaptureQualityPolicy, mediaPostProcessor: context.AkuMediaPostProcessor,
+      mediaAcquisitionEngine: context.AkuMediaAcquisitionEngine, assertNoXAccessChallenge() {},
+      discoverSourceCandidates: () => ({ candidates: [container] }), ...s.helpers,
+      updateCaptureProgress() {}, expandSourceContent() {}, restoreSourceContent() {}, legacyExpansionState: () => "unknown",
+      extractBlock: (node, source, limit, scroll, proof) => {
+        assert.equal(proof?.source, "embed_urn", proof?.reason);
+        assert.equal(adapter.validateRecoveredPermalink(node, proof), true);
+        return { ...block, platformId: candidateId, media: args.initialMedia, contentKind: "video",
+          publishedAt: "2026-01-01T00:00:00Z", presentation: {}, attachments: [], links: [] };
+      },
+      findMedia: () => args.initialMedia, delay: async () => {},
+      compactText: value => String(value ?? "").trim(), normalizeCandidateDiagnostics: () => null,
+      uniqueElements: values => [...new Set(values)], readScrollPosition: () => ({ y: 0 }), viewportHeight: () => 900,
+    });
+    const source = fs.readFileSync(new URL("content-script.js", root), "utf8");
+    vm.runInContext(source.slice(source.indexOf("  async function captureVisibleSnapshot("),
+      source.indexOf("  function assertNoXAccessChallenge(")), context);
+    vm.runInContext(source.slice(source.indexOf("  function evaluateBlockQuality("),
+      source.indexOf("  function extractBlock(")), context);
+    const result = await context.captureVisibleSnapshot("linkedin",
+      { maxBlocksPerSnapshot: 1, qualityRetryBudget: quota, qualityRetrySettleMs: 100 },
+      null, Date.now() + 5000, "same_window", null);
+    assert.equal(result.blocks.length, 1);
+    return { ...result.blocks[0], requests, playbackUrl };
+  }
+  const result = await context.AkuMediaAcquisitionEngine.acquire(args);
+  assert.equal(adapter.structuredMediaEvidence.runtime().lookup(candidateId).length, 0);
+  return { ...result, requests, playbackUrl };
+}
+
+test("verified Embed binds only the live player even at the traversal cap", async () => {
+  for (const quota of [0, 1]) {
+    const r = await embedVideo({ quota, noise: true });
+    assert.equal(r.requests.length, 1, JSON.stringify(r.audit.trace));
+    assert.equal(r.media.length, 1);
+    assert.equal(r.media[0].playbackUrl, r.playbackUrl);
+    assert.equal(r.audit.outcome, "recovered");
+  }
+});
+
+test("an Embed is not proof for an adjacent card, quote, ambiguous player or unrelated asset", async () => {
+  for (const mutate of [
+    s => { s.args.recoveredPermalink = { ...s.args.recoveredPermalink }; },
+    s => { s.args.candidateId = "linkedin:ugcpost:999999999"; },
+    s => { s.args.recoveredPermalink = null; },
+    s => { s.rootNode.closest = () => ({ getAttribute: () => "urn:li:share:91919191" }); },
+    s => { s.rootNode.closest = selector => selector.includes("repost-content") ? {} : s.container; },
+    s => { s.players.push({ ...s.rootNode, id: "other" }); },
+    s => { s.player.el_ = {}; },
+    s => { s.player.claim = "urn:li:share:91919191"; },
+    s => { s.player.foreign = "https://dms.licdn.com/playlist/vid/v2/foreign/mp4-720p-30fp/0/video"; },
+    s => { s.player.currentSources = () => [{ poster: s.video.poster,
+      src: "https://dms.licdn.com/playlist/vid/v2/foreign/mp4-720p-30fp/0/video" }]; },
+  ]) {
+    const r = await embedVideo({ mutate });
+    assert.equal(r.media[0].kind, "image", String(mutate));
+    assert.equal(r.media.some(m => m.playbackUrl), false);
+    assert.equal(r.audit.limitation, "video_stream_not_resolved");
+  }
+});
+
+test("the acquired stream cannot survive a late owner, player, asset or route replacement", async () => {
+  for (const afterLookup of [
+    s => { s.state.text = "Recycled post"; },
+    s => { s.players[0] = { ...s.rootNode }; },
+    s => { s.video.currentSrc = "blob:changed"; },
+    s => { s.video.poster = s.video.poster.replace("sample", "other"); },
+    s => { s.location.href += "other"; },
+  ]) {
+    const r = await embedVideo({ afterLookup });
+    assert.equal(r.requests.length, 1);
+    assert.equal(r.media.some(m => m.playbackUrl), false);
+  }
+});
+
+test("capture passes the verified Embed proof through both acquisition paths", async () => {
+  for (const quota of [0, 1]) {
+    const r = await embedVideo({ quota, snapshot: true });
+    assert.equal(r.requests.length, 1);
+    assert.equal(r.media[0].playbackUrl, r.playbackUrl);
+    assert.equal(r.mediaRecovery.outcome, "recovered");
+    assert.equal(r.contentKind, "video");
+  }
 });

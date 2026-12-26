@@ -541,8 +541,14 @@
     return videos.every(value => value.playbackMode === "inline" && normalizeLinkedInStructuredMedia(value));
   }
 
-  function linkedInOwnerGuard(container, candidateId) {
+  function linkedInOwnerGuard(container, candidateId, recoveredPermalink) {
     const expected = linkedinPlatformIdFromCandidates([candidateId]);
+    // Keep the original WeakMap proof local to this capture, including after awaits.
+    if (recoveredPermalink?.url) {
+      return () => Boolean(expected) && validateLinkedInRecoveredPermalink(container, recoveredPermalink) &&
+        linkedinPlatformIdFromCandidates([recoveredPermalink.url]) === expected &&
+        resolvePostIdentity(container).status === "missing";
+    }
     const initial = linkedinCandidateIdFromContainer(container);
     return () => {
       const current = linkedinCandidateIdFromContainer(container);
@@ -551,17 +557,18 @@
   }
 
   async function collectLinkedInStructuredMediaCandidates(container, {
-    candidateId, deadlineAtMs = Number.POSITIVE_INFINITY, signal,
+    candidateId, recoveredPermalink, deadlineAtMs = Number.POSITIVE_INFINITY, signal,
   } = {}) {
     const normalizedCandidateId = linkedinPlatformIdFromCandidates([candidateId]);
     const pageUrl = globalThis.location?.href ?? globalThis.window?.location?.href;
-    const matchesOwner = linkedInOwnerGuard(container, normalizedCandidateId);
+    const matchesOwner = linkedInOwnerGuard(container, normalizedCandidateId, recoveredPermalink);
     const ownerValid = () => {
       return !signal?.aborted && Date.now() < deadlineAtMs && matchesOwner() &&
         pageUrl === (globalThis.location?.href ?? globalThis.window?.location?.href);
     };
     if (!normalizedCandidateId || !ownerValid()) return [];
-    const cached = () => (
+    const scoped = Boolean(recoveredPermalink?.url);
+    const cached = () => scoped ? [] : (
       normalizedCandidateId
         ? mediaEvidenceRuntime?.lookup?.(normalizedCandidateId) ?? []
         : mediaEvidenceRuntime?.lookupContainer?.(container) ?? []
@@ -589,6 +596,26 @@
     const players = readPlayers();
     const playerIds = players.map(element => String(element.id).trim().slice(0, 240));
     if (playerIds.length === 0) return cached();
+    // A post-wide cache cannot prove which live player supplied an Embed result.
+    if (scoped) {
+      if (players.length !== 1 || playerIds[0] !== players[0].id) return [];
+      const player = players[0];
+      const video = player.querySelector?.("video");
+      const poster = video?.poster;
+      const currentSrc = video?.currentSrc;
+      const { response } = await boundedLinkedInMediaRequest(runtime, normalizedCandidateId, playerIds, {
+        deadlineAtMs, signal,
+      });
+      const current = readPlayers();
+      if (!ownerValid() || current.length !== 1 || current[0] !== player || player.id !== playerIds[0] ||
+          video !== player.querySelector?.("video") || video?.poster !== poster ||
+          video?.currentSrc !== currentSrc || !response?.ok) return [];
+      const candidates = response.evidence?.candidates;
+      if (candidates?.length !== 1 || candidates[0]?.candidateId !== normalizedCandidateId ||
+          candidates[0].media?.length !== 1) return [];
+      const media = normalizeLinkedInStructuredMedia(candidates[0].media[0]);
+      return media ? [{ ...media, trustedMediaRoot: true, urlSource: media.provenance }] : [];
+    }
     const key = JSON.stringify([normalizedCandidateId, playerIds]);
     const samePlayers = current => current.length === players.length && current.every((player, index) => player === players[index]);
     const validScope = () => ownerValid() && samePlayers(readPlayers()) &&

@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v198";
+  const runtimeRevision = "source-adapters-v199";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -1512,6 +1512,7 @@
               source,
               container,
               candidateId: block.platformId,
+              recoveredPermalink: recoveredPermalinks.get(container),
               excludeRoot: quotedRoot,
               initialMedia: block.media,
               contentKind: block.contentKind,
@@ -1581,6 +1582,7 @@
             source,
             container,
             candidateId: block.platformId,
+            recoveredPermalink: recoveredPermalinks.get(container),
             excludeRoot: sourceAdapters.get(source).findQuotedRoot?.(container) ?? null,
             initialMedia: block.media,
             contentKind: block.contentKind,
@@ -1594,7 +1596,9 @@
             extractPrimary: () => block.media,
             delay,
           });
-          const ownedResult = block.platformId && adapter.mediaAcquisition.createOwnerGuard?.(container, block.platformId)();
+          const ownedResult = block.platformId && adapter.mediaAcquisition.createOwnerGuard?.(
+            container, block.platformId, recoveredPermalinks.get(container),
+          )();
           if ((mediaEvidence || matchesCapture || ownedResult) && mediaRecovery.media.length > 0) {
             block.media = mediaRecovery.media;
             if (block.media.some((entry) => entry.kind === "video")) block.contentKind = "video";

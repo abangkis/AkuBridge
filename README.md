@@ -1,11 +1,17 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.71`** / Chrome manifest
-**`0.9.71.0`** / runtime **`source-adapters-v198`**.
+Current source candidate identity: **`0.9.72`** / Chrome manifest
+**`0.9.72.0`** / runtime **`source-adapters-v199`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+LinkedIn feed video acquisition in v199 carries the live, verified permalink
+proof into the media lookup when the post lacks a direct anchor. The lookup
+requires one owned Video.js root and rechecks the post, player and video
+after the bounded request. The response stays local to the capture. Ambiguous
+matches retain the original card and unresolved playback status.
 
 Runtime v73 adds bounded background command dispatch for AkuBrowser Auto
 Update. After a trusted local AkuBrowser page configures the loopback endpoint

@@ -20,6 +20,7 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
   );
   const documentObject = request.document ?? globalThis.document;
   const videojs = request.videojs ?? dataProperty(globalThis, "vjsForDebug");
+  const scoped = requestedPlayerIds.size > 0;
   const roots = unique(unique([
     ...(documentObject?.querySelectorAll?.("[data-vjs-player]") ?? []),
     ...(documentObject?.querySelectorAll?.("video.vjs-tech") ?? []),
@@ -28,7 +29,7 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
     : element?.closest?.("[data-vjs-player]") ?? element?.parentElement)
     .filter(Boolean))
     .filter((root) => requestedPlayerIds.size === 0 || requestedPlayerIds.has(String(root?.id ?? "")))
-    .slice(0, maxPlayers);
+    .slice(0, scoped ? 2 : maxPlayers);
 
   const candidates = new Map();
   let traversedNodeCount = 0;
@@ -40,13 +41,18 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
 
   for (const root of roots) {
     if (traversedNodeCount >= maxTraversalNodes || candidates.size >= maxCandidates) break;
+    if (scoped && (roots.length !== 1 || requestedPlayerIds.size !== 1 || requestedIds.size !== 1)) continue;
     const player = playerForRoot(root, videojs);
+    const element = scoped && dataProperty(player, "el_");
+    if (element && element !== root) continue;
     if (player) resolvedPlayerCount += 1;
     const evidence = inspectPlayer(root, player);
     traversedNodeCount += evidence.traversedNodeCount;
     directPlaybackURLCount += evidence.playbackURLs.length;
     rejectedAdaptiveURLCount += evidence.rejectedAdaptiveURLCount;
     candidateURNCount += evidence.candidateIds.length;
+    // Never let a shared player or conflicting post claims populate multiple cards.
+    if (evidence.candidateIds.length > 1) continue;
     const candidateIds = evidence.candidateIds.length > 0
       ? evidence.candidateIds
       : requestedPlayerIds.has(String(root?.id ?? ""))
@@ -54,7 +60,10 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
         : [];
     if (evidence.candidateIds.length === 0) assignedCandidateCount += candidateIds.length;
     const playbackUrl = preferredPlaybackURL(evidence.playbackURLs);
-    const posterUrl = evidence.posterURLs[0] ?? posterFromDOM(root);
+    const livePoster = safeLinkedInPosterURL(root.querySelector?.("video")?.poster);
+    const posterUrl = livePoster ?? evidence.posterURLs[0]
+      ?? posterFromDOM(root, scoped);
+    if (scoped && !samePlayerAsset(evidence.playbackURLs, [posterUrl, ...evidence.posterURLs])) continue;
     if (!playbackUrl || !posterUrl) continue;
 
     const video = root.querySelector?.("video") ?? null;
@@ -135,7 +144,7 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
     return {
       playbackURLs: unique(playbackURLs),
       posterURLs: unique(posterURLs),
-      candidateIds: [...candidateIds].slice(0, maxCandidates),
+      candidateIds: [...candidateIds].slice(0, 2),
       rejectedAdaptiveURLCount,
       traversedNodeCount: visitedCount,
     };
@@ -172,7 +181,7 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
         element.getAttribute?.("href"),
       );
     }
-    return unique(values.flatMap(candidateIdsFromText)).slice(0, maxCandidates);
+    return unique(values.flatMap(candidateIdsFromText)).slice(0, 2);
   }
 
   function candidateIdsFromText(value) {
@@ -194,8 +203,16 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
     return candidateIdsFromText(text)[0] ?? null;
   }
 
-  function posterFromDOM(root) {
-    const scope = root?.parentElement?.parentElement ?? root;
+  function samePlayerAsset(streams, posters) {
+    // Renditions of the same LinkedIn asset may differ in resolution.
+    const key = url => new URL(url).pathname.match(/^\/playlist\/(?:vid\/v\d+\/)?([^/]+)\//)?.[1];
+    const assets = new Set(streams.map(key));
+    if (assets.size !== 1 || assets.has(undefined)) return false;
+    return posters.every(poster => !poster || new URL(poster).hostname !== "dms.licdn.com" || assets.has(key(poster)));
+  }
+
+  function posterFromDOM(root, scoped) {
+    const scope = scoped ? root : root?.parentElement?.parentElement ?? root;
     const values = [];
     for (const image of scope?.querySelectorAll?.("img[src]") ?? []) {
       values.push(image.currentSrc, image.src, image.getAttribute?.("src"));

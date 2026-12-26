@@ -29,6 +29,7 @@
     source,
     container,
     candidateId = null,
+    recoveredPermalink = null,
     excludeRoot = null,
     initialMedia = [],
     contentKind = "",
@@ -74,7 +75,7 @@
     let partial = primary;
     const guarded = typeof strategy.isComplete === "function" || typeof strategy.createOwnerGuard === "function";
     const complete = values => values.length > 0 && (strategy.isComplete?.(values, { contentKind, expectedKinds }) ?? true);
-    const matchesOwner = strategy.createOwnerGuard?.(container, candidateId) ?? (() => true);
+    const matchesOwner = strategy.createOwnerGuard?.(container, candidateId, recoveredPermalink) ?? (() => true);
     const ownerValid = () => matchesOwner() && (!mediaEvidence || mediaEvidence.matchesOwner());
     const cancellationReason = () => Date.now() >= deadlineAtMs
       ? "deadline_exceeded" : guarded && signal?.aborted ? "acquisition_aborted" : "";
@@ -89,7 +90,7 @@
       return result(preserved, audit);
     };
     const structuredLookup = () => strategy.extractStructuredCandidates?.(container, {
-      candidateId: mediaEvidence?.candidateId ?? candidateId, excludeRoot, collectRootCandidates,
+      candidateId: mediaEvidence?.candidateId ?? candidateId, recoveredPermalink, excludeRoot, collectRootCandidates,
       uniqueElements, deadlineAtMs, signal,
     });
     let interruption = guardFailure();
