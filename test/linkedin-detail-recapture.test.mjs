@@ -57,7 +57,7 @@ function fixture(href = target) {
     ["  function discoverSourceCandidates(", "  function normalizeHttpUrl("],
   ]) vm.runInContext(script.slice(script.indexOf(from), script.indexOf(to)), context);
   const probe = url => context.probeSourceReadiness("linkedin", true, false, null, false, url);
-  return { adapter, add, discover, state, location, probe };
+  return { buttons, selectors, adapter, add, discover, state, location, probe };
 }
 
 test("LinkedIn detail recovers the article around nested action controls only for recapture", () => {
@@ -114,6 +114,67 @@ test("LinkedIn detail requires both the exact trusted route and independent post
   assert.equal(rec.reject({ platformId: key, permalink: target }, key), null);
   f.location.pathname = "/feed/";
   assert.ok(rec.reject({ platformId: key, permalink: target }, key));
+});
+
+test("detail records one structural rejection per candidate without changing feed admission", () => {
+  for (const [marker, reason] of [["comment", "comment"], ["repost-content", "repost"],
+    ["aside", "sidePanel"], ["recommend", "recommendation"]]) {
+    const f = fixture();
+    f.add(null, marker);
+    const probe = f.probe(target);
+    assert.equal(probe.state, "selector_mismatch");
+    assert.deepEqual({ ...probe.linkedInDetail.rejections }, { [reason]: 1 });
+    assert.equal(probe.linkedInDetail.primaryCount, 0);
+    assert.equal(f.probe().linkedInDetail, undefined);
+  }
+});
+
+test("detail separates containment, nesting and node ownership, recording the first failure only", () => {
+  for (const reason of ["outsideMain", "ownerOutsideMain", "nestedCard", "ownershipConflict"]) {
+    const f = fixture();
+    const article = f.add(null, reason === "outsideMain" ? "comment" : "");
+    const inner = f.buttons[0].parentElement;
+    if (reason === "outsideMain") inner.main = null;
+    if (reason === "ownerOutsideMain") article.main = null;
+    if (reason === "nestedCard") article.parentElement = { closest: () => ({}) };
+    if (reason === "ownershipConflict") {
+      const closest = inner.closest;
+      inner.closest = sel => sel === f.selectors.primaryCardSelector ? inner : closest(sel);
+    }
+    const d = f.discover(target);
+    assert.equal(d.actionAnchoredCandidateCount, 1);
+    assert.deepEqual({ ...d.linkedInDetail.rejections }, { [reason]: 1 });
+    assert.equal(d.candidates.length, 0);
+  }
+});
+
+test("rejection counters saturate, stay anonymous and never suppress a later valid candidate", () => {
+  const f = fixture();
+  for (let i = 0; i < 40; i++) f.add(foreign, "comment");
+  const valid = f.add(urn);
+  const d = f.discover(target);
+  assert.deepEqual({ ...d.linkedInDetail.rejections }, { comment: 32 });
+  assert.equal(d.candidates[0], valid);
+  assert.doesNotMatch(JSON.stringify(d.linkedInDetail), /https|Fixture|urn:|123456789|987654321/);
+  assert.equal(f.discover(target.replace(urn, foreign) + "more").linkedInDetail.rejections, undefined);
+});
+
+test("a matching wrapper hint never bypasses an excluded subtree or exposes the native ID", () => {
+  const f = fixture();
+  const article = f.add(urn, "comment");
+  article.main.querySelector = sel => sel === "video" ? { closest: () => null } : {};
+  const original = article.querySelector;
+  article.querySelector = sel => sel === "video" ? {} : original(sel);
+  const d = f.probe(target).linkedInDetail;
+  assert.equal(d.primaryCount, 0);
+  assert.deepEqual({ ...d.rejections }, { comment: 1 });
+  assert.equal(d.structure.targetIdentity, 1);
+  assert.equal(d.structure.ancestorMenuVideo, 1);
+  assert.equal(d.structure.withBody, 1);
+  assert.equal(d.structure.mainVideo, 1);
+  assert.equal(d.structure.mainMenu, 1);
+  assert.equal(d.structure.excludedVideo, undefined);
+  assert.doesNotMatch(JSON.stringify(d), /123456789|https|Fixture/);
 });
 
 test("the content probe scopes detail discovery and preserves access and availability states", () => {

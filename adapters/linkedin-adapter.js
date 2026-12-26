@@ -382,6 +382,52 @@
     return globalThis.AkuLinkedInPermalinkPolicy?.nativePostFromUrl(value)?.id ?? null;
   }
 
+  const detailCardSelector = 'article, [role="article"], [data-view-name="feed-full-update"], .feed-shared-update-v2';
+  const sidePanelSelector = 'aside, [role="complementary"]';
+  const recommendationSelector = '[data-view-name*="recommend" i]';
+
+  function detailRejection(main, node, owner, policy) {
+    if (!main.contains(node)) return "outsideMain";
+    if (node.closest(policy.commentSelector)) return "comment";
+    if (node.closest(policy.repostSelector)) return "repost";
+    if (node.closest(sidePanelSelector)) return "sidePanel";
+    if (node.closest(recommendationSelector)) return "recommendation";
+    if (!main.contains(owner)) return "ownerOutsideMain";
+    if (!isPrimaryCard(owner)) return "nestedCard";
+    if (!ownsPostNode(owner, node)) return "ownershipConflict";
+    return null;
+  }
+
+  function countDetail(counters, key) {
+    counters[key] = Math.min(32, (counters[key] ?? 0) + 1);
+  }
+
+  // Structural hints only. Never admit an ancestor or use the page URL as identity.
+  function inspectRejectedGroup(node, main, policy, expected, counts) {
+    if (node.closest('[data-testid*="comment" i]')) countDetail(counts, "commentTestId");
+    if (node.closest(linkedInCommentRootSelector)) countDetail(counts, "commentRoot");
+    if (node.closest('[role="comment"], [data-comment-id], [data-commentid]')) countDetail(counts, "commentMarker");
+    if (node.querySelector?.("video")) countDetail(counts, "groupVideo");
+    if (node.querySelector?.(linkedinMenuButtonSelector)) countDetail(counts, "groupMenu");
+    if (node.closest('[role="listitem"]')) countDetail(counts, "listItem");
+    if (node.closest(detailCardSelector)) countDetail(counts, "card");
+    if (node.closest(policy.primaryCardSelector) === node) countDetail(counts, "selfCard");
+    // Stop at the nearest common wrapper of the controls, post menu and video.
+    let current = node;
+    for (let depth = 0; current && current !== main && depth < 12; depth++, current = current.parentElement) {
+      if (!current.querySelector?.("video") || !current.querySelector(linkedinMenuButtonSelector)) continue;
+      countDetail(counts, depth === 0 ? "directMenuVideo" : "ancestorMenuVideo");
+      if (current.closest(policy.excludedSelector)) countDetail(counts, "excludedWrapper");
+      if (current.querySelector(linkedInPostBodySelector)) countDetail(counts, "withBody");
+      const identity = resolvePostIdentity(current);
+      if (identity.status === "identified") {
+        countDetail(counts, identity.id === expected ? "targetIdentity" : "otherIdentity");
+      } else if (identity.status === "missing") countDetail(counts, "missingIdentity");
+      else countDetail(counts, "uncertainIdentity");
+      break;
+    }
+  }
+
   function detailCandidates(semantic, actions, target, uniqueElements, detail) {
     const expected = detailId(target);
     const main = document.querySelector("main");
@@ -389,17 +435,32 @@
     detail.routeMatch = Boolean(expected && expected === detailId(window.location.href));
     detail.mainPresent = Boolean(main);
     if (!detail.routeMatch || !main || !policy) return [];
-    const excluded = policy.excludedSelector + ', aside, [role="complementary"], [data-view-name*="recommend" i]';
-    const card = 'article, [role="article"], [data-view-name="feed-full-update"], .feed-shared-update-v2';
     const roots = [];
+    let samples = 0;
     for (const node of uniqueElements([...semantic, ...actions])) {
-      if (!main.contains(node) || node.closest(excluded)) continue;
       // The shortest action group can sit inside the article that owns its menu and video.
-      const owner = node.closest(card) ?? node;
-      if (!main.contains(owner) || !isPrimaryCard(owner) || !ownsPostNode(owner, node)) continue;
+      const owner = node.closest(detailCardSelector) ?? node;
+      const reason = detailRejection(main, node, owner, policy);
+      if (reason) {
+        countDetail(detail.rejections ??= {}, reason);
+        if (reason !== "outsideMain" && samples++ < 4) {
+          inspectRejectedGroup(node, main, policy, expected, detail.structure ??= {});
+        }
+        continue;
+      }
       roots.push(owner);
     }
     const distinct = uniqueElements(roots);
+    if (!distinct.length && detail.structure && main.querySelector) {
+      // A video elsewhere in main can be unrelated to the rejected action group.
+      const video = main.querySelector("video");
+      if (main.querySelector(linkedinMenuButtonSelector)) countDetail(detail.structure, "mainMenu");
+      if (video) {
+        countDetail(detail.structure, "mainVideo");
+        if (video.closest(policy.excludedSelector)) countDetail(detail.structure, "excludedVideo");
+        if (video.closest(detailCardSelector)) countDetail(detail.structure, "cardVideo");
+      }
+    }
     const verified = [], pending = [];
     for (const owner of distinct) {
       const identity = resolvePostIdentity(owner);
