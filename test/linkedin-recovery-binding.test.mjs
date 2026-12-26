@@ -684,9 +684,9 @@ test("passive probe distinguishes a changed link, wrapper and owner independentl
 
 test("development probe reads a pinned managed document once and always releases it", async () => {
   const worker = fs.readFileSync(new URL("service-worker.js", root), "utf8");
-  const src = worker.slice(worker.indexOf("async function probeLinkedInSidebar("),
+  const src = worker.slice(worker.indexOf("async function probeLinkedInDetail("),
     worker.indexOf("async function dispatchMediaRecapture("));
-  for (const mode of ["production", "development", "stale"]) {
+  for (const mode of ["production", "development", "identity", "stale"]) {
     const calls = [];
     const context = vm.createContext({
       BRIDGE_DEPLOYMENT: { mode: mode === "production" ? mode : "development" },
@@ -702,18 +702,18 @@ test("development probe reads a pinned managed document once and always releases
       managedCaptureWindow: { release() { calls.push("release"); } },
       chrome: { tabs: {
         async sendMessage(id, msg, options) {
-          assert.equal(msg.type, "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE");
+          assert.equal(msg.type, mode === "identity" ? "AKU_BROWSER_LINKEDIN_IDENTITY_PROBE" : "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE");
           assert.equal(options.documentId, "doc");
           calls.push("read");
           if (mode === "stale") throw Error("secret");
-          return { sidebar: { menus: 1 } };
+          return mode === "identity" ? { identity: { reason: "missing" } } : { sidebar: { menus: 1 } };
         },
         async remove(id) { assert.equal(id, 2); calls.push("remove"); },
       } },
     });
     vm.runInContext(src, context);
-    const result = context.probeLinkedInSidebar({ id: "one", source: "linkedin" });
-    if (mode === "development") assert.equal((await result).waitMs, 42);
+    const result = context.probeLinkedInDetail({ type: mode === "identity" ? "probe_linkedin_identity" : "probe_linkedin_sidebar", id: "one", source: "linkedin" });
+    if (mode === "development" || mode === "identity") assert.equal((await result).waitMs, 42);
     else await assert.rejects(result, /unavailable/);
     assert.deepEqual(calls, mode === "production" ? [] : ["open", "before_capture", "read",
       ...(mode === "stale" ? [] : ["after_capture"]), "verify", "remove", "release"]);

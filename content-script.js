@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v206";
+  const runtimeRevision = "source-adapters-v207";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -45,7 +45,7 @@
         .catch(() => sendResponse({ ok: false }));
       return true;
     }
-    if (message?.type === "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE") {
+    if (message?.type === "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE" || message?.type === "AKU_BROWSER_LINKEDIN_IDENTITY_PROBE") {
       const owner = () => {
         if (window.top !== window || document.readyState !== "complete" ||
             window.location.href !== message.boundUrl) return null;
@@ -55,6 +55,11 @@
         const { candidates } = discoverSourceCandidates("linkedin", message.target);
         return adapter.recapture.select(adapter, candidates, expected, isVisibleInViewport).container;
       };
+      if (message.type === "AKU_BROWSER_LINKEDIN_IDENTITY_PROBE") {
+        sourceAdapters.get("linkedin").recapture.probeIdentity(owner, message.target)
+          .then(identity => sendResponse({ identity })).catch(() => sendResponse({ identity: null }));
+        return true;
+      }
       globalThis.AkuLinkedInPromotionPolicy.probeSidebar(owner, isVisibleInViewport)
         .then(sidebar => sendResponse({ sidebar })).catch(() => sendResponse({ sidebar: null }));
       return true;

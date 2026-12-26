@@ -69,7 +69,7 @@
     resolvePostIdentity,
     recapture: Object.freeze({
       applies: mode => mode === "recapture_media",
-      id: detailId, select: selectDetailCandidate, reject: rejectDetailBlock,
+      id: detailId, probeIdentity, select: selectDetailCandidate, reject: rejectDetailBlock,
       availability: () => /^\/404\/?$/i.test(window.location.pathname)
         ? { state: "source_unavailable", message: "LinkedIn did not find the requested post." } : null,
     }),
@@ -524,6 +524,88 @@
     detail.pendingCount = pending.length;
     if (verified.length) return verified.length === 1 ? verified : [];
     return pending.length === 1 && distinct.length === 1 ? pending : [];
+  }
+
+  // Development observation only. Attribute values and DOM references stay in this
+  // isolated world. Even an exact target match here cannot authorize recovery.
+  async function probeIdentity(owner, target) {
+    const expected = detailId(target);
+    const page = document;
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    const sample = () => {
+      const root = owner();
+      if (!expected || !root || document !== page || detailId(window.location.href) !== expected) return null;
+      const current = resolvePostIdentity(root);
+      const binding = recoveryOwner(root);
+      const counts = {};
+      const count = key => { counts[key] = Math.min(32, (counts[key] ?? 0) + 1); };
+      const signals = [];
+      const references = [];
+      const nodes = root.querySelectorAll("*");
+      if (nodes.length > 600) count("nodeLimit");
+      const scan = (node, outside) => {
+        if (node.closest('[role="menu"], [role="dialog"], [popover], [role="menuitem"]')) return;
+        const location = outside ? "ancestor"
+          : node.closest(sidePanelSelector + ", " + recommendationSelector) ? "unrelated"
+          : node.closest(policy.repostSelector) ? "repost"
+          : node.closest(policy.commentBoundary) ? "comment"
+          : node.closest(policy.authoredBodySelector) ? "body"
+          : !ownsPostNode(root, node) ? "not_owned"
+          : node === root ? "root" : "owned";
+        if (node.matches("a[href]")) count("anchors");
+        const names = node.getAttributeNames();
+        if (names.length > 48) count("attributeLimit");
+        for (const attr of names.slice(0, 48)) {
+          if (attr === "style" || attr === "class" || attr.startsWith("on")) continue;
+          const raw = node.getAttribute(attr);
+          if (!raw || raw.length > 4096) {
+            if (raw) count("valueLimit");
+            continue;
+          }
+          const kind = ["data-urn", "data-id", "data-entity-urn", "data-activity-urn", "data-update-urn",
+            "data-view-tracking-scope", "componentkey", "data-component-key", "id", "href", "src",
+            "data-testid", "aria-controls", "aria-labelledby"].find(key => key === attr) ??
+            (attr.startsWith("data-") ? "other_data" : "other");
+          if (["data-urn", "data-id", "componentkey", "data-view-tracking-scope"].includes(kind)) count(kind);
+          let value = raw;
+          try { value = decodeURIComponent(raw); } catch { /* inspect the original only */ }
+          const url = attr === "href" && policy.nativePostFromUrl(raw);
+          const matches = [...value.matchAll(/(?:urn:li:)?(activity|ugcPost|share)[:-](\d{5,30})(?!\d)/gi)];
+          const number = expected.split(":")[2];
+          const numeric = value.split(/\D+/).includes(number);
+          if (!url && !matches.length && !numeric) continue;
+          const ids = new Set(matches.map(m => "linkedin:" + m[1].toLowerCase() + ":" + m[2]));
+          if (url) ids.add(url.id);
+          const relation = ids.size > 1 ? "multiple" : ids.has(expected) ? "target"
+            : !ids.size ? "number_only" : numeric ? "different_type" : "other";
+          const shape = url ? "native_link" : !ids.size ? "number_only"
+            : matches[0]?.[0] === value ? "exact" : "embedded";
+          count(relation);
+          if (signals.length >= 16) { count("signalLimit"); continue; }
+          signals.push({ location, kind, relation, shape, encoded: raw !== value });
+          references.push({ node, attr, raw });
+        }
+      };
+      scan(root, false);
+      for (let i = 0; i < Math.min(600, nodes.length); i++) scan(nodes[i], false);
+      let ancestor = root.parentElement;
+      for (let i = 0; ancestor && i < 3 && !ancestor.matches("main, body, html"); i++) {
+        scan(ancestor, true);
+        ancestor = ancestor.parentElement;
+      }
+      const reason = current.status === "identified" ? current.id === expected ? "identified" : "mismatch"
+        : current.status === "missing" ? "missing" : current.status === "conflicting" ? "conflicting" : "unverified";
+      return { root, binding, references, facts: { reason, counts, signals } };
+    };
+    const first = sample();
+    if (!first) return { reason: "owner_missing" };
+    await new Promise(resolve => setTimeout(resolve, 160));
+    const next = sample();
+    if (!next || next.root !== first.root || !recoveryOwnerMatches(first.binding)) return { reason: "owner_changed" };
+    const stable = JSON.stringify(first.facts) === JSON.stringify(next.facts) &&
+      first.references.every(({ node, attr, raw }, i) => node === next.references[i]?.node &&
+        attr === next.references[i].attr && raw === next.references[i].raw);
+    return { ...first.facts, stable };
   }
 
   function selectDetailCandidate(adapter, candidates, expected, visible) {

@@ -15,7 +15,7 @@ function fixture(href = target) {
   const main = { querySelectorAll: () => buttons, contains: node => node?.main === main };
   const document = { readyState: "complete", querySelector: sel => sel.includes("main") ? main : null,
     querySelectorAll: sel => sel === "main article" ? articles : [] };
-  const context = vm.createContext({ window: { location }, location, document, URL, Date,
+  const context = vm.createContext({ window: { location }, location, document, URL, Date, setTimeout,
     getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }) });
   for (const path of ["source-adapter-runtime.js", "linkedin-permalink-policy.js", "capture-primitives.js",
     "adapters/linkedin-adapter.js"]) vm.runInContext(fs.readFileSync(new URL(path, root), "utf8"), context);
@@ -331,4 +331,60 @@ test("a stale content script receives the same target after injection, never on 
   await context.probeSourceReadiness(1, "linkedin", true, target);
   await context.probeSourceReadiness(1, "linkedin", true);
   assert.deepEqual(requests.map(r => r.recaptureTarget), [target, target, undefined, undefined]);
+});
+
+function observationFixture() {
+  const f = wrappedPost();
+  assert.equal(f.discover(target).candidates[0], f.item);
+  const nodes = [];
+  const original = f.item.querySelectorAll.bind(f.item);
+  f.item.querySelectorAll = sel => sel === "*" ? nodes : original(sel);
+  f.item.getAttributeNames = f.shell.getAttributeNames = () => [];
+  f.main.matches = () => true;
+  const addSignal = (parent, key, value) => {
+    const node = f.element(parent);
+    node.getAttributeNames = () => [key];
+    node.getAttribute = k => k === key ? node.value : null;
+    node.value = value;
+    nodes.push(node);
+    return node;
+  };
+  const observe = () => f.adapter.recapture.probeIdentity(() => f.item, target);
+  return { ...f, observe, addSignal };
+}
+
+test("direct observation reports categories only and cannot turn attributes into claims", async () => {
+  const f = observationFixture();
+  f.addSignal(f.group, "componentkey", "private_" + urn);
+  f.addSignal(f.group, "data-private-secret", encodeURIComponent(foreign));
+  f.addSignal(f.group, "id", "private-123456789");
+  f.addSignal(f.element(f.group, '[role="comment"]'), "href", target);
+  f.addSignal(f.element(f.group, ".update-components-mini-update-v2"), "href", target);
+  f.addSignal(f.element(f.group, "aside"), "href", target);
+  f.addSignal(f.element(f.group, '[role="menu"]'), "href", target).getAttributeNames = () => assert.fail("menu inspected");
+  f.menu.click = () => assert.fail("menu opened");
+  const result = await f.observe();
+  assert.equal(result.reason, "missing");
+  assert.equal(result.stable, true);
+  assert.equal(result.signals.map(s => s.location).join(), "owned,owned,owned,comment,repost,unrelated");
+  assert.equal(result.signals[0].shape, "embedded");
+  assert.equal(result.signals[1].relation, "other");
+  assert.equal(result.signals[2].relation, "number_only");
+  assert.doesNotMatch(JSON.stringify(result), /secret|private|https|12345|98765|urn:li/i);
+  assert.equal(f.adapter.resolvePostIdentity(f.item).status, "missing");
+});
+
+test("passive detail probe bounds results and detects stale evidence or changed owners", async () => {
+  const f = observationFixture();
+  for (let i = 0; i < 40; i++) f.addSignal(f.group, "componentkey", urn);
+  const signal = f.addSignal(f.group, "data-id", urn);
+  const pending = f.observe();
+  signal.value = foreign;
+  const result = await pending;
+  assert.equal(result.stable, false);
+  assert.equal(result.signals.length, 16);
+  assert.equal(result.counts.target, 32);
+  const next = f.observe();
+  f.item.isConnected = false;
+  assert.equal((await next).reason, "owner_changed");
 });
