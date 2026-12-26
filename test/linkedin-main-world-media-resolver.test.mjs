@@ -46,7 +46,7 @@ test("LinkedIn resolver filters requested activities and rejects adaptive or for
   assert.equal(JSON.stringify(result).includes("attacker.example"), false);
 });
 
-test("LinkedIn resolver assigns one recovered native identity only to its exact player ID", () => {
+test("LinkedIn resolver leaves the exact player unbound until the adapter verifies its owner", () => {
   const fixture = linkedInPlayerFixture({
     candidateUrn: null,
     playbackUrl: "https://dms.licdn.com/playlist/D5605AQExample/mp4-1080p-30fp-crf28/0/1784540717793?e=1786935600&v=beta&t=signed",
@@ -63,10 +63,10 @@ test("LinkedIn resolver assigns one recovered native identity only to its exact 
     playerIds: ["another-player"],
   });
 
-  assert.deepEqual(assigned.candidates.map((candidate) => candidate.candidateId), [
-    "linkedin:activity:7490315383795568642",
-  ]);
-  assert.equal(assigned.diagnostics.assignedCandidateCount, 1);
+  assert.deepEqual(assigned.candidates, []);
+  assert.equal(assigned.unboundMedia.playbackUrl, fixture.playbackUrl);
+  assert.equal(assigned.diagnostics.assignedCandidateCount, 0);
+  assert.equal(unassigned.unboundMedia, undefined);
   assert.deepEqual(unassigned.candidates, []);
 });
 
@@ -172,3 +172,66 @@ function linkedInPlayerFixture({ candidateUrn, playbackUrl, posterUrl }) {
     },
   };
 }
+
+const stream = (key, height) => "https://dms.licdn.com/playlist/vid/v2/" + key + "/mp4-" + height + "p/0/video";
+const poster = key => "https://dms.licdn.com/playlist/vid/v2/" + key + "/thumbnail-low/0/frame";
+function scanFixture(scoped, extra, mutate) {
+  const f = linkedInPlayerFixture({ candidateUrn: "urn:li:activity:123456789",
+    playbackUrl: stream("A", 360), posterUrl: poster("A") });
+  if (extra) f.player.extra = extra;
+  const root = f.request.document.querySelectorAll("[data-vjs-player]")[0];
+  mutate?.(f, root);
+  return resolveLinkedInStructuredMediaInMainWorld({ ...f.request, ...(scoped ?
+    { playerIds: [root.id], candidateIds: ["linkedin:activity:123456789"] } : {}) });
+}
+
+for (const scoped of [false, true]) {
+  test("validate the asset before ranking renditions, scoped=" + scoped, () => {
+    assert.equal(scanFixture(scoped, stream("B", 1080)).candidates.length, 0);
+    assert.equal(scanFixture(scoped, stream("A", 1080)).candidates[0].media[0].playbackUrl, stream("A", 1080));
+    assert.equal(scanFixture(scoped, null, f => { f.player.presentation.posterUrl = poster("B"); }).candidates.length, 0);
+  });
+  test("duplicate players cannot identify one post, scoped=" + scoped, () => {
+    const r = scanFixture(scoped, null, (f, root) => {
+      const roots = [root, { ...root }];
+      f.request.document.querySelectorAll = () => roots;
+    });
+    assert.equal(r.candidates.length, 0);
+  });
+  test("nested links and unrelated metadata cannot supply primary identity, scoped=" + scoped, () => {
+    for (const marker of ["comment", "repost", "recommend", "aside"]) {
+      const r = scanFixture(scoped, null, (f, root) => {
+        f.player.trackingState.contextUrns = [];
+        f.player.noise = "unrelated urn:li:activity:123456789";
+        const nested = { href: "https://www.linkedin.com/feed/update/urn:li:activity:123456789/",
+          closest: selector => selector.includes(marker) ? {} : null };
+        root.closest = () => ({ querySelectorAll: () => [nested] });
+      });
+      assert.equal(r.candidates.length, 0);
+    }
+  });
+}
+
+test("side panels, quoted and comment players are excluded even with a tracking ID", () => {
+  for (const marker of ["aside", "repost", "comment", "recommend"]) {
+    const result = scanFixture(false, null, (_, root) => {
+      root.closest = selector => selector.includes(marker) ? { matches: () => true } : null;
+    });
+    assert.equal(result.candidates.length, 0);
+  }
+});
+
+test("page scan keeps only bounded reasons when no stream is accepted", () => {
+  for (const reason of ["traversal_limit","stream_empty","unsupported_stream","player_not_ready","asset_conflict"]) {
+    const result = scanFixture(false, reason === "asset_conflict" ? stream("B", 720) : null, (f) => {
+      if (reason === "player_not_ready") f.request.videojs = {};
+      if (reason !== "asset_conflict") f.player.currentSources = () => reason === "unsupported_stream"
+        ? [{ src: "https://example.org/private.m3u8?token=secret" }] : [];
+      if (reason === "traversal_limit") f.player.noise = Array.from({ length: 64 }, () =>
+        Array.from({ length: 64 }, () => ({})));
+    });
+    assert.equal(result.diagnostics.firstRejection, reason);
+    assert.equal(result.diagnostics.path, "page");
+    assert.doesNotMatch(JSON.stringify(result.diagnostics), /secret|private|123456789|https|urn:li/);
+  }
+});

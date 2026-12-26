@@ -2164,7 +2164,7 @@ async function collectLinkedInStructuredMediaEvidence(tabId, request = {}) {
       candidates: [],
       diagnostics: {
         status: "unavailable",
-        reason: String(error?.message ?? error).slice(0, 300),
+        firstRejection: "resolver_unavailable",
       },
     };
   }

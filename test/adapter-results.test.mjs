@@ -23,8 +23,9 @@ function runtime(source) {
 function video(source, key) {
   const host = { linkedin: "media.licdn.com", instagram: "s.cdninstagram.com", facebook: "s.fbcdn.net" }[source];
   const url = source === "x" ? "https://pbs.twimg.com/ext_tw_video_thumb/" + key + "/pu/img/p.jpg"
+    : source === "linkedin" ? "https://media.licdn.com/dms/image/v2/" + key + "/videocover/0/frame"
     : "https://" + host + "/dms/image/" + key + ".jpg";
-  const playbackUrl = source === "linkedin" ? "https://dms.licdn.com/playlist/vid/" + key + "/mp4-720p-30fp-crf28/example.mp4"
+  const playbackUrl = source === "linkedin" ? "https://dms.licdn.com/playlist/vid/v2/" + key + "/mp4-720p-30fp-crf28/example.mp4"
     : source === "x" ? "https://video.twimg.com/ext_tw_video/" + key + "/pu/vid/640x360/a.mp4"
     : "https://" + host + "/" + key + ".mp4";
   return { kind: "video", width: 640, height: 360, url, posterUrl: url, playbackMode: "inline", playbackUrl };

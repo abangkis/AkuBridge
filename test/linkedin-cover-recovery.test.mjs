@@ -13,7 +13,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 // These media responses and DOM objects are synthetic, not captured LinkedIn DOM.
 const syntheticVideo = id => ({ kind: "video", url: persisted.block.media[0].url,
   posterUrl: persisted.block.media[0].url, playbackMode: "inline", width: 1280, height: 720,
-  playbackUrl: `https://dms.licdn.com/playlist/vid/v2/synthetic-${id.split(":").at(-1)}/mp4-720p-30fp/0/video` });
+  playbackUrl: `https://dms.licdn.com/playlist/vid/v2/${new URL(persisted.block.media[0].url).pathname.split("/")[4]}/mp4-720p-30fp/0/video` });
 const response = (id, media = syntheticVideo(id)) => ({ ok: true, evidence: { candidates: [{ candidateId: id, media: [media] }] } });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
@@ -38,8 +38,9 @@ function reconstructedPost(id = target) {
   return post;
 }
 function playerNode(owner, id) {
+  const video = { videoWidth: 1280, videoHeight: 720 };
   return { id, closest: selector => selector.includes('feed-full-update') ? owner : null, matches: () => true,
-    querySelector: () => ({ videoWidth: 1280, videoHeight: 720 }),
+    querySelector: () => video,
     getBoundingClientRect: () => ({ width: 1280, height: 720 }) };
 }
 
@@ -390,5 +391,108 @@ test("LinkedIn media records ownership, deadline, and abort separately around st
       assert.equal(r.requests.length, stage === "before" ? 0 : 1);
       assert.equal(r.context.AkuMediaAcquisitionEngine.summarize([result.audit]).stageCounts[reason], 1);
     }
+  }
+});
+
+test("late conflicting results cannot replace a cached LinkedIn asset or enrich an unrelated snapshot", () => {
+  const r = runtime();
+  const cache = r.adapter.structuredMediaEvidence.runtime();
+  const video = key => ({ kind: "video", url: "https://dms.licdn.com/playlist/vid/v2/" + key + "/thumbnail-shrink_720_1280/0/frame",
+    playbackUrl: "https://dms.licdn.com/playlist/vid/v2/" + key + "/mp4-720p/0/video", width: 1280, height: 720, playbackMode: "inline" });
+  const put = media => cache.ingestStructured({ candidates: [{ candidateId: target, media: [media] }] });
+  const mixed = { ...video("A"), playbackUrl: video("B").playbackUrl };
+  assert.equal(put(mixed), 0);
+  assert.equal(put(video("A")), 1);
+  assert.equal(put(mixed), 0);
+  assert.equal(put(video("B")), 0);
+  assert.equal(cache.lookup(target)[0].playbackUrl, video("A").playbackUrl);
+  const block = { platformId: target, presentation: { permalinkSource: "embed_urn" }, contentKind: "video", media: [video("B")] };
+  r.context.AkuMediaPostProcessor.processSnapshots("linkedin", [{ blocks: [block] }], id => cache.lookup(id));
+  assert.deepEqual(block.media, [video("B")]);
+});
+
+test("attempt summaries distinguish the first rejection for each post, without raw values", async () => {
+  for (const reason of ["player_missing", "owner_unverified", "player_not_ready", "traversal_limit",
+    "asset_conflict", "stream_empty", "unsupported_stream", "missing_dimensions", "resolver_unavailable",
+    "timeout", "acquisition_aborted", "unknown"]) {
+    const r = runtime(async () => {
+      if (reason === "resolver_unavailable") throw Error("https://private.example/secret");
+      if (reason === "timeout") return new Promise(() => {});
+      if (reason === "missing_dimensions") return response(target, { ...syntheticVideo(target), width: 0 });
+      return { ok: true, evidence: { candidates: [], diagnostics: {
+        firstRejection: reason === "unknown" ? "secret" : reason, text: "private", token: "sensitive",
+      } } };
+    });
+    const post = reconstructedPost();
+    if (reason === "player_missing") post.players = [];
+    if (reason === "owner_unverified") post.owner = null;
+    const linkedInAttempts = [];
+    const controller = new AbortController();
+    if (reason === "acquisition_aborted") controller.abort();
+    await r.lookup(post, { attemptLog: { attempts: linkedInAttempts }, signal: controller.signal });
+    assert.equal(linkedInAttempts.length, 1, reason);
+    assert.equal(linkedInAttempts[0].reason, reason === "unknown" ? "stream_empty" : reason);
+    assert.equal(linkedInAttempts[0].path, "direct");
+    assert.doesNotMatch(JSON.stringify(linkedInAttempts), /secret|private|sensitive|https|urn:|\d{9}/);
+  }
+});
+
+test("concurrent attempts retain separate per-post outcomes", async () => {
+  const a = [], b = [];
+  const r = runtime(async request => request.candidateIds[0] === target ? response(target) : { ok: true,
+    evidence: { candidates: [], diagnostics: { firstRejection: "player_not_ready" } } });
+  await Promise.all([r.lookup(reconstructedPost(), { attemptLog: { attempts: a } }),
+    r.lookup(reconstructedPost(other), { candidateId: other, attemptLog: { attempts: b } })]);
+  assert.equal(a[0].reason, "none");
+  assert.equal(b[0].reason, "player_not_ready");
+  assert.equal(a[0].candidates, 1);
+  assert.equal(b[0].candidates, 0);
+});
+
+test("feed direct_anchor ties the response to the live card, video and poster after hydration", async () => {
+  for (const change of ["none", "link", "player", "poster", "source", "aside", "recommend"]) {
+    const id = "linkedin:ugcpost:123456789";
+    const post = reconstructedPost();
+    post.getAttribute = () => null;
+    const anchor = { href: "https://www.linkedin.com/feed/update/urn:li:ugcPost:123456789/",
+      matches: sel => sel === "a[href]", closest: () => null, querySelector: () => null, getAttribute: () => null };
+    if (change === "aside" || change === "recommend") anchor.closest = sel => sel.includes(change) ? {} : null;
+    const query = post.querySelectorAll.bind(post);
+    post.querySelectorAll = sel => sel === "[data-urn], [data-id], a[href]" ? [anchor] : query(sel);
+    post.contains = node => node === post || node === anchor || post.players.includes(node);
+    const root = post.players[0];
+    const base = "https://dms.licdn.com/playlist/vid/v2/fixture/";
+    const video = root.querySelector("video");
+    video.poster = base + "thumbnail-low/0/frame";
+    video.currentSrc = "blob:fixture";
+    const stream = base + "mp4-720p/0/video";
+    let hydrated = false;
+    const r = runtime(async request => {
+      const evidence = resolveLinkedInStructuredMediaInMainWorld({ ...request,
+        document: { querySelectorAll: sel => sel === "[data-vjs-player]" ? post.players : [] },
+        videojs: { getPlayer: () => hydrated ? { source: stream } : null } });
+      if (hydrated) {
+        if (change === "link") anchor.href = "https://www.linkedin.com/feed/update/urn:li:ugcPost:987654321/";
+        if (change === "player") post.players[0] = { ...root };
+        if (change === "poster") video.poster = base + "thumbnail-low/1/new";
+        if (change === "source") video.currentSrc = "blob:replacement";
+      }
+      return { ok: true, evidence };
+    });
+    const cover = [{ kind: "image", url: video.poster, width: 1280, height: 720 }];
+    const result = await r.context.AkuMediaAcquisitionEngine.acquire({
+      source: "linkedin", container: post, candidateId: id, contentKind: "video",
+      initialMedia: cover, mediaRootDetected: true, attemptsAvailable: 1,
+      extractPrimary: () => cover, delay: async () => { hydrated = true; },
+    });
+    if (change === "aside" || change === "recommend") {
+      assert.equal(result.audit.linkedinAttempts[0].reason, "owner_unverified");
+      assert.equal(r.requests.length, 0);
+      continue;
+    }
+    assert.equal(result.audit.linkedinAttempts[0].reason, "player_not_ready");
+    assert.equal(result.audit.linkedinAttempts[1].path, "direct");
+    assert.equal(result.media.some(m => m.playbackUrl === stream), change === "none", change);
+    assert.equal(r.cache(id).length, change === "none" ? 1 : 0);
   }
 });

@@ -241,6 +241,8 @@
         if (!Array.isArray(structured) || structured.length === 0) continue;
         structuredBlockCount += 1;
         const previousMedia = Array.isArray(block.media) ? block.media : [];
+        const allowDeferred = globalThis.AkuSourceAdapters?.get?.(source)?.mediaAcquisition?.allowDeferred;
+        if (allowDeferred && !allowDeferred(block, structured)) continue;
         const processed = process(source, previousMedia, structured);
         if (processed.media.length === 0) continue;
         block.media = processed.media;

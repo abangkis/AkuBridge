@@ -71,6 +71,8 @@
       trace: [],
       candidateDiagnostics,
     };
+    const attemptLog = expectedKinds.includes("video") ? strategy.createAttemptLog?.(recoveredPermalink) : null;
+    if (attemptLog) Object.assign(base, attemptLog.fields);
     const primary = normalizeMedia(source, initialMedia);
     let partial = primary;
     const guarded = typeof strategy.isComplete === "function" || typeof strategy.createOwnerGuard === "function";
@@ -91,10 +93,13 @@
     };
     const structuredLookup = () => strategy.extractStructuredCandidates?.(container, {
       candidateId: mediaEvidence?.candidateId ?? candidateId, recoveredPermalink, excludeRoot, collectRootCandidates,
-      uniqueElements, deadlineAtMs, signal,
+      uniqueElements, deadlineAtMs, signal, attemptLog,
     });
     let interruption = guardFailure();
-    if (interruption) return finish([], { ...base, outcome: "unavailable", trace: [interruption] });
+    if (interruption) {
+      attemptLog?.guard(interruption);
+      return finish([], { ...base, outcome: "unavailable", trace: [interruption] });
+    }
     const structured = normalizeMedia(
       source,
       await structuredLookup() ?? [],

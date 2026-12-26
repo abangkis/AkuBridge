@@ -719,3 +719,13 @@ test("development probe reads a pinned managed document once and always releases
       ...(mode === "stale" ? [] : ["after_capture"]), "verify", "remove", "release"]);
   }
 });
+
+test("Embed lookup reports its own diagnostics without sharing player or post IDs", async () => {
+  const r = await embedVideo({ snapshot: true });
+  const [attempt] = r.mediaRecovery.linkedinAttempts;
+  assert.equal(attempt.path, "embed");
+  assert.equal(attempt.reason, "none");
+  assert.equal(attempt.unbound, true);
+  assert.equal(attempt.players, 1);
+  assert.doesNotMatch(JSON.stringify(attempt), /https|123456789|urn:li|secret/);
+});

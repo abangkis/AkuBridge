@@ -46,7 +46,8 @@
       if (claims.size > 8) throw new Error("claim_bound");
     };
     for (const node of [root, ...nodes]) {
-      if (!ownsPrimaryNode(root, node, candidates, outerShell) || node.closest(authoredBody)) continue;
+      if (!ownsPrimaryNode(root, node, candidates, outerShell) || node.closest(authoredBody) ||
+          node.closest('aside, [role="complementary"], [data-view-name*="recommend" i], [role="menu"], [role="dialog"]')) continue;
       for (const attribute of ["data-urn", "data-id"]) {
         const match = node.getAttribute(attribute)?.match(/^(?:urn:li:)?(activity|ugcPost|share)[:-](\d{5,30})$/i);
         if (match) add(nativePost(match[1], match[2]), "dom_urn");

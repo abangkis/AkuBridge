@@ -37,14 +37,26 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
   let directPlaybackURLCount = 0;
   let rejectedAdaptiveURLCount = 0;
   let candidateURNCount = 0;
-  let assignedCandidateCount = 0;
+  let firstRejection = roots.length ? null : "player_missing";
+  const reject = code => { firstRejection ??= code; };
+  const ambiguous = new Set();
+  let unboundMedia = null;
+  const assignedCandidateCount = 0;
 
   for (const root of roots) {
     if (traversedNodeCount >= maxTraversalNodes || candidates.size >= maxCandidates) break;
-    if (scoped && (roots.length !== 1 || requestedPlayerIds.size !== 1 || requestedIds.size !== 1)) continue;
+    if (scoped && (roots.length !== 1 || requestedPlayerIds.size !== 1 || requestedIds.size !== 1)) { reject("ambiguous_player"); continue; }
+    const excluded = 'aside, [role="complementary"], [role="comment"], [data-comment-id], [data-commentid], ' +
+      '.comments-comment-item, .comments-comment-entity, .comments-comments-list, .update-components-mini-update-v2, ' +
+      '[data-view-name*="recommend" i], [data-view-name="feed-shared-update-repost-content"], [role="menu"], [role="dialog"]';
+    if (roots.some(other => other !== root && other.id === root.id) ||
+        root.closest?.(excluded)?.matches?.(excluded)) { reject("owner_unverified"); continue; }
+    const card = root.closest?.('article, [role="article"], [role="listitem"], [data-view-name="feed-full-update"], .feed-shared-update-v2');
+    if (card?.querySelectorAll?.("[data-vjs-player]").length > 1) { reject("ambiguous_player"); continue; }
     const player = playerForRoot(root, videojs);
-    const element = scoped && dataProperty(player, "el_");
-    if (element && element !== root) continue;
+    const element = dataProperty(player, "el_");
+    if (!player) { reject("player_not_ready"); continue; }
+    if (element && element !== root) { reject("owner_changed"); continue; }
     if (player) resolvedPlayerCount += 1;
     const evidence = inspectPlayer(root, player);
     traversedNodeCount += evidence.traversedNodeCount;
@@ -52,19 +64,26 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
     rejectedAdaptiveURLCount += evidence.rejectedAdaptiveURLCount;
     candidateURNCount += evidence.candidateIds.length;
     // Never let a shared player or conflicting post claims populate multiple cards.
-    if (evidence.candidateIds.length > 1) continue;
-    const candidateIds = evidence.candidateIds.length > 0
-      ? evidence.candidateIds
-      : requestedPlayerIds.has(String(root?.id ?? ""))
-        ? [...requestedIds]
-        : [];
-    if (evidence.candidateIds.length === 0) assignedCandidateCount += candidateIds.length;
-    const playbackUrl = preferredPlaybackURL(evidence.playbackURLs);
+    if (evidence.conflict || evidence.candidateIds.length > 1) { reject("owner_conflict"); continue; }
+    // Requested IDs filter observations. Only the isolated adapter can attach
+    // an unlabelled player to a separately verified, still-current owner.
+    const candidateIds = evidence.candidateIds;
     const livePoster = safeLinkedInPosterURL(root.querySelector?.("video")?.poster);
     const posterUrl = livePoster ?? evidence.posterURLs[0]
-      ?? posterFromDOM(root, scoped);
-    if (scoped && !samePlayerAsset(evidence.playbackURLs, [posterUrl, ...evidence.posterURLs])) continue;
-    if (!playbackUrl || !posterUrl) continue;
+      ?? posterFromDOM(root);
+    if (!evidence.playbackURLs.length) {
+      reject(evidence.rejectedAdaptiveURLCount ? "unsupported_stream"
+        : traversedNodeCount >= maxTraversalNodes ? "traversal_limit" : "stream_empty");
+      continue;
+    }
+    if (!posterUrl) { reject("poster_missing"); continue; }
+    if (!samePlayerAsset(evidence.playbackURLs, [posterUrl, ...evidence.posterURLs])) {
+      reject("asset_conflict");
+      continue;
+    }
+    if (!scoped && candidateIds.length === 0) { reject("owner_unverified"); continue; }
+    const playbackUrl = preferredPlaybackURL(evidence.playbackURLs);
+    if (!playbackUrl) continue;
 
     const video = root.querySelector?.("video") ?? null;
     const rect = video?.getBoundingClientRect?.() ?? root.getBoundingClientRect?.() ?? {};
@@ -78,9 +97,14 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
       height: positiveInteger(video?.videoHeight) || positiveInteger(rect.height),
       provenance: "linkedin_main_world_player",
     });
+    if (scoped && candidateIds.length === 0) unboundMedia = media;
     for (const candidateId of candidateIds) {
-      if (requestedIds.size > 0 && !requestedIds.has(candidateId)) continue;
-      if (!candidates.has(candidateId)) candidates.set(candidateId, { candidateId, media: [media] });
+      if (requestedIds.size > 0 && !requestedIds.has(candidateId)) { reject("owner_conflict"); continue; }
+      if (candidates.has(candidateId)) {
+        reject("ambiguous_player");
+        ambiguous.add(candidateId);
+        candidates.delete(candidateId);
+      } else if (!ambiguous.has(candidateId)) candidates.set(candidateId, { candidateId, media: [media] });
       if (candidates.size >= maxCandidates) break;
     }
   }
@@ -89,7 +113,10 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
     runtimeRevision,
     resolverVersion: "linkedin-main-world-video-v1",
     candidates: [...candidates.values()],
+    ...(unboundMedia && { unboundMedia }),
     diagnostics: Object.freeze({
+      path: scoped ? "player" : "page",
+      firstRejection,
       playerRootCount: roots.length,
       resolvedPlayerCount,
       directPlaybackURLCount,
@@ -106,6 +133,15 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
     const playbackURLs = [];
     const posterURLs = [];
     const candidateIds = new Set(candidateIdsFromContainer(root));
+    const context = dataProperty(dataProperty(player, "trackingState"), "contextUrns");
+    if (Array.isArray(context)) {
+      for (const { value } of dataEntries(context, 32)) {
+        if (/^urn:li:(activity|ugcPost|share):\d{5,30}$/i.test(typeof value === "string" ? value : "")) {
+          candidateIds.add(normalizeCandidateId(value));
+        }
+      }
+    }
+    const hints = new Set();
     let rejectedAdaptiveURLCount = 0;
     let visitedCount = 0;
     const seen = new Set();
@@ -128,7 +164,7 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
       visitedCount += 1;
       for (const entry of dataEntries(value, 120)) {
         if (typeof entry.value === "string") {
-          for (const candidateId of candidateIdsFromText(entry.value)) candidateIds.add(candidateId);
+          for (const candidateId of candidateIdsFromText(entry.value)) hints.add(candidateId);
           const playback = safeLinkedInPlaybackURL(entry.value);
           if (playback) playbackURLs.push(playback);
           else if (looksAdaptiveVideoURL(entry.value)) rejectedAdaptiveURLCount += 1;
@@ -145,6 +181,7 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
       playbackURLs: unique(playbackURLs),
       posterURLs: unique(posterURLs),
       candidateIds: [...candidateIds].slice(0, 2),
+      conflict: [...hints].some(id => !candidateIds.has(id)),
       rejectedAdaptiveURLCount,
       traversedNodeCount: visitedCount,
     };
@@ -172,16 +209,12 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
       '[data-testid="mainFeed"] [role="listitem"], [data-view-name="feed-full-update"], '
       + '.feed-shared-update-v2, main [role="listitem"], main article',
     ) ?? root;
-    const values = [container?.getAttribute?.("data-urn"), container?.getAttribute?.("data-id")];
-    for (const element of container?.querySelectorAll?.("[data-urn], [data-id], a[href]") ?? []) {
-      values.push(
-        element.getAttribute?.("data-urn"),
-        element.getAttribute?.("data-id"),
-        element.href,
-        element.getAttribute?.("href"),
-      );
-    }
-    return unique(values.flatMap(candidateIdsFromText)).slice(0, 2);
+    // A link below the card may belong to comments, recommendations or a repost.
+    // Direct anchors are checked in the adapter with its full ownership policy.
+    return ["data-urn", "data-id"].flatMap(name => {
+      const value = container.getAttribute?.(name);
+      return /^urn:li:(activity|ugcPost|share):\d{5,30}$/i.test(value ?? "") ? candidateIdsFromText(value) : [];
+    });
   }
 
   function candidateIdsFromText(value) {
@@ -205,14 +238,13 @@ export function resolveLinkedInStructuredMediaInMainWorld(request = {}) {
 
   function samePlayerAsset(streams, posters) {
     // Renditions of the same LinkedIn asset may differ in resolution.
-    const key = url => new URL(url).pathname.match(/^\/playlist\/(?:vid\/v\d+\/)?([^/]+)\//)?.[1];
+    const key = url => new URL(url).pathname.match(/^\/(?:playlist\/(?:vid\/v\d+\/)?|dms\/image\/v\d+\/)([^/]+)\//)?.[1];
     const assets = new Set(streams.map(key));
     if (assets.size !== 1 || assets.has(undefined)) return false;
-    return posters.every(poster => !poster || new URL(poster).hostname !== "dms.licdn.com" || assets.has(key(poster)));
+    return posters.every(poster => !poster || assets.has(key(poster)));
   }
 
-  function posterFromDOM(root, scoped) {
-    const scope = scoped ? root : root?.parentElement?.parentElement ?? root;
+  function posterFromDOM(scope) {
     const values = [];
     for (const image of scope?.querySelectorAll?.("img[src]") ?? []) {
       values.push(image.currentSrc, image.src, image.getAttribute?.("src"));

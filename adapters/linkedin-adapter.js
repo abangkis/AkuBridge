@@ -29,7 +29,6 @@
     return { id: post.id, permalink: expectedPermalink };
   }
 
-  let lastLiveMediaDiagnostics = null;
   const baseMediaEvidenceRuntime = globalThis.AkuMediaPostProcessor?.createEvidenceRuntime?.({
     source: "linkedin",
     candidateIdFromContainer: linkedinCandidateIdFromContainer,
@@ -39,7 +38,7 @@
   }) ?? null;
   const mediaEvidenceRuntime = baseMediaEvidenceRuntime ? Object.freeze({
     ...baseMediaEvidenceRuntime,
-    responseDiagnostics: () => lastLiveMediaDiagnostics,
+    ingestStructured: ingestLinkedInMedia,
   }) : null;
   const liveMediaScans = new WeakMap();
 
@@ -153,6 +152,22 @@
       detectExpectedKinds: detectLinkedInExpectedMediaKinds,
       isComplete: linkedInMediaComplete,
       createOwnerGuard: linkedInOwnerGuard,
+      allowDeferred(block, incoming) {
+        // Embed recovery cannot use a different asset from a page-wide cache.
+        if (block.presentation?.permalinkSource !== "embed_urn") return true;
+        return block.media?.length === 1 && incoming.length === 1 &&
+          (block.media[0].posterUrl || block.media[0].url) === incoming[0].posterUrl;
+      },
+      createAttemptLog(proof) {
+        const attempts = [];
+        return {
+          fields: { linkedinAttempts: attempts }, attempts,
+          guard(reason) {
+            attempts.push({ path: proof?.url ? "embed" : "direct", stage: "guard",
+              elapsedMs: 0, players: 0, candidates: 0, reason });
+          },
+        };
+      },
       extractStructuredCandidates: collectLinkedInStructuredMediaCandidates,
       extractCandidates: extractLinkedInRecoveryCandidates,
     }),
@@ -823,11 +838,45 @@
     return linkedinPlatformIdFromCandidates(values);
   }
 
+  function linkedInAsset(value) {
+    try {
+      const url = new URL(value);
+      return url.pathname.match(/^\/(?:playlist\/(?:vid\/v\d+\/)?|dms\/image\/v\d+\/)([^/]+)\//)?.[1] ?? null;
+    } catch { return null; }
+  }
+
+  function ingestLinkedInMedia(payload) {
+    const candidates = Array.isArray(payload) ? payload : payload?.candidates;
+    if (!Array.isArray(candidates) || candidates.length > 24) return 0;
+    const accepted = [];
+    for (const entry of candidates) {
+      const id = linkedinPlatformIdFromCandidates([entry?.candidateId]);
+      if (!id || !Array.isArray(entry.media) || !entry.media.length || entry.media.length > 20 ||
+          candidates.filter(row => linkedinPlatformIdFromCandidates([row?.candidateId]) === id).length !== 1) continue;
+      const variants = entry.media.map(normalizeLinkedInStructuredMedia);
+      const media = variants[0];
+      if (!media || variants.some(v => !v || linkedInAsset(v.playbackUrl) !== linkedInAsset(media.playbackUrl))) continue;
+      const previous = baseMediaEvidenceRuntime.lookup(id);
+      if (previous.some(item => linkedInAsset(item.playbackUrl) !== linkedInAsset(media.playbackUrl))) continue;
+      accepted.push(entry);
+    }
+    return baseMediaEvidenceRuntime.ingestStructured({ candidates: accepted });
+  }
+
+  function playerResult(evidence, id, poster) {
+    const matches = evidence?.candidates?.filter?.(entry => entry?.candidateId === id);
+    if (!matches) return null;
+    const value = evidence.candidates.length === 0 ? evidence.unboundMedia
+      : matches.length === 1 && matches[0].media?.length === 1 ? matches[0].media[0] : null;
+    const media = normalizeLinkedInStructuredMedia(value);
+    return media && (!poster || linkedInAsset(poster) === linkedInAsset(media.playbackUrl)) ? media : null;
+  }
+
   function normalizeLinkedInStructuredMedia(value) {
     if (!value || value.kind !== "video") return null;
     const posterUrl = safeLinkedInStructuredMediaURL(value.posterUrl || value.url, "poster");
     const playbackUrl = safeLinkedInStructuredMediaURL(value.playbackUrl, "video");
-    if (!posterUrl || !playbackUrl) return null;
+    if (!posterUrl || !playbackUrl || !linkedInAsset(playbackUrl) || linkedInAsset(posterUrl) !== linkedInAsset(playbackUrl)) return null;
     return Object.freeze({
       kind: "video",
       url: posterUrl,
@@ -855,16 +904,17 @@
         linkedinPlatformIdFromCandidates([recoveredPermalink.url]) === expected &&
         resolvePostIdentity(container).status === "missing";
     }
-    const initial = linkedinCandidateIdFromContainer(container);
+    const initial = resolvePostIdentity(container).id;
     return () => {
-      const current = linkedinCandidateIdFromContainer(container);
+      const current = resolvePostIdentity(container).id;
       return container?.isConnected !== false && Boolean(expected) && initial === expected && current === expected;
     };
   }
 
   async function collectLinkedInStructuredMediaCandidates(container, {
-    candidateId, recoveredPermalink, deadlineAtMs = Number.POSITIVE_INFINITY, signal,
+    candidateId, recoveredPermalink, deadlineAtMs = Number.POSITIVE_INFINITY, signal, attemptLog,
   } = {}) {
+    const linkedInAttempts = attemptLog?.attempts;
     const normalizedCandidateId = linkedinPlatformIdFromCandidates([candidateId]);
     const pageUrl = globalThis.location?.href ?? globalThis.window?.location?.href;
     const matchesOwner = linkedInOwnerGuard(container, normalizedCandidateId, recoveredPermalink);
@@ -872,94 +922,95 @@
       return !signal?.aborted && Date.now() < deadlineAtMs && matchesOwner() &&
         pageUrl === (globalThis.location?.href ?? globalThis.window?.location?.href);
     };
-    if (!normalizedCandidateId || !ownerValid()) return [];
     const scoped = Boolean(recoveredPermalink?.url);
-    const cached = () => scoped ? [] : (
-      normalizedCandidateId
-        ? mediaEvidenceRuntime?.lookup?.(normalizedCandidateId) ?? []
-        : mediaEvidenceRuntime?.lookupContainer?.(container) ?? []
-    ).map((entry) => ({
-      ...entry,
-      trustedMediaRoot: true,
-      urlSource: entry.provenance ?? "linkedin_main_world_player",
-    }));
+    const runtime = globalThis.chrome?.runtime;
     const expectedKinds = detectLinkedInExpectedMediaKinds(container, {
       excludeRoot: () => false,
-      uniqueElements: (values) => [...new Set(values)],
+      uniqueElements: values => [...new Set(values)],
     });
-    if (!expectedKinds.includes("video")) return cached();
-    const runtime = globalThis.chrome?.runtime;
-    if (typeof runtime?.sendMessage !== "function") return cached();
-
     const readPlayers = () => [...container.querySelectorAll?.("[data-vjs-player][id]") ?? []]
         .filter(element => {
           if (!ownsPostNode(container, element)) return false;
           const owner = element.closest?.('[data-view-name="feed-full-update"], .feed-shared-update-v2, [role="listitem"], article');
-          return !owner || owner === container || linkedinCandidateIdFromContainer(owner) === normalizedCandidateId;
+          return !owner || owner === container;
         })
         .filter(element => String(element.id ?? "").trim())
         .slice(0, 4);
     const players = readPlayers();
     const playerIds = players.map(element => String(element.id).trim().slice(0, 240));
-    if (playerIds.length === 0) return cached();
-    // A post-wide cache cannot prove which live player supplied an Embed result.
-    if (scoped) {
-      if (players.length !== 1 || playerIds[0] !== players[0].id) return [];
-      const player = players[0];
-      const video = player.querySelector?.("video");
-      const poster = video?.poster;
-      const currentSrc = video?.currentSrc;
-      const { response } = await boundedLinkedInMediaRequest(runtime, normalizedCandidateId, playerIds, {
-        deadlineAtMs, signal,
-      });
-      const current = readPlayers();
-      if (!ownerValid() || current.length !== 1 || current[0] !== player || player.id !== playerIds[0] ||
-          video !== player.querySelector?.("video") || video?.poster !== poster ||
-          video?.currentSrc !== currentSrc || !response?.ok) return [];
-      const candidates = response.evidence?.candidates;
-      if (candidates?.length !== 1 || candidates[0]?.candidateId !== normalizedCandidateId ||
-          candidates[0].media?.length !== 1) return [];
-      const media = normalizeLinkedInStructuredMedia(candidates[0].media[0]);
-      return media ? [{ ...media, trustedMediaRoot: true, urlSource: media.provenance }] : [];
+    const report = (stage, reason, outcome, evidence) => {
+      if (linkedInAttempts && linkedInAttempts.length < 4) {
+        linkedInAttempts.push({
+          path: scoped ? "embed" : "direct", stage, reason,
+          elapsedMs: Math.min(30000, Math.max(0, Math.round(outcome?.elapsedMs ?? 0))),
+          players: players.length,
+          candidates: Math.min(24, evidence?.candidates?.length ?? 0),
+          unbound: Boolean(evidence?.unboundMedia),
+          bounded: evidence?.diagnostics?.bounded === true,
+        });
+      }
+      return [];
+    };
+    if (signal?.aborted) return report("guard", "acquisition_aborted");
+    if (Date.now() >= deadlineAtMs) return report("guard", "timeout");
+    if (!normalizedCandidateId || !ownerValid()) return report("guard", "owner_unverified");
+    if (typeof runtime?.sendMessage !== "function") return report("request", "resolver_unavailable");
+    if (!expectedKinds.includes("video")) return report("player", "player_missing");
+    if (!players.length) {
+      // Only a previously verified stream for the same rendered poster may be reused.
+      const clips = [...container.querySelectorAll("video")].filter(node => ownsPostNode(container, node));
+      const cached = !scoped && clips.length === 1 && clips[0].poster
+        ? mediaEvidenceRuntime?.lookup(normalizedCandidateId)?.filter(m => m.posterUrl === clips[0].poster) : [];
+      if (!cached?.length) return report("player", "player_missing");
+      report("cache", "none");
+      return cached;
     }
+    if (players.length !== 1 || playerIds[0] !== players[0].id) return report("player", "ambiguous_player");
+    const player = players[0];
+    const video = player.querySelector?.("video");
+    const poster = video?.poster;
+    const currentSrc = video?.currentSrc;
     const key = JSON.stringify([normalizedCandidateId, playerIds]);
-    const samePlayers = current => current.length === players.length && current.every((player, index) => player === players[index]);
-    const validScope = () => ownerValid() && samePlayers(readPlayers()) &&
-      JSON.stringify(players.map(element => String(element.id).trim().slice(0, 240))) === JSON.stringify(playerIds);
-    let scan = liveMediaScans.get(container);
-    if (!scan || scan.key !== key || !samePlayers(scan.players) ||
+    let scan = scoped ? null : liveMediaScans.get(container);
+    if (!scan || scan.key !== key || scan.player !== player || scan.video !== video ||
         scan.deadlineAtMs !== deadlineAtMs || scan.signal !== signal) {
-      scan = { key, players, deadlineAtMs, signal };
+      scan = { key, player, video, deadlineAtMs, signal };
       scan.promise = boundedLinkedInMediaRequest(runtime, normalizedCandidateId, playerIds, {
         deadlineAtMs, signal,
-      }).then((outcome) => {
-        const response = outcome.response;
-        lastLiveMediaDiagnostics = Object.freeze({
-          status: outcome.status,
-          elapsedMs: outcome.elapsedMs,
-          ...(response?.evidence?.diagnostics ?? {}),
-          accepted: response?.ok === true,
-        });
-        if (validScope() && response?.ok && response.evidence) {
-          // A scoped response may enrich only its requested owner, never a neighbor.
-          mediaEvidenceRuntime?.ingestStructured?.({ candidates: response.evidence.candidates?.filter(
-            value => linkedinPlatformIdFromCandidates([value?.candidateId]) === normalizedCandidateId,
-          ) ?? [] });
-        }
-        return response;
-      }).catch((error) => {
-        lastLiveMediaDiagnostics = Object.freeze({
-          status: "unavailable",
-          reason: String(error?.message ?? error).slice(0, 200),
-        });
-        return null;
-      }).finally(() => {
+      }).catch(() => ({ status: "resolver_unavailable" })).finally(() => {
         if (liveMediaScans.get(container) === scan) liveMediaScans.delete(container);
       });
-      liveMediaScans.set(container, scan);
+      if (!scoped) liveMediaScans.set(container, scan);
     }
-    await scan.promise;
-    return validScope() ? cached() : [];
+    const outcome = await scan.promise;
+    const { response } = outcome;
+    const evidence = response?.evidence;
+    const reject = (stage, reason) => report(stage, reason, outcome, evidence);
+    if (signal?.aborted || outcome.status === "cancelled") return reject("request", "acquisition_aborted");
+    if (outcome.status === "timeout" || Date.now() >= deadlineAtMs) return reject("request", "timeout");
+    if (!ownerValid()) return reject("recheck", "owner_changed");
+    const current = readPlayers();
+    if (current.length !== 1 || current[0] !== player || player.id !== playerIds[0] ||
+        video !== player.querySelector?.("video") || video?.poster !== poster ||
+        video?.currentSrc !== currentSrc) return reject("recheck", "player_changed");
+    if (!response?.ok || !Array.isArray(evidence?.candidates)) return reject("request", "resolver_unavailable");
+    const media = playerResult(evidence, normalizedCandidateId, poster);
+    if (!media) {
+      const code = evidence.diagnostics?.firstRejection;
+      const reason = ["player_missing", "player_not_ready", "owner_unverified", "owner_conflict", "owner_changed",
+        "ambiguous_player", "unsupported_stream", "traversal_limit", "stream_empty", "poster_missing",
+        "asset_conflict", "resolver_unavailable"].includes(code) ? code :
+        evidence.candidates.length || evidence.unboundMedia ? "candidate_rejected" : "stream_empty";
+      return reject("resolve", reason);
+    }
+    if (!media.width || !media.height) return reject("geometry", "missing_dimensions");
+    if (media.width < 180 || media.height < 90) return reject("geometry", "small_dimensions");
+    // An Embed proof is local to this snapshot and must never populate the shared cache.
+    if (!scoped && !mediaEvidenceRuntime?.ingestStructured({ candidates: [
+      { candidateId: normalizedCandidateId, media: [media] },
+    ] })) return reject("cache", "asset_conflict");
+    report("accepted", "none", outcome, evidence);
+    return [{ ...media, trustedMediaRoot: true, urlSource: media.provenance }];
   }
 
   function boundedLinkedInMediaRequest(runtime, candidateId, playerIds, { deadlineAtMs, signal }) {
@@ -998,7 +1049,7 @@
         const imagePoster = host === "media.licdn.com" && /^\/dms\/image\//i.test(url.pathname);
         const playlistPoster = host === "dms.licdn.com" &&
           /^\/playlist\/vid\//i.test(url.pathname) &&
-          /\/thumbnail(?:-[a-z0-9]+)?\//i.test(url.pathname);
+          /\/thumbnail(?:-[a-z0-9]+(?:_\d{1,4}_\d{1,4})?)?\//i.test(url.pathname);
         if (!imagePoster && !playlistPoster) return null;
       } else if (
         host !== "dms.licdn.com" || !/^\/playlist\//i.test(url.pathname) ||

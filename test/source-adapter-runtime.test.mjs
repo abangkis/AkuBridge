@@ -379,8 +379,8 @@ test("Browser freshness capabilities stay independent of worker verification ide
 });
 
 for (const [source, owner, posterUrl, playbackUrl] of [
-  ["linkedin", "linkedin:activity:123456", "https://media.licdn.com/dms/image/poster.jpg",
-    "https://dms.licdn.com/playlist/vid/post/mp4-720p/clip.mp4"],
+  ["linkedin", "linkedin:activity:123456", "https://media.licdn.com/dms/image/v2/post/videocover/0/frame",
+    "https://dms.licdn.com/playlist/vid/v2/post/mp4-720p/clip.mp4"],
   ["instagram", "instagram:post:ABC_123", "https://instagram.example.fbcdn.net/v/poster.jpg",
     "https://instagram.example.fbcdn.net/o1/video.mp4"],
   ["facebook", "facebook:post:123456", "https://video.example.fbcdn.net/poster.jpg",
