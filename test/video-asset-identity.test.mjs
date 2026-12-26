@@ -36,7 +36,7 @@ test("both serialized Instagram resolvers bind a video to its exact owner, paren
 });
 
 test("ambiguous or rounded IDs never grant a binding", () => {
-  for (const override of [{ pk: 1e19 }, { id: "123_123" }, { id: "12345678901234567890_999" },
+  for (const override of [{ pk: 1e19 }, { id: "123_123" },
     { user: { username: "video.account" } }, { carousel_media: [video(null)] }]) {
     for (const values of capture(override)) assert.equal(values[0].videoBinding, undefined);
   }
@@ -72,8 +72,11 @@ test("both resolvers reject contradictory IDs and compare original integer token
     assert.equal(resolve(exact), "ig1:Ab_C:123:12345678901234567891:12345678901234567891");
     assert.equal(resolve(exact.replace("891_123", "892_123")), undefined);
   }
-  for (const override of [{ shortcode: "ab_C" }, { carousel_media: [{ ...video("45"), user: { pk: "456" } }] }]) {
-    for (const media of capture(override)) assert.equal(media[0].videoBinding, undefined);
+  // An explicit conflict must not leave a playable unbound stream.
+  for (const override of [{ shortcode: "ab_C" }, { id: "12345678901234567890_999" },
+    { id: "12345678901234567890_999", carousel_media: [video("45")] },
+    { carousel_media: [{ ...video("45"), user: { pk: "456" } }] }]) {
+    for (const media of capture(override)) assert.equal(media.length, 0);
   }
 });
 

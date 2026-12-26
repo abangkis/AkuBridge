@@ -339,15 +339,18 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       return /^[1-9]\d{0,29}$/.test(first || other) ? first || other : "";
     }
     const alternate = dataProperty(post, "shortcode");
-    if (alternate != null && alternate !== code) return {};
+    if (alternate != null && alternate !== code) return null;
     const owner = id(dataProperty(post, "user"));
     const childUser = dataProperty(child, "user");
     // Missing IDs allow the existing unbound representation. A contradictory
     // account is positive evidence against attaching this child's stream.
     const childOwner = id(childUser);
-    const rawID = dataProperty(child, "id");
-    const suffix = typeof rawID === "string" ? /^\d+_(\d+)$/.exec(rawID)?.[1] : "";
-    if (owner && ((childOwner && childOwner !== owner) || (suffix && suffix !== owner))) return null;
+    const foreignSuffix = item => {
+      const raw = dataProperty(item, "id");
+      const suffix = typeof raw === "string" ? /^\d+_(\d+)$/.exec(raw)?.[1] : "";
+      return suffix && suffix !== owner;
+    };
+    if (owner && ((childOwner && childOwner !== owner) || foreignSuffix(post) || foreignSuffix(child))) return null;
     if (childUser != null && childOwner !== owner) return {};
     const parent = id(post, owner), asset = id(child, owner);
     if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
