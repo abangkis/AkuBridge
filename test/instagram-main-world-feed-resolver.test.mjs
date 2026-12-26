@@ -665,3 +665,23 @@ test("targeted readiness failure preserves the rejection and reports the lookup 
     return true;
   });
 });
+
+test("feed and media resolvers prefer a non-elapsed video in the same child", async t => {
+  const { resolveInstagramStructuredMediaInMainWorld } = await import("../instagram-main-world-media-resolver.js");
+  t.mock.method(Date, "now", () => 0x70000000 * 1000);
+  const item = instagramItem({code:"Fresh_123", username:"example"});
+  const video = (query,width) => ({width,height:720,url:"https://s.cdninstagram.com/"+width+".mp4"+query});
+  const small = video("?oe=70000001",640), large = video("?oe=70000000",1080);
+  for (const resolve of [resolveInstagramStructuredMediaInMainWorld, resolveInstagramStructuredFeedInMainWorld]) {
+    const run = videos => withScripts([JSON.stringify({items:[{...item,video_versions:videos}]})],()=>resolve().candidates[0].media);
+    for (const list of [[small,large],[large,small]]) assert.equal(run(list)[0].playbackUrl,small.url);
+    assert.equal(run([large,video("?oe=60000000",640)])[0].playbackUrl,large.url);
+    for (const q of ["","?oe=na","?oe=60000000&oe=60000000","?oe=00000000"]) {
+      const unknown=video(q,1080);
+      assert.equal(run([small,unknown])[0].playbackUrl,unknown.url);
+    }
+    const children=[large,small].map((v,i)=>({media_type:2,video_versions:[v],image_versions2:{candidates:[{width:720,height:720,url:"https://s.cdninstagram.com/"+i+".jpg"}]}}));
+    const result=withScripts([JSON.stringify({items:[{...item,media_type:8,carousel_media:children}]})],()=>resolve().candidates[0].media);
+    assert.deepEqual(result.map(v=>v.playbackUrl),[large.url,small.url]);
+  }
+});

@@ -154,7 +154,7 @@
       }
       if (source === "x" && match.kind === "video" &&
           (structuredValue.kind !== "video" || capturePolicy.xPlaybackRank(match) > capturePolicy.xPlaybackRank(structuredValue))) {
-        combined.push(match);
+        combined.push(capturePolicy.withXAlternative(match, structuredValue));
         continue;
       }
       const materiallyEnriched = match.kind !== structuredValue.kind ||
@@ -162,9 +162,10 @@
         match.playbackUrl !== structuredValue.playbackUrl ||
         (!match.width && Boolean(structuredValue.width)) ||
         (!match.height && Boolean(structuredValue.height));
+      const enriched = source === "x" ? capturePolicy.withXAlternative(structuredValue, match) : structuredValue;
       combined.push({
         ...match,
-        ...structuredValue,
+        ...enriched,
         url: match.posterUrl || match.url || structuredValue.posterUrl || structuredValue.url,
         posterUrl: structuredValue.kind === "video"
           ? match.posterUrl || match.url || structuredValue.posterUrl || structuredValue.url

@@ -293,8 +293,8 @@
         continue;
       }
       const playbackUrl = kind === "video" ? safeMediaUrl(source, value.playbackUrl) : null;
-      const inlineUrl = source === "x" && playbackUrl && !isXMP4(playbackUrl)
-        ? xHlsMasterUrl(url, playbackUrl)
+      const inlineUrl = source === "x" && playbackUrl
+        ? xPlaybackUrl(url, playbackUrl)
         : playbackUrl;
       const width = clampInteger(Math.round(value.width), 0, 8_192, 0);
       const height = clampInteger(Math.round(value.height), 0, 8_192, 0);
@@ -311,14 +311,17 @@
         && /^ig1:[A-Za-z0-9_-]{3,80}(?::[1-9]\d{0,29}){3}$/.test(value.videoBinding) ? value.videoBinding : "";
       const identity = binding || mediaIdentity(source, url);
       const previous = seen.get(identity);
-      const candidate = createMediaCandidate(value, kind, url, inlineUrl, width, height, binding);
+      let candidate = createMediaCandidate(value, kind, url, inlineUrl, width, height, binding);
+      if (source === "x") candidate = withXAlternative(candidate, value);
       if (previous) {
         diagnostics.duplicateCount += 1;
         const prior = media[previous.index];
-        const playbackPriority = source === "x" ? xPlaybackRank(candidate) - xPlaybackRank(prior) : 0;
+        const playbackPriority = playbackRank(source, candidate) - playbackRank(source, prior);
         if (playbackPriority ? playbackPriority > 0 : preferMediaCandidate(value, previous.input, url, previous.url)) {
-          media[previous.index] = candidate;
+          media[previous.index] = source === "x" ? withXAlternative(candidate, prior) : candidate;
           seen.set(identity, { ...previous, input: value, url });
+        } else if (source === "x") {
+          media[previous.index] = withXAlternative(prior, candidate);
         }
         continue;
       }
@@ -439,6 +442,10 @@
       if (candidate.kind !== "video") continue;
       entries ??= globalThis.performance?.getEntriesByType?.("resource") || [];
       const playback = xPlaybackUrl(candidate.posterUrl, candidate.playbackUrl, entries);
+      if (playback && isXMP4(playback)) {
+        const master = findXHlsMasterUrl(candidate.posterUrl, entries);
+        if (master) candidate.playbackAlternatives = [master];
+      }
       candidate.playbackUrl = playback;
       candidate.playbackMode = playback ? "inline" : "native";
     }
@@ -488,8 +495,40 @@
   function xPlaybackUrl(poster, directPlayback, entries = []) {
     if (!xVideoCDNUrl(poster, "https://pbs.twimg.com")) return null;
     const direct = xVideoCDNUrl(directPlayback, "https://video.twimg.com");
-    if (direct && isXMP4(direct.href)) return direct.href;
+    if (direct && isXMP4(direct.href)) {
+      // A generic poster has no encoded video ID. Its owning media entity
+      // must still be checked by the source resolver.
+      const identity = xAssetIdentity(poster);
+      if (!identity.startsWith("x-video:")) return direct.href;
+      const [, family, id] = identity.split(":");
+      const matches = family === "tweet_video"
+        ? direct.pathname === "/tweet_video/" + id + ".mp4"
+        : direct.pathname.startsWith("/" + family + "/" + id + "/");
+      if (matches) return direct.href;
+    }
     return xHlsMasterUrl(poster, directPlayback) || findXHlsMasterUrl(poster, entries);
+  }
+
+  function playbackRank(source, media) {
+    if (source === "x") return xPlaybackRank(media);
+    if (media.kind !== "video" || media.playbackMode !== "inline" || !media.playbackUrl) return 0;
+    const strategy = globalThis.AkuSourceAdapters?.get?.(source)?.mediaAcquisition;
+    if (strategy?.isComplete) return strategy.isComplete([media]) ? 1 : 0;
+    return source === "instagram" && /\.mp4$/i.test(new URL(media.playbackUrl).pathname) ? 1 : 0;
+  }
+
+  // Retain at most one admitted master for a progressive video. Never
+  // copy the other entry's poster, role or ownership into the winning slot.
+  function withXAlternative(primary, other) {
+    const mp4 = xVideoCDNUrl(primary.playbackUrl, "https://video.twimg.com");
+    if (primary.kind !== "video" || primary.playbackMode !== "inline" || !mp4 || !isXMP4(mp4.href)) return primary;
+    const poster = primary.posterUrl || primary.url;
+    const alternate = item => Array.isArray(item?.playbackAlternatives) ? item.playbackAlternatives[0] : null;
+    for (const url of [alternate(primary), other?.playbackUrl, alternate(other)]) {
+      const master = xHlsMasterUrl(poster, url);
+      if (master) return Object.freeze({ ...primary, playbackAlternatives: Object.freeze([master]) });
+    }
+    return primary;
   }
 
   function xPlaybackRank(media) {
@@ -688,6 +727,7 @@
     findXHlsMasterUrl,
     xPlaybackUrl,
     xPlaybackRank,
+    withXAlternative,
     mediaUrlFromCssBackground,
   });
 })();

@@ -229,7 +229,15 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
         height: positiveInteger(dataProperty(entry, "height")),
       });
     }
-    candidates.sort((left, right) => right.width * right.height - left.width * left.height);
+    // A single well-formed oe is only a hint. Retain stale-only evidence for refresh.
+    const now = Date.now();
+    function elapsed(candidate) {
+      if (kind !== "video") return 0;
+      const hints = new URL(candidate.url).searchParams.getAll("oe");
+      const seconds = hints.length === 1 && /^[a-f0-9]{8}$/i.test(hints[0]) ? parseInt(hints[0], 16) : 0;
+      return seconds > 0 && seconds * 1000 <= now ? 1 : 0;
+    }
+    candidates.sort((left, right) => elapsed(left) - elapsed(right) || right.width * right.height - left.width * left.height);
     return candidates[0] ?? null;
   }
 

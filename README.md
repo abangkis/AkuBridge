@@ -1,7 +1,7 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.69`** / Chrome manifest
-**`0.9.69.0`** / runtime **`source-adapters-v196`**.
+Current source candidate identity: **`0.9.70`** / Chrome manifest
+**`0.9.70.0`** / runtime **`source-adapters-v197`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release

@@ -294,3 +294,39 @@ test("a second LinkedIn video cannot resolve the first poster or hide another li
     { outcome: "unresolved", limitation: "foreground_required", expectedKinds: ["video"] });
   assert.equal(audit.limitation, "foreground_required");
 });
+
+test("owned inline streams survive a larger matching poster in either order", () => {
+  for (const source of ["instagram","facebook","linkedin","x"]) {
+    const p = runtime(source).AkuBoundedCapturePolicy;
+    const v = video(source,"12345"), other = video(source,"67890");
+    for (const kind of ["image","video"]) {
+      const poster = {kind, url:v.url, width:1280, height:720};
+      for (const pair of [[poster,v],[v,poster]]) {
+        const result = p.normalizeMediaCandidates(source,[...pair,{...poster,url:other.url}]);
+        assert.equal(result.length,2);
+        assert.equal(result[0].playbackUrl,v.playbackUrl);
+        assert.equal(result[1].playbackUrl,null);
+      }
+    }
+    if (source==="instagram") {
+      const slides = ["1","2"].map(id=>({...v,videoBinding:"ig1:Abc:123:456:"+id}));
+      assert.equal(p.normalizeMediaCandidates(source,slides).length,2);
+    }
+  }
+});
+
+test("Instagram deferred poster-only child stays unresolved until its stream arrives", () => {
+  const p=runtime("instagram").AkuMediaPostProcessor;
+  const a={...video("instagram","123"),videoBinding:"ig1:Abc:123:456:100"};
+  const b={...video("instagram","456"),videoBinding:"ig1:Abc:123:456:101"};
+  for (const initial of [[],[a]]) {
+    const block={media:initial,mediaRecovery:{expectedKinds:["video"]}};
+    const feed=values=>p.processSnapshots("instagram",[{blocks:[block]}],()=>values);
+    feed([...initial,{...b,playbackMode:"native",playbackUrl:null}]);
+    assert.equal(block.mediaRecovery.limitation,"video_stream_not_resolved");
+    assert.equal(block.media.at(-1).playbackMode,"native");
+    feed([b]);feed([b]);
+    assert.deepEqual(Array.from(block.media,m=>m.videoBinding),[...initial,b].map(m=>m.videoBinding));
+    assert.equal(block.mediaRecovery.limitation,"");
+  }
+});

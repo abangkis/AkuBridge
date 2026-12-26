@@ -176,7 +176,15 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
         height: positiveInteger(dataProperty(entry, "height")),
       });
     }
-    playbackCandidates.sort((left, right) => mediaScore(right) - mediaScore(left));
+    // A single well-formed oe is only a hint. Retain stale-only evidence for refresh.
+    const now = Date.now();
+    function elapsed(candidate) {
+
+      const hints = new URL(candidate.url).searchParams.getAll("oe");
+      const seconds = hints.length === 1 && /^[a-f0-9]{8}$/i.test(hints[0]) ? parseInt(hints[0], 16) : 0;
+      return seconds > 0 && seconds * 1000 <= now ? 1 : 0;
+    }
+    playbackCandidates.sort((left, right) => elapsed(left) - elapsed(right) || mediaScore(right) - mediaScore(left));
     const playback = playbackCandidates[0];
     const imageVersions = dataProperty(dataProperty(value, "image_versions2"), "candidates");
     const posterCandidates = [];

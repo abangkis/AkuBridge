@@ -110,6 +110,11 @@
     }),
     mediaAcquisition: Object.freeze({
       version: "instagram-media-acquisition-v2",
+      isComplete(media, { expectedKinds = [], contentKind } = {}) {
+        const videos = (media ?? []).filter(item => item.kind === "video");
+        if (!videos.length) return contentKind !== "video" && !expectedKinds.includes("video");
+        return videos.every(item => item.playbackMode === "inline" && safeInstagramMediaUrl(item.playbackUrl, "video"));
+      },
       createOwnerGuard: (container, id) => () => Boolean(id) && instagramCandidateIdFromContainer(container) === id,
       maxAttempts: 1,
       settleMs: 800,

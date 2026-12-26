@@ -110,3 +110,39 @@ test("an owned X HLS playlist only enriches a DOM video with the same asset", ()
   assert.equal(merged.media.length, 2);
   assert.equal(merged.media.find(entry => entry.posterUrl === poster).playbackUrl, null);
 });
+
+test("foreign progressive URL cannot supply the owning poster in DOM or deferred evidence", () => {
+  const wrong=stream.replace(asset,quoteAsset)+"vid/a.mp4";
+  const {media,processor}=fixture([],wrong);
+  assert.equal(media[0].playbackMode,"native");
+  assert.equal(media[0].playbackUrl,null);
+  const block={media,mediaRecovery:{expectedKinds:["video"]}};
+  const update=url=>processor.processSnapshots("x",[{blocks:[block]}],()=>[{...media[0],playbackUrl:url,playbackMode:"inline"}]);
+  update(wrong);
+  assert.equal(block.media[0].playbackUrl,null);
+  assert.equal(block.mediaRecovery.limitation,"video_stream_not_resolved");
+  assert.equal(fixture([{name:playlist}],wrong).media[0].playbackUrl,playlist);
+  update(stream+"vid/a.mp4");
+  assert.equal(block.media[0].playbackUrl,stream+"vid/a.mp4");
+});
+
+test("one bounded, matching master survives MP4 deduplication and deferred enrichment", () => {
+  const mp4=stream+"vid/a.mp4";
+  const {media:[p],processor}=fixture([],mp4);
+  const {media:[h]}=fixture([{name:playlist}]);
+  for (const [a,b] of [[p,h],[h,p]]) {
+    const merged=processor.process("x",[a,b],[]).media;
+    assert.equal(merged.length,1);
+    assert.equal(merged[0].playbackUrl,mp4);
+    assert.deepEqual(Array.from(merged[0].playbackAlternatives),[playlist]);
+    const block={media:[a]};
+    for(let i=0;i<2;i++) processor.processSnapshots("x",[{blocks:[block]}],()=>[b]);
+    assert.equal(block.media.length,1);
+    assert.deepEqual(Array.from(block.media[0].playbackAlternatives),[playlist]);
+  }
+  for (const rejected of [quotePlaylist,playlist+"a".repeat(2048),playlist.replace(".m3u8",".ts")]) {
+    assert.equal(processor.process("x",[{...p, playbackAlternatives:[rejected,playlist]}],[]).media[0].playbackAlternatives,undefined);
+  }
+  const many={...p,playbackAlternatives:Array(50).fill(playlist)};
+  assert.equal(processor.process("x",[many],[]).media[0].playbackAlternatives.length,1);
+});
