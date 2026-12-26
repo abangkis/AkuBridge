@@ -578,12 +578,61 @@ function withScripts(texts, callback) {
   }
 }
 
+test("a coded Reels redirect admits only the requested post and preserves the native binding", async () => {
+  const item = instagramItem({ code: "Secret_123", username: "aku.example" });
+  item.user.pk = "123";
+  item.pk = "456";
+  const foreign = instagramItem({ code: "secret_123", username: "other" });
+  const original = "https://www.instagram.com/reel/Secret_123/";
+  for (const [path, link] of [
+    ["reels/Secret_123/?source=private", undefined],
+    ["reels/Secret_123#private", "/reels/Secret_123/"],
+    ["p/Secret_123/", "/reel/Secret_123/"],
+  ]) {
+    const worker = feedWorkerFixture(assessInstagramFixture(), [foreign, { ...item, link }].map(x => JSON.stringify(x)));
+    const prepared = await worker.prepare(15000, { url: original, deadline: Date.now() + 30000 }, "https://www.instagram.com/" + path);
+    const d = prepared.structuredFeedDiagnostics;
+    assert.equal(d.videoLookup.boundRoute, path.split("/")[0]);
+    assert.equal(d.videoLookup.shortcodeMatch, true);
+    assert.equal(d.otherOwnerCount, 1);
+    assert.doesNotMatch(JSON.stringify(d), /secret_123|private|instagram\.com/i);
+    const blocks = prepared.structuredFeedFallback.snapshots[0].blocks;
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].permalink, original);
+    assert.equal(blocks[0].media[0].videoBinding, "ig1:Secret_123:123:456:456");
+  }
+});
+
+test("plural Reels links never broaden unbound feed evidence or match an unrelated video", async () => {
+  const code = "Video_X";
+  const url = "https://www.instagram.com/reel/" + code + "/";
+  const item = instagramItem({ code, username: "aku.example" });
+  const ordinary = JSON.stringify({ ...item, link: "/reels/Video_X/" });
+  assert.equal(withScripts([ordinary], () => resolveInstagramStructuredFeedInMainWorld()).candidates.length, 0);
+  const scripts = ["/reels/", "/reels/video_X/", "/reels/Video_X/extra", "https://example.org/reels/Video_X/"]
+    .map(link => JSON.stringify({ ...item, link }));
+  scripts.push(JSON.stringify(instagramItem({ code: "Other", username: "other" })));
+  const { result, executions } = await feedWorkerFixture(assessInstagramFixture(), scripts)
+    .lookup({ url, deadline: Date.now() + 30000 }, { tabId: 42, boundUrl: url.replace("/reel/", "/reels/") });
+  assert.equal(executions, 1);
+  assert.equal(result.observation, null);
+  assert.equal(result.diagnostics.otherOwnerCount, 1);
+  assert.equal(result.diagnostics.candidateRejectionCounts.invalid_post_link, 4);
+  assert.equal(result.diagnostics.outcome, "no_candidates");
+});
+
 test("targeted diagnostics distinguish an unrecognized route, a changed code and an unsafe tab without scanning", async () => {
   const url = "https://www.instagram.com/reel/SecretCode/?token=private";
   const lease = { tabId: 42, boundUrl: url };
   for (const [reason, request, tab, route, match] of [
     ["invalid_target", { url: "https://example.org/reel/SecretCode/" }, lease, "reel", null],
-    ["unrecognized_tab_route", {}, { ...lease, boundUrl: url.replace("/reel/", "/reels/") }, "reels", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: "https://www.instagram.com/reels/?code=SecretCode" }, "reels", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: "https://www.instagram.com/reels/SecretCode/more" }, "reels", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: "https://www.instagram.com/reels/Secret%43ode/" }, "reels", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: "https://instagram.com.evil.invalid/reels/SecretCode/" }, "other", null],
+    ["unrecognized_tab_route", {}, { ...lease, boundUrl: "https://instagram.com@evil.invalid/reels/SecretCode/" }, "other", null],
+    ["shortcode_mismatch", {}, { ...lease, boundUrl: "https://instagram.com/reels/secretCode/" }, "reels", false],
+    ["invalid_target", { url: url.replace("/reel/", "/reels/") }, lease, "reel", null],
     ["unrecognized_tab_route", {}, { ...lease, boundUrl: url.replace("instagram.com", "example.org") }, "other", null],
     ["shortcode_mismatch", {}, { ...lease, boundUrl: url.replace("SecretCode", "secretCode") }, "reel", false],
     ["lease_missing", {}, null, "missing", null],
@@ -622,7 +671,7 @@ test("targeted lookup records both route directions and distinguishes a complete
 
 test("deadline and document checks discard the result and retain the lookup stage", async () => {
   const url = "https://www.instagram.com/reel/SecretCode/";
-  const tab = { tabId: 42, boundUrl: url };
+  const tab = { tabId: 42, boundUrl: url.replace("/reel/", "/reels/") };
   for (const reason of ["deadline_before_scan", "deadline_after_scan", "document_changed"]) {
     let now = 10, checks = 0;
     const { result, executions } = await feedWorkerFixture(assessInstagramFixture(), [])
@@ -647,7 +696,7 @@ test("deadline and document checks discard the result and retain the lookup stag
 test("targeted readiness failure preserves the rejection and reports the lookup gate", async () => {
   const url = "https://www.instagram.com/reel/SecretCode/";
   const worker = feedWorkerFixture(assessInstagramFixture(), []);
-  await assert.rejects(worker.prepare(15000, { url, deadline: 30000 }, url.replace("/reel/", "/reels/")), error => {
+  await assert.rejects(worker.prepare(15000, { url, deadline: 30000 }, "https://www.instagram.com/reels/"), error => {
     assert.equal(error.code, "source_readiness_failed");
     const d = error.details.structuredFeedFallback;
     assert.equal(d.reason, "unrecognized_tab_route");

@@ -2530,17 +2530,20 @@ async function sampleLinkedInPaint(lease, paint, start, deadline, inWindow) {
   paint.visible ||= response.visible;
 }
 
-// Keep the accepted URL grammar identical to the targeted lookup contract.
-// Unrecognized paths are diagnostic categories only, never alternate owners.
-function instagramLookupRoute(url) {
+// Only a bound tab can supply a redirect alias. Keep stored targets canonical.
+function instagramLookupRoute(url, allowReelsRedirect = false) {
   const match = /^https:\/\/(?:www\.)?instagram\.com\/(p|reel|tv)\/([\w-]{3,80})\/?(?:[?#].*)?$/.exec(url);
   if (match) return { route: match[1], code: match[2] };
+  if (allowReelsRedirect) {
+    const redirect = /^https:\/\/(?:www\.)?instagram\.com\/reels\/([\w-]{3,80})\/?(?:[?#].*)?$/.exec(url);
+    if (redirect) return { route: "reels", code: redirect[1] };
+  }
   return { route: /^https:\/\/(?:www\.)?instagram\.com\/reels\//.test(url) ? "reels" : "other" };
 }
 
 async function collectStructuredFeedFallback(tabId, source, readiness, lookup, lease) {
   const target = lookup && instagramLookupRoute(lookup.url);
-  const bound = lookup && lease && instagramLookupRoute(lease.boundUrl);
+  const bound = lookup && lease && instagramLookupRoute(lease.boundUrl, target.route === "reel" || target.route === "p");
   const remaining = () => Math.max(0, Math.min(30_000, Math.floor(lookup.deadline - Date.now())));
   const startRemainingMs = lookup && remaining();
   const summary = () => ({

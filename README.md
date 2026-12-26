@@ -1,7 +1,7 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.70`** / Chrome manifest
-**`0.9.70.0`** / runtime **`source-adapters-v197`**.
+Current source candidate identity: **`0.9.71`** / Chrome manifest
+**`0.9.71.0`** / runtime **`source-adapters-v198`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
@@ -310,6 +310,14 @@ source permissions remain independently observable and are never inferred from
 the popup alone.
 
 The adapter foundation separates X, LinkedIn, Facebook, and Instagram DOM knowledge into source adapters loaded behind a common registry and catalog. The content runtime owns bounded scrolling, restoration, evidence normalization, and messaging; each adapter owns source matching, candidate discovery, author discovery, media exclusions, and pending-content labels. Instagram is opt-in and initially uses native-post fallback for blob-backed video while image evidence remains allowlisted to Instagram CDN hosts.
+
+During targeted Instagram recovery, a managed tab redirected to
+`/reels/{shortcode}/` can be scanned only when the shortcode matches the
+requested `/reel/` or `/p/` exactly, including case. A bare Reels page or
+ambiguous path cannot establish ownership. The lookup keeps the original
+tab, document and time limits. A matching structured Reels link maps to
+the canonical `/reel/` form for the targeted post. Sidecar still validates
+the owner, asset and generation before replacing a stream.
 
 `package:verify` validates Manifest V3 references, local module imports,
 product `version_name` alignment, and emits a SHA-256 file manifest plus

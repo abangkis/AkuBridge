@@ -253,6 +253,12 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
 
   function canonicalInstagramPostUrl(value, shortcode) {
     if (typeof value !== "string") return null;
+    // A targeted scan may see the redirected link in the provider payload too.
+    // Normalize only the exact post and keep the stored singular route.
+    if (request.targetCode === shortcode) {
+      const redirect = /^(?:https:\/\/(?:www\.)?instagram\.com)?\/reels\/([\w-]{3,80})\/?(?:[?#].*)?$/.exec(value);
+      if (redirect?.[1] === shortcode) return `https://www.instagram.com/reel/${shortcode}/`;
+    }
     try {
       const url = new URL(value, "https://www.instagram.com/");
       const match = url.pathname.match(/^\/(p|reel|tv)\/([A-Za-z0-9_-]{3,80})\/?$/i);
