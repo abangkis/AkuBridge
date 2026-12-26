@@ -2171,16 +2171,15 @@
     for (const video of container.querySelectorAll("video")) {
       if (excludeRoot?.contains?.(video) || adapter.ownsPostNode?.(container, video) === false) continue;
       const rect = video.getBoundingClientRect();
-      const playbackUrl = [
-        video.currentSrc,
-        video.src,
-        ...[...video.querySelectorAll("source[src]")].map((sourceElement) => sourceElement.src),
-      ].find((value) => /^https:\/\//i.test(value ?? ""));
       const posterUrl = [
         video.poster,
         video.getAttribute("poster"),
         renderedBackgroundUrl(video),
       ].map(normalizeHttpUrl).find(Boolean) ?? null;
+      const select = adapter.mediaAcquisition?.selectDOMPlayback;
+      const playbackUrl = select ? select(video, posterUrl) : [
+        video.currentSrc, video.src, ...[...video.querySelectorAll("source[src]")].map(element => element.src),
+      ].find(value => /^https:\/\//i.test(value ?? ""));
       candidates.push({
         kind: "video",
         url: posterUrl,

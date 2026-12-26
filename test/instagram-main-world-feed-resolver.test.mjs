@@ -715,6 +715,28 @@ test("targeted readiness failure preserves the rejection and reports the lookup 
   });
 });
 
+test("both Instagram resolvers preserve bound poster twins and reject a foreign carousel child", async () => {
+  const { resolveInstagramStructuredMediaInMainWorld } = await import("../instagram-main-world-media-resolver.js");
+  const post = instagramItem({ code: "Mixed_123", username: "fixture" });
+  post.pk = "500";
+  post.user.pk = "100";
+  post.media_type = 8;
+  post.product_type = "carousel_container";
+  const child = pk => ({ pk, media_type: 2, image_versions2: post.image_versions2 });
+  const foreign = { ...child("503"), user: { pk: "101" }, video_versions: post.video_versions };
+  for (const resolve of [resolveInstagramStructuredMediaInMainWorld, resolveInstagramStructuredFeedInMainWorld]) {
+    const run = children => withScripts([JSON.stringify({ items: [{ ...post, carousel_media: children }] })],
+      () => resolve().candidates[0]?.media ?? []);
+    const twins = run([child("501"), child("502")]);
+    assert.deepEqual(twins.map(m => m.videoBinding), ["ig1:Mixed_123:100:500:501", "ig1:Mixed_123:100:500:502"]);
+    assert.ok(twins.every(m => m.kind === "video" && m.playbackMode === "native"));
+    for (const bad of [foreign, { ...foreign, user: undefined, id: "503_101" }]) {
+      assert.deepEqual(run([child("501"), bad]), twins.slice(0, 1));
+      assert.deepEqual(run([bad]), []);
+    }
+  }
+});
+
 test("feed and media resolvers prefer a non-elapsed video in the same child", async t => {
   const { resolveInstagramStructuredMediaInMainWorld } = await import("../instagram-main-world-media-resolver.js");
   t.mock.method(Date, "now", () => 0x70000000 * 1000);

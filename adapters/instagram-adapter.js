@@ -110,6 +110,7 @@
     }),
     mediaAcquisition: Object.freeze({
       version: "instagram-media-acquisition-v2",
+      selectDOMPlayback: instagramDOMPlayback,
       isComplete(media, { expectedKinds = [], contentKind } = {}) {
         const videos = (media ?? []).filter(item => item.kind === "video");
         if (!videos.length) return contentKind !== "video" && !expectedKinds.includes("video");
@@ -597,6 +598,23 @@
       height: positiveMediaDimension(value.height),
       provenance: String(value.provenance || "instagram_structured_json").slice(0, 60),
     });
+  }
+
+  function instagramDOMPlayback(video) {
+    const active = safeInstagramMediaUrl(video.currentSrc, "video");
+    if (active) return active;
+    // A fallback must be unambiguous within this one player. Never borrow
+    // URLs from the page, an adjacent carousel item or a different player.
+    const choices = new Set();
+    const add = value => {
+      const url = safeInstagramMediaUrl(value, "video");
+      if (url) choices.add(url);
+    };
+    add(video.src);
+    const children = video.querySelectorAll?.("source[src]") ?? [];
+    if (children.length > 16) return null;
+    for (const child of children) add(child.src);
+    return choices.size === 1 ? choices.values().next().value : null;
   }
 
   function safeInstagramMediaUrl(value, kind) {

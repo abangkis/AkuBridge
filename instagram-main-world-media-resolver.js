@@ -159,7 +159,7 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
       const media = mediaFromItem(item, value);
       if (media) result.push(media);
     }
-    if (result.length > 0) return result;
+    if (Array.isArray(carousel) && carousel.length > 0) return result;
     const direct = mediaFromItem(value);
     return direct ? [direct] : [];
   }
@@ -201,7 +201,8 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     const poster = posterCandidates[0];
     if (!poster) return null;
     const binding = videoBinding(post, value, shortcodeFromObject(post));
-    const posterOnly = !playback && binding.videoBinding && dataProperty(value, "media_type") === 2;
+    if (binding === null && (playback || dataProperty(value, "media_type") === 2)) return null;
+    const posterOnly = !playback && binding?.videoBinding && dataProperty(value, "media_type") === 2;
     return playback || posterOnly
       ? {
           kind: "video",
@@ -319,7 +320,13 @@ export function resolveInstagramStructuredMediaInMainWorld(request = {}) {
     if (alternate != null && alternate !== code) return {};
     const owner = id(dataProperty(post, "user"));
     const childUser = dataProperty(child, "user");
-    if (childUser != null && id(childUser) !== owner) return {};
+    // Missing IDs allow the existing unbound representation. A contradictory
+    // account is positive evidence against attaching this child's stream.
+    const childOwner = id(childUser);
+    const rawID = dataProperty(child, "id");
+    const suffix = typeof rawID === "string" ? /^\d+_(\d+)$/.exec(rawID)?.[1] : "";
+    if (owner && ((childOwner && childOwner !== owner) || (suffix && suffix !== owner))) return null;
+    if (childUser != null && childOwner !== owner) return {};
     const parent = id(post, owner), asset = id(child, owner);
     if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
     return { videoBinding: ["ig1", code, owner, parent, asset].join(":") };

@@ -185,7 +185,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
       const image = bestMedia(dataProperty(dataProperty(root, "image_versions2"), "candidates"), "image");
       const video = bestMedia(dataProperty(root, "video_versions"), "video");
       const binding = videoBinding(value, root, normalizeShortcode(dataProperty(value, "code")));
-      const posterOnly = !video && binding.videoBinding && dataProperty(root, "media_type") === 2;
+      if (binding === null && (video || dataProperty(root, "media_type") === 2)) continue;
+      const posterOnly = !video && binding?.videoBinding && dataProperty(root, "media_type") === 2;
       const entry = (video || posterOnly) && image
         ? {
             kind: "video",
@@ -207,7 +208,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
               provenance: "instagram_structured_feed_json",
             }
           : null;
-      const key = entry?.playbackUrl || entry?.url;
+      const key = entry?.videoBinding || entry?.playbackUrl || entry?.url;
       if (!entry || !key || seen.has(key)) continue;
       seen.add(key);
       result.push(entry);
@@ -341,7 +342,13 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     if (alternate != null && alternate !== code) return {};
     const owner = id(dataProperty(post, "user"));
     const childUser = dataProperty(child, "user");
-    if (childUser != null && id(childUser) !== owner) return {};
+    // Missing IDs allow the existing unbound representation. A contradictory
+    // account is positive evidence against attaching this child's stream.
+    const childOwner = id(childUser);
+    const rawID = dataProperty(child, "id");
+    const suffix = typeof rawID === "string" ? /^\d+_(\d+)$/.exec(rawID)?.[1] : "";
+    if (owner && ((childOwner && childOwner !== owner) || (suffix && suffix !== owner))) return null;
+    if (childUser != null && childOwner !== owner) return {};
     const parent = id(post, owner), asset = id(child, owner);
     if (!owner || !parent || !asset || (post !== child && parent === asset)) return {};
     return { videoBinding: ["ig1", code, owner, parent, asset].join(":") };

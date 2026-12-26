@@ -18,3 +18,18 @@ test("X tries matching child sources after an unsupported or foreign current sou
   assert.equal(probe({ currentSrc: "https://invalid.test/video", poster: "https://pbs.twimg.com/media/a.jpg", tracks: [stream] })[0].playbackUrl, null);
   assert.equal(probe({ currentSrc: foreign, tracks: [...Array(128).fill(foreign), stream] })[0].playbackUrl, null);
 });
+
+test("Instagram checks only sources of this player and rejects ambiguous fallbacks", () => {
+  const probe = createVideoProbe("instagram");
+  const [, stream] = samples.instagram;
+  const blob = "blob:https://www.instagram.com/local";
+  const invalid = ["https://unsupported.invalid/first.mp4", "https://s.fbcdn.net/image.jpg",
+    "https://s.fbcdn.net:8443/video.mp4", "https://user@s.fbcdn.net/video.mp4"];
+  for (const currentSrc of [blob, ...invalid]) {
+    assert.equal(probe({ currentSrc, tracks: [...invalid, stream] })[0].playbackUrl, stream);
+    assert.equal(probe({ currentSrc, tracks: invalid })[0].playbackUrl, null);
+  }
+  assert.equal(probe({ currentSrc: blob, tracks: [stream, stream + "?other"] })[0].playbackUrl, null);
+  assert.equal(probe({ currentSrc: blob, tracks: [...Array(16).fill(""), stream] })[0].playbackUrl, null);
+  assert.equal(probe({ currentSrc: stream, tracks: ["https://s.fbcdn.net/other.mp4"] })[0].playbackUrl, stream);
+});

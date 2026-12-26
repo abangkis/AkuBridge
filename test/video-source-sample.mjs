@@ -61,7 +61,7 @@ export function videoContract() {
   const primary = x({ currentSrc: "https://unsupported.invalid/first.mp4", tracks: [samples.x[1]] });
   const quote = x({ poster: "https://pbs.twimg.com/ext_tw_video_thumb/45678/img/test.jpg",
     currentSrc: "blob:https://x.com/fixture", resources: ["https://video.twimg.com/ext_tw_video/45678/pu/pl/master.m3u8"] });
-  const instagram = createVideoProbe("instagram")();
+  const instagram = createVideoProbe("instagram")({ currentSrc: "https://unsupported.invalid/first.mp4", tracks: [samples.instagram[1]] });
   const linkedin = createVideoProbe("linkedin")();
   return [
     { source: "x", block: { evidenceKey: "fixture-x", platformId: "x:status:1000000000000001111",

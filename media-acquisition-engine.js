@@ -249,7 +249,9 @@
           .readAvailableCandidates()
         : strategy.extractCandidates(container, {
           excludeRoot,
-          collectRootCandidates,
+          collectRootCandidates: (root, options) => collectRootCandidates(root, {
+            ...options, selectDOMPlayback: strategy.selectDOMPlayback,
+          }),
           uniqueElements,
         });
       const alternate = normalizeMedia(source, alternateCandidates);
@@ -313,7 +315,7 @@
     return summary;
   }
 
-  function collectRootCandidates(root, { kind = "image", alt = "", excludeRoot = null } = {}) {
+  function collectRootCandidates(root, { kind = "image", alt = "", excludeRoot = null, selectDOMPlayback } = {}) {
     const values = [];
     for (const image of root.matches?.("img") ? [root] : root.querySelectorAll?.("img") ?? []) {
       if (excludeRoot?.contains?.(image)) continue;
@@ -325,12 +327,10 @@
     for (const video of root.matches?.("video") ? [root] : root.querySelectorAll?.("video") ?? []) {
       if (excludeRoot?.contains?.(video)) continue;
       const rect = video.getBoundingClientRect?.() ?? {};
-      const playbackUrl = [
-        video.currentSrc,
-        video.src,
-        ...[...(video.querySelectorAll?.("source[src]") ?? [])].map((entry) => entry.src),
-      ].find((value) => /^https:\/\//i.test(value ?? ""));
       const posterUrl = video.poster || video.getAttribute?.("poster") || renderedBackgroundUrl(video);
+      const playbackUrl = selectDOMPlayback ? selectDOMPlayback(video, posterUrl) : [
+        video.currentSrc, video.src, ...[...(video.querySelectorAll?.("source[src]") ?? [])].map(entry => entry.src),
+      ].find(value => /^https:\/\//i.test(value ?? ""));
       values.push({
         kind: "video",
         url: posterUrl,
