@@ -67,6 +67,12 @@
       ".feed-shared-actor img",
     ]),
     resolvePostIdentity,
+    recapture: Object.freeze({
+      applies: mode => mode === "recapture_media",
+      id: detailId, select: selectDetailCandidate, reject: rejectDetailBlock,
+      availability: () => /^\/404\/?$/i.test(window.location.pathname)
+        ? { state: "source_unavailable", message: "LinkedIn did not find the requested post." } : null,
+    }),
     ownsPostNode,
     isCandidateVisible,
     assessFinalScroll,
@@ -158,13 +164,17 @@
     feedRootPresent: () => Boolean(
       document.querySelector('[data-testid="mainFeed"], #workspace main, main'),
     ),
-    discoverCandidates: ({ compactText, uniqueElements }) => {
+    discoverCandidates: ({ compactText, uniqueElements, recaptureTarget = null }) => {
       const matches = selectors.map(selector => [...document.querySelectorAll(selector)]);
       const selectorCounts = Object.fromEntries(selectors.map((selector, i) => [selector, matches[i].length]));
       const semantic = filterCandidates(uniqueElements(matches.flat()));
       const actionAnchored = actionAnchoredCandidates(compactText, uniqueElements);
+      const detail = recaptureTarget === null ? null : {};
       return {
-        candidates: uniqueElements([...semantic, ...actionAnchored]).filter(isPrimaryCard),
+        candidates: recaptureTarget === null
+          ? uniqueElements([...semantic, ...actionAnchored]).filter(isPrimaryCard)
+          : detailCandidates(semantic, actionAnchored, recaptureTarget, uniqueElements, detail),
+        ...(detail && { linkedInDetail: detail }),
         semanticCandidateCount: semantic.length,
         actionAnchoredCandidateCount: actionAnchored.length,
         strategy: selectors.find((selector) => selectorCounts[selector] > 0) ??
@@ -365,6 +375,58 @@
 
   function resolvePostIdentity(container) {
     return globalThis.AkuLinkedInPermalinkPolicy?.resolvePostIdentity(container) ?? { status: "unverified" };
+  }
+
+  function detailId(value) {
+    if (typeof value !== "string" || !/^https:\/\/www\.linkedin\.com\//i.test(value)) return null;
+    return globalThis.AkuLinkedInPermalinkPolicy?.nativePostFromUrl(value)?.id ?? null;
+  }
+
+  function detailCandidates(semantic, actions, target, uniqueElements, detail) {
+    const expected = detailId(target);
+    const main = document.querySelector("main");
+    const policy = globalThis.AkuLinkedInPermalinkPolicy;
+    detail.routeMatch = Boolean(expected && expected === detailId(window.location.href));
+    detail.mainPresent = Boolean(main);
+    if (!detail.routeMatch || !main || !policy) return [];
+    const excluded = policy.excludedSelector + ', aside, [role="complementary"], [data-view-name*="recommend" i]';
+    const card = 'article, [role="article"], [data-view-name="feed-full-update"], .feed-shared-update-v2';
+    const roots = [];
+    for (const node of uniqueElements([...semantic, ...actions])) {
+      if (!main.contains(node) || node.closest(excluded)) continue;
+      // The shortest action group can sit inside the article that owns its menu and video.
+      const owner = node.closest(card) ?? node;
+      if (!main.contains(owner) || !isPrimaryCard(owner) || !ownsPostNode(owner, node)) continue;
+      roots.push(owner);
+    }
+    const distinct = uniqueElements(roots);
+    const verified = [], pending = [];
+    for (const owner of distinct) {
+      const identity = resolvePostIdentity(owner);
+      if (identity.status === "identified" && identity.id === expected) verified.push(owner);
+      // The page URL never supplies the block identity. Allow one card to prove it
+      // through the normal, bounded permalink recovery before any media lookup.
+      if (identity.status === "missing" && recoveryOwner(owner)) pending.push(owner);
+    }
+    detail.primaryCount = distinct.length;
+    detail.matchCount = verified.length;
+    detail.pendingCount = pending.length;
+    if (verified.length) return verified.length === 1 ? verified : [];
+    return pending.length === 1 && distinct.length === 1 ? pending : [];
+  }
+
+  function selectDetailCandidate(adapter, candidates, expected, visible) {
+    const match = expected && detailId(window.location.href) === expected && candidates.length === 1 &&
+      adapter.isCandidateVisible(candidates[0], visible);
+    return {
+      container: match ? candidates[0] : null,
+      diagnostics: { outcome: match ? "target_selected" : "target_not_identified" },
+    };
+  }
+
+  function rejectDetailBlock(block, expected) {
+    return expected && detailId(window.location.href) === expected && block?.platformId === expected &&
+      detailId(block.permalink) === expected ? null : "target_identity_mismatch";
   }
 
   function isPrimaryCard(container) {

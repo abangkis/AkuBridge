@@ -9,8 +9,8 @@ const code = worker.slice(worker.indexOf("async function completeFeedDocumentId(
   worker.indexOf("async function pinFeedDocument(")) +
   worker.slice(worker.indexOf("function linkedInLeaseDetails("), worker.indexOf("async function waitForSourceReady("));
 
-function fixture({ readyState = "complete", changed = false, documentId = "private-original" } = {}) {
-  const tab = { id: 1, windowId: 3, status: "complete", url: "https://www.linkedin.com/feed/?private=reader" };
+function fixture({ readyState = "complete", changed = false, detail = false, documentId = "private-original" } = {}) {
+  const tab = { id: 1, windowId: 3, status: "complete", url: detail ? "https://www.linkedin.com/feed/update/urn:li:ugcPost:123456789/" : "https://www.linkedin.com/feed/?private=reader" };
   const lease = { ...createTabLease(tab, "linkedin", true, true), feedDocumentId: "private-original" };
   if (changed) tab.url = "https://www.linkedin.com/404/?private=post";
   const context = vm.createContext({
@@ -49,4 +49,10 @@ for (const [stage, options, reason, changed] of [
 
 test("LinkedIn keeps the original ready feed after capture", async () => {
   await fixture()("after_capture");
+});
+
+test("LinkedIn detail cannot reuse the same URL in a replacement document", async () => {
+  await fixture({ detail: true })("before_capture");
+  await assert.rejects(fixture({ detail: true, documentId: "changed" })("after_capture"),
+    error => error.code === "wrong_page" && error.details.feedCheck.documentChanged);
 });

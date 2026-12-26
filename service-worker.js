@@ -1750,6 +1750,8 @@ async function findOrOpenSourceTab(
         captureTab = await chrome.tabs.get(captureTab.id);
       }
       const prepared = await prepareSourceTab(captureTab, source, captureTabOpened, {
+        ...(source === "linkedin" && targetUrl && mode === "recapture_media"
+          ? { pinFeedDocument: true, recaptureTarget: targetUrl } : {}),
         videoLookup,
         ownership: "managed",
         captureVisibilityPolicy: visibilityPlan.policy,
@@ -2213,6 +2215,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
           type: "AKU_BROWSER_REVEAL_READY_CANDIDATE", source, feedUrl: pinned.boundUrl, deadline,
         }, { documentId: pinned.feedDocumentId });
       })) : null;
+  const recaptureTarget = options.recaptureTarget;
   const readinessPolicy = sourceDefinition(source)?.readiness ?? {};
   const instagramRecovery = source === "instagram" && opened && options.ownership === "managed" &&
     options.recoverHiddenFeed ? sourceDefinition(source).captureRecovery : null;
@@ -2251,7 +2254,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       source,
       isolatedLinkedIn || options.retryUntil ? hydrationTimeoutMs : initialTimeoutMs,
       {
-        requireVisualHydration, revealCandidate,
+        requireVisualHydration, revealCandidate, recaptureTarget,
         detectHiddenFeed: isolatedLinkedIn,
         hiddenMoveReserveMs: 1_000,
         instagramHiddenMs: instagramRecovery?.hiddenShellMs,
@@ -2306,7 +2309,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       requireVisualHydration,
       instagramHiddenMs: trace.recovery === "moved" ? instagramRecovery.hiddenAfterMoveMs : undefined,
     } : {
-      requireVisualHydration,
+      requireVisualHydration, recaptureTarget,
       stallProbe: linkedInMove && trace.recovery === "moved" && paint.samples > 0 && !paint.visible
         ? linkedInStallProbe(readiness, startedAt) : null,
     });
@@ -2691,7 +2694,7 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null, instagramHiddenMs, stallProbe } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null, instagramHiddenMs, stallProbe, recaptureTarget } = {},
 ) {
   const startedAt = Date.now();
   const instagramDOM = source === "instagram" ? {
@@ -2715,7 +2718,7 @@ async function waitForSourceReady(
     windowVisibleSelectorCandidateCount: 0,
   };
   while (Date.now() - startedAt < timeoutMs) {
-    latest = await probeSourceReadiness(tabId, source, true);
+    latest = await probeSourceReadiness(tabId, source, true, recaptureTarget);
     if (instagramDOM && latest.instagramDOM) {
       recordInstagramDOMSample(instagramDOM, latest, Date.now() - startedAt);
     }
@@ -2840,13 +2843,14 @@ async function recoverSourceReadiness(tabId, source, readiness) {
   return response?.ok ? response.recovery ?? null : null;
 }
 
-async function probeSourceReadiness(tabId, source, captureLayout = false) {
+async function probeSourceReadiness(tabId, source, captureLayout = false, recaptureTarget) {
   let response;
   try {
     response = await chrome.tabs.sendMessage(tabId, {
       type: "AKU_BROWSER_PROBE_SOURCE_READY",
       source,
       captureLayout,
+      ...(recaptureTarget ? { recaptureTarget } : {}),
     });
   } catch {
     response = null;
@@ -2867,6 +2871,7 @@ async function probeSourceReadiness(tabId, source, captureLayout = false) {
     type: "AKU_BROWSER_PROBE_SOURCE_READY",
     source,
     captureLayout,
+    ...(recaptureTarget ? { recaptureTarget } : {}),
   });
   return response?.readiness ?? {
     state: "page_shell",

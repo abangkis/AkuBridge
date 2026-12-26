@@ -400,10 +400,11 @@ test("P5c: a recovered URL proves coverage only while its live owner is unchange
 });
 
 // The post has a verified embed permalink but no identifier in the feed DOM.
-async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, afterLookup } = {}) {
+async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, detail = false, afterLookup } = {}) {
   const block = { author: "Fixture", text: "Synthetic video post for a verified player.",
     permalink: "https://www.linkedin.com/feed/update/urn:li:ugcPost:123456789/" };
   const s = scenario({ block, embed: true });
+  if (detail) s.location.href = block.permalink;
   const poster = "https://dms.licdn.com/playlist/vid/v2/sample/thumbnail-low/0/frame";
   const playbackUrl = "https://dms.licdn.com/playlist/vid/v2/sample/mp4-720p-30fp/0/video";
   const video = { poster, videoWidth: 1280, videoHeight: 720 };
@@ -458,7 +459,8 @@ async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, 
     vm.runInContext(source.slice(source.indexOf("  function evaluateBlockQuality("),
       source.indexOf("  function extractBlock(")), context);
     const result = await context.captureVisibleSnapshot("linkedin",
-      { maxBlocksPerSnapshot: 1, qualityRetryBudget: quota, qualityRetrySettleMs: 100 },
+      { maxBlocksPerSnapshot: 1, qualityRetryBudget: quota, qualityRetrySettleMs: 100,
+        ...(detail ? { recaptureTarget: block.permalink } : {}) },
       null, Date.now() + 5000, "same_window", null);
     assert.equal(result.blocks.length, 1);
     return { ...result.blocks[0], requests, playbackUrl };
@@ -521,4 +523,11 @@ test("capture passes the verified Embed proof through both acquisition paths", a
     assert.equal(r.mediaRecovery.outcome, "recovered");
     assert.equal(r.contentKind, "video");
   }
+});
+
+test("LinkedIn detail reaches E5 only after recovering the requested Embed identity", async () => {
+  const r = await embedVideo({ snapshot: true, detail: true });
+  assert.equal(r.requests.length, 1);
+  assert.equal(r.media[0].playbackUrl, r.playbackUrl);
+  assert.equal(r.mediaRecovery.outcome, "recovered");
 });

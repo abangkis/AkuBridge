@@ -86,6 +86,7 @@ export function emptyCaptureDiagnostics(observation) {
           : "no_capture_candidates",
     candidateDiagnostics: latestSnapshot.candidateDiagnostics ?? null,
     ...(coverage.xRecaptureSelection ? { xRecaptureSelection: coverage.xRecaptureSelection } : {}),
+    ...(coverage.linkedInRecaptureSelection ? { linkedInRecaptureSelection: coverage.linkedInRecaptureSelection } : {}),
     captureQuality: coverage.captureQuality ?? null,
     structuredFeedFallback: coverage.structuredFeedFallback ?? null,
   };

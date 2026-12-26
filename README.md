@@ -1,11 +1,16 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.72`** / Chrome manifest
-**`0.9.72.0`** / runtime **`source-adapters-v199`**.
+Current source candidate identity: **`0.9.73`** / Chrome manifest
+**`0.9.73.0`** / runtime **`source-adapters-v200`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+For a LinkedIn detail recapture, v200 pins the top-level document and looks
+for the post enclosing the interaction controls. The requested post and page
+must match. An unidentified card may attempt bounded permalink recovery, but
+the page URL alone never proves ownership. Feed discovery remains separate.
 
 LinkedIn feed video acquisition in v199 carries the live, verified permalink
 proof into the media lookup when the post lacks a direct anchor. The lookup

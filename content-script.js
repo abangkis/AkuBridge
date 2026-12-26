@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v199";
+  const runtimeRevision = "source-adapters-v200";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -122,7 +122,7 @@
       return false;
     }
     if (message?.type === "AKU_BROWSER_PROBE_SOURCE_READY") {
-      const readiness = probeSourceReadiness(message.source, message.captureLayout === true);
+      const readiness = probeSourceReadiness(message.source, message.captureLayout === true, false, null, false, message.recaptureTarget);
       if (message.captureLayout) {
         const page = globalThis.AkuPageDiagnostics?.sample(window, message.source, isVisibleInViewport,
           readiness.windowVisibleSelectorCandidateCount);
@@ -363,7 +363,7 @@
     }
   }
 
-  function probeSourceReadiness(source, captureLayout = false, passive = false, reveal = null, paintSample = false) {
+  function probeSourceReadiness(source, captureLayout = false, passive = false, reveal = null, paintSample = false, recaptureTarget = null) {
     if (!sourceMatchesPage(source)) {
       return {
         ...readiness("wrong_page", source, 0, 0, false, false),
@@ -383,9 +383,10 @@
       };
     }
     const adapter = sourceAdapters.get(source);
-    const availability = adapter.availability?.() ?? null;
     const loginRequired = adapter.loginRequired?.() === true;
-    const discovery = discoverSourceCandidates(source);
+    const availability = adapter.availability?.() ??
+      (recaptureTarget && !loginRequired ? adapter.recapture?.availability?.() : null) ?? null;
+    const discovery = discoverSourceCandidates(source, recaptureTarget);
     const readinessCandidates = discovery.readinessCandidates ?? discovery.candidates;
     const hasReadinessFilter = typeof adapter.captureReadinessRejections === "function";
     const rejections = new Map();
@@ -443,6 +444,7 @@
       visibleReadinessCandidates.length,
       assessment,
     );
+    if (discovery.linkedInDetail) result.linkedInDetail = discovery.linkedInDetail;
     if (source === "instagram" && (captureLayout || paintSample) && !loginRequired && !availability) {
       result.instagramDOM = {
         articles: discovery.selectorCounts?.main_article,
@@ -583,9 +585,10 @@
     const strategy = sourceAdapters.get(source);
     const delivery = payload.adapterGrant ? capturePolicy.deliveryWindow(payload) : null;
     const continuation = delivery && strategy.continuation;
-    const snapshotPlan = strategy.recapture?.applies(payload.mode)
-      ? { ...plan, recaptureTarget: payload.targetUrl ?? "" }
-      : strategy.snapshotOptions ? { ...strategy.snapshotOptions({ actions, delivery }), ...plan } : plan;
+    const snapshotPlan = {
+      ...strategy.snapshotOptions?.({ actions, delivery }), ...plan,
+      ...(strategy.recapture?.applies(payload.mode) ? { recaptureTarget: payload.targetUrl ?? "" } : {}),
+    };
     const captureVisibilityMode =
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
     reportProgress("capture_started", { source, scrolls: plan.scrolls });
@@ -702,6 +705,7 @@
     const linkedinAnchorGeometrySamples = [];
     const diagnosticMenuTracker = source === "linkedin" ? globalThis.AkuLinkedInRecoveryDiagnostics?.createMenuTracker?.() : null;
     let xRecaptureSelection = null;
+    let linkedInRecaptureSelection = null;
     const uniqueCandidates = new Set();
     const scrollDeltas = [];
     let performedScrolls = 0;
@@ -740,6 +744,7 @@
         reportProgress("snapshot_started", { source, snapshotIndex: index });
         const {
           xRecaptureSelection: selection,
+          linkedInRecaptureSelection: linkedInSelection,
           linkedinRecoveryBlockers: recoveryBlockers = [],
           linkedinPermalinkRecoveryFailures: recoveryFailures = [],
           linkedinAnchorMismatchPolls: anchorMismatchPolls = [],
@@ -758,6 +763,7 @@
           sample,
         );
         if (selection) xRecaptureSelection = selection;
+        if (linkedInSelection) linkedInRecaptureSelection = linkedInSelection;
         snapshot.index = index;
         if (index === 0 && recovery) {
           recovery.verify(snapshot.blocks);
@@ -1071,6 +1077,7 @@
         ...(xReplyReport ? { xReplyDiagnostics: xReplyReport } : {}),
         ...(detailDiagnostics ? { xDetailReply: detailDiagnostics } : {}),
         ...(xRecaptureSelection ? { xRecaptureSelection } : {}),
+        ...(linkedInRecaptureSelection ? { linkedInRecaptureSelection } : {}),
         ...(["x", "instagram", "linkedin"].includes(source) && payload.sourceReadiness?.sharedDOMShadow
           ? { sharedDOMShadow: payload.sourceReadiness.sharedDOMShadow } : {}),
         adapterVersion: sourceAdapters.get(source).version,
@@ -1380,7 +1387,7 @@
     const targetId = recaptureTarget === null ? null : adapter.recapture.id(recaptureTarget);
     const selectTarget = candidates => adapter.recapture.select(adapter, candidates, targetId,
       element => isVisibleInViewport(element, scrollContext));
-    let discovery = discoverSourceCandidates(source);
+    let discovery = discoverSourceCandidates(source, recaptureTarget);
     let targetSelection = recaptureTarget === null ? null
       : selectTarget(discovery.candidates);
     const settleMs = payload.qualityRetrySettleMs;
@@ -1388,7 +1395,7 @@
         payload.qualityRetryBudget > 0 && Date.now() + settleMs < operationDeadlineAtMs) {
       await delay(settleMs);
       assertNoXAccessChallenge(source);
-      discovery = discoverSourceCandidates(source);
+      discovery = discoverSourceCandidates(source, recaptureTarget);
       targetSelection = selectTarget(discovery.candidates);
       targetSelection.diagnostics.rescanned = true;
     }
@@ -1612,6 +1619,7 @@
         if (block?.presentation) block.presentation.contentExpansion = legacyExpansionState(expansion?.state);
       }
       if (matchesCapture && (!matchesCapture() || block.platformId !== initialIdentity.id)) continue;
+      if (targetSelection && adapter.recapture.reject(block, targetId)) continue;
       qualityReports.push(captureQuality);
       if (captureQuality.verdict === "invalid") {
         if (targetSelection) targetSelection.diagnostics.outcome = "target_quality_rejected";
@@ -1640,7 +1648,8 @@
         ? { linkedinAnchorMismatchPolls: boundedContainers.map(container => recoveredPermalinks.get(container)?.anchorMismatchDiagnostic).filter(Boolean).slice(0, 8) } : {}),
       ...(source === "linkedin" && boundedContainers.some(container => recoveredPermalinks.get(container)?.anchorGeometryDiagnostic)
         ? { linkedinAnchorGeometrySamples: boundedContainers.map(container => recoveredPermalinks.get(container)?.anchorGeometryDiagnostic).filter(Boolean).slice(0, 8) } : {}),
-      ...(targetSelection ? { xRecaptureSelection: targetSelection.diagnostics } : {}),
+      ...(targetSelection && source === "x" ? { xRecaptureSelection: targetSelection.diagnostics } : {}),
+      ...(targetSelection && source === "linkedin" ? { linkedInRecaptureSelection: targetSelection.diagnostics } : {}),
       candidateDiagnostics: normalizeCandidateDiagnostics(
         Object.keys(identityRejections).length ? { ...discovery.candidateDiagnostics,
           rejectedReasons: { ...discovery.candidateDiagnostics?.rejectedReasons, ...identityRejections } } : discovery.candidateDiagnostics,
@@ -2451,8 +2460,8 @@
     return events;
   }
 
-  function discoverSourceCandidates(source) {
-    return sourceAdapters.get(source).discoverCandidates({ compactText, uniqueElements });
+  function discoverSourceCandidates(source, recaptureTarget = null) {
+    return sourceAdapters.get(source).discoverCandidates({ compactText, uniqueElements, recaptureTarget });
   }
 
   function sourceMatchesPage(source) {
