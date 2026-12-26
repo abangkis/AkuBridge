@@ -576,3 +576,71 @@ test("an unfamiliar sidebar action shape stays blocking and reports only bounded
   assert.equal(requests.length, 0);
   assert.doesNotMatch(JSON.stringify(trace), /Private|fixture|https|secret|123456789/);
 });
+
+function sidebarPair() {
+  const aside = { contains: () => false };
+  const links = ["jobs/view/12345/", "learning/example/"].map(path => ({
+    href: "https://www.linkedin.com/" + path, innerText: "Example",
+    matches: sel => sel === "a[href]" || sel === 'a[href][role="menuitem"][tabindex="0"]',
+    getAttribute: () => null, click() { assert.fail("sidebar link clicked"); },
+  }));
+  const menu = {
+    visible: true, isConnected: true, links, aside, contains: node => links.includes(node),
+    closest: sel => sel === 'main aside[aria-label="Sidebar"]' || sel === "aside" ? aside : null,
+    matches: sel => sel.startsWith("div:not"), querySelectorAll: () => links, querySelector: () => null,
+    click() { assert.fail("sidebar menu clicked"); },
+  };
+  return menu;
+}
+
+test("detail recapture can bind a fresh Embed while a static sidebar pair stays untouched", async () => {
+  const r = await embedVideo({ snapshot: true, detail: true, mutate: s => s.menus.push(sidebarPair()) });
+  assert.equal(r.requests.length, 1);
+  assert.equal(r.media[0].playbackUrl, r.playbackUrl);
+});
+
+test("the two-link exception is never active on feed or on an unverified sidebar", async () => {
+  for (const mutate of [
+    m => { m.links[0].href = "https://www.linkedin.com/campaignmanager/accounts/"; },
+    m => { m.links[1].innerText = "Manage account"; },
+    m => { m.links[1].href = "https://example.org/jobs/view/12345/"; },
+    m => { m.links[0].href = "https://www.linkedin.com/feed/update/urn:li:share:12345/"; },
+    m => { m.links[0].href += "?targetUrn=urn:li:ugcPost:123456"; },
+    m => { m.links[0].href = "https://www.linkedin.com/settings/"; },
+    m => { m.links.push(m.links[0]); },
+    m => { m.querySelector = () => ({}); },
+    m => { m.aside.contains = () => true; },
+    m => { m.isConnected = false; },
+  ]) {
+    const s = scenario();
+    const menu = sidebarPair();
+    mutate(menu);
+    s.menus.push(menu);
+    s.helpers.detailTarget = s.location.href = joel.permalink;
+    assert.equal((await s.recover()).url, null, String(mutate));
+    assert.equal(s.state.menuClicks, 0);
+  }
+  const s = scenario();
+  s.menus.push(sidebarPair());
+  assert.equal((await s.recover()).url, null);
+  assert.equal(s.state.menuClicks, 0);
+});
+
+test("changed sidebar, competing menu, dialog or stale post evidence cannot produce a proof", async () => {
+  for (const [index, mutate] of [
+    s => { s.menus[0].links[0].href += "?changed"; },
+    s => { s.menus[0] = sidebarPair(); },
+    s => { s.menus.push({ ...s.menu, visible: true }); },
+    s => { s.dialogs.push({ visible: true }); },
+    s => { s.menus.push({ ...s.menu, visible: false }); },
+  ].entries()) {
+    const s = scenario();
+    s.menus.push(sidebarPair());
+    s.helpers.detailTarget = s.location.href = joel.permalink;
+    if (index < 2) {
+      const click = s.button.click;
+      s.button.click = () => { click(); mutate(s); };
+    } else mutate(s);
+    assert.equal((await s.recover()).url, null);
+  }
+});

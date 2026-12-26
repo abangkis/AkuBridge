@@ -1040,7 +1040,7 @@
   function validateLinkedInRecoveredPermalink(container, recovered) {
     const proof = permalinkRecoveryOwners.get(recovered);
     if (!proof || proof.url !== recovered.url || proof.owner.container !== container ||
-        !recoveryOwnerMatches(proof.owner, true)) return false;
+        (proof.sidebarCurrent && !proof.sidebarCurrent()) || !recoveryOwnerMatches(proof.owner, true)) return false;
     const nativeID = linkedinCandidateIdFromContainer(container);
     return !nativeID || nativeID === linkedinPlatformIdFromCandidates([proof.url]);
   }
@@ -1064,7 +1064,7 @@
     const allDialogs = () => [...document.querySelectorAll(linkedinDialogSelector)];
     const visible = nodes => nodes.filter(node => helpers.isVisibleInViewport(node));
     const sidebarMismatches = new WeakMap();
-    const visibleRecoveryMenus = () => visible(allMenus()).filter(menu => {
+    const blockingMenus = () => visible(allMenus()).filter(menu => {
       const mismatch = globalThis.AkuLinkedInPromotionPolicy.sidebarPromotionMismatch(menu, linkedinDialogSelector);
       if (mismatch) sidebarMismatches.set(menu, mismatch);
       return Boolean(mismatch);
@@ -1106,7 +1106,26 @@
       }
       // Never consume or dismiss another interaction's menu/dialog. Hidden
       // portal content is also remembered so a delayed stale URN cannot win.
-      const visibleMenus = visibleRecoveryMenus();
+      let visibleMenus = blockingMenus();
+      let sidebar = null;
+      let sidebarCurrent = null;
+      const expected = detailId(helpers.detailTarget);
+      if (expected && detailId(window.location.href) === expected && containers.length === 1 &&
+          visibleMenus.length === 1 && sidebarMismatches.get(visibleMenus[0]) === "action_shape") {
+        const candidate = visibleMenus[0];
+        const check = globalThis.AkuLinkedInPromotionPolicy.pinDetailSidebar(candidate, container, linkedinDialogSelector);
+        if (check && remainingMs > 100) {
+          await new Promise(resolve => setTimeout(resolve, 60));
+          const current = blockingMenus();
+          if (current.length === 1 && current[0] === candidate && check() &&
+              Date.now() < snapshotDeadlineAtMs && recoveryOwnerMatches(owner)) {
+            sidebar = candidate;
+            sidebarCurrent = () => check() && detailId(window.location.href) === expected;
+            visibleMenus = [];
+          }
+        }
+      }
+      const visibleRecoveryMenus = () => blockingMenus().filter(menu => menu !== sidebar);
       let visibleDialogs = null;
       if (visibleMenus.length || (visibleDialogs = visible(allDialogs())).length) {
         const result = unavailable("An existing menu or dialog prevents exclusive post recovery.");
@@ -1146,7 +1165,7 @@
       }
       const prior = helpers.recoveryHistory?.get(container);
       const proof = prior && permalinkRecoveryOwners.get(prior.result);
-      if (proof && prior.index === helpers.snapshotIndex - 1 &&
+      if (!sidebar && proof && prior.index === helpers.snapshotIndex - 1 &&
           aboveRecoveryViewport(owner.button, helpers.scrollRoot) &&
           recoveryOwnerMatches(proof.owner) && validateLinkedInRecoveredPermalink(container, prior.result)) {
         // Do not copy the preceding click's diagnostics or chain reused proofs.
@@ -1156,7 +1175,7 @@
         continue;
       }
       const oldMenus = allMenus();
-      const oldMenuURLs = new Set(oldMenus.flatMap(menu => menuEntries(menu, false)).map(entry => entry.url));
+      const oldMenuURLs = new Set(oldMenus.filter(menu => menu !== sidebar).flatMap(menu => menuEntries(menu, false)).map(entry => entry.url));
       const oldDialogURLs = new Set(allDialogs().flatMap(dialogEntries).map(entry => entry.url));
       const candidateDeadline = Math.min(snapshotDeadlineAtMs, Date.now() + 1_200);
       let boundMenu = null;
@@ -1165,7 +1184,7 @@
       let cleanupOnlyMenu = null;
       let ambiguousMenu = false;
       const freshMenu = menu => !ambiguousMenu && !oldMenus.includes(menu);
-      const ownerCurrent = () => recoveryOwnerMatches(owner);
+      const ownerCurrent = () => (!sidebarCurrent || sidebarCurrent()) && recoveryOwnerMatches(owner);
       const expandedBeforeClick = owner.button.getAttribute?.("aria-expanded") ?? null;
       const anchorPolling = anchorSamples < 8 || anchorGeometrySamples < 8
         ? diagnostic?.trackAnchorMismatch?.(helpers.diagnosticScrollRoot, anchorGeometrySamples < 8) : null;
@@ -1204,6 +1223,9 @@
             return reject("menu", menus.length ? "multiple_menus" : "menu_not_observed");
           }
           if (observedMenu && observedMenu !== menus[0]) ambiguousMenu = true;
+          if (sidebar && (oldMenus.includes(menus[0]) || menus[0].closest?.("aside"))) {
+            return reject("menu", "unrelated_menu");
+          }
           observedMenu = menus[0];
           anchorPolling?.beginPoll();
           const ownershipRejection =
@@ -1266,13 +1288,14 @@
           ? { url: evidence.url, source: evidence.source, reason: "" }
           : unavailable("No fresh, unambiguous native URN was bound to this post interaction.");
         if (result.url) {
-          permalinkRecoveryOwners.set(result, { owner, url: result.url });
+          permalinkRecoveryOwners.set(result, { owner, url: result.url, sidebarCurrent });
           helpers.recoveryHistory?.set(container, { index: helpers.snapshotIndex, result });
         } else {
           if (evidence || observation?.evidence) reject("revalidation", "binding_or_evidence_changed");
           noteFailure(result, container, diagnosticCandidateIndex, stage, reason, visibility);
           const trace = recoveryFailures.get(result);
           if (trace) {
+            trace.staticPair = sidebar ? 1 : 0;
             trace.menuObserved = observedMenu ? 1 : 0;
             trace.menuBound = boundMenu ? 1 : 0;
             trace.dialogBound = boundDialog ? 1 : 0;

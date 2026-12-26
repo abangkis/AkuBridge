@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v204";
+  const runtimeRevision = "source-adapters-v205";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -1433,7 +1433,7 @@
       recoveryCandidates,
       operationDeadlineAtMs,
       { findPermalinkDetails, waitForValue, isVisibleInViewport,
-        traceIdentity: Boolean(targetSelection?.recordRejection),
+        ...(targetSelection?.recordRejection && { traceIdentity: true, detailTarget: recaptureTarget }),
         actions: payload.actions, recoveryHistory: payload.recoveryHistory, snapshotIndex, scrollRoot: scrollContext,
         diagnosticMenuTracker, diagnosticScrollRoot: scrollContext, diagnosticSnapshotIndex: snapshotIndex,
         diagnosticCandidateIndex: container => selectorCandidates.indexOf(container) },

@@ -53,8 +53,59 @@
       else if (/^\/(?:in|company|school)\//.test(url.pathname)) count("profileLinks");
       else if (/^\/(?:feed|posts|pulse|news)\//.test(url.pathname)) count("contentLinks");
       else if (/^\/(?:help|legal|accessibility)\//.test(url.pathname)) count("footerLinks");
-      else count("otherLinks");
+      else {
+        count("otherLinks");
+        if (staticLink(node)) count("staticLinks");
+        if (url.pathname.startsWith("/li/tscp/")) count("sponsoredLinks");
+        else if (url.pathname.startsWith("/jobs/")) count("jobLinks");
+        else if (url.pathname.startsWith("/learning/")) count("learningLinks");
+        else if (url.pathname.startsWith("/redir/")) count("redirectLinks");
+        else if (url.pathname.startsWith("/search/")) count("searchLinks");
+        else if (url.pathname.startsWith("/mynetwork/")) count("networkLinks");
+        else if (url.pathname.startsWith("/talent/")) count("talentLinks");
+        else if (url.pathname.startsWith("/sales/")) count("salesLinks");
+        else if (url.pathname.startsWith("/settings/")) count("settingsLinks");
+        else if (url.pathname.startsWith("/notifications/")) count("notificationLinks");
+      }
     }
+  }
+
+  // This independent sidebar is never a source of post evidence. Only known navigation
+  // destinations qualify, and a new or modified link invalidates the whole exception.
+  function staticLink(node) {
+    if (!node.matches('a[href][role="menuitem"][tabindex="0"]')) return false;
+    const label = (node.innerText || "").trim();
+    if (!label || /account|manage|settings|sign[ -]?out|log[ -]?out|akun|kelola|pengaturan|keluar/i.test(label)) return false;
+    const url = new URL(node.href);
+    if (url.origin !== "https://www.linkedin.com" || url.username || url.password || url.hash) return false;
+    if (!/^\/(?:jobs\/|learning\/|events\/|groups\/|search\/results\/|business\/|advice\/|showcase\/|products\/|services\/|ads\/|li\/tscp\/sct(?:\/|$))/.test(url.pathname)) return false;
+    return !/account|settings|admin|manage|auth|logout|urn:li:|\/feed\/update\/|\/posts\/|redirect|returnurl|destinationurl/i
+      .test(decodeURIComponent(url.pathname + url.search));
+  }
+
+  function pinDetailSidebar(menu, container, dialogSelector) {
+    const read = () => {
+      if (!menu.isConnected || sidebarPromotionMismatch(menu, dialogSelector) !== "action_shape" ||
+          menu.matches('[aria-expanded], [aria-haspopup], [tabindex], [aria-label]') ||
+          menu.querySelector('[aria-expanded], [aria-controls], [aria-owns], [aria-haspopup], [popovertarget], iframe, [onclick]') ||
+          menu.contains(document.activeElement)) return null;
+      const aside = menu.closest('main aside[aria-label="Sidebar"]');
+      if (!aside || aside.contains(container) || container.contains(aside)) return null;
+      const links = menu.querySelectorAll(actionSelector);
+      if (links.length !== 2 || !Array.prototype.every.call(links, staticLink)) return null;
+      return { aside, links: [...links], hrefs: [...links].map(link => link.href) };
+    };
+    try {
+      const initial = read();
+      if (!initial) return null;
+      return () => {
+        try {
+          const next = read();
+          return next?.aside === initial.aside && next.links.every((node, i) =>
+            node === initial.links[i] && node.href === initial.hrefs[i]);
+        } catch { return false; }
+      };
+    } catch { return null; }
   }
 
   function sidebarPromotionMismatch(menu, dialogSelector) {
@@ -83,5 +134,5 @@
     }
   }
 
-  globalThis.AkuLinkedInPromotionPolicy = Object.freeze({ sidebarPromotionMismatch, countSidebarShape });
+  globalThis.AkuLinkedInPromotionPolicy = Object.freeze({ sidebarPromotionMismatch, countSidebarShape, pinDetailSidebar });
 })();
