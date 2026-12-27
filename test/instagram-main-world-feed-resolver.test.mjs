@@ -239,7 +239,7 @@ async function moveInstagram(pin) {
 }
 
 test("a persistent missing permalink gets one pinned, article-matched fallback after a move", async () => {
-  const scripts = [sizedFeed(9000), sizedFeed(9000).replaceAll("LargeFeed_123", "LargeFeed_234")];
+  const scripts = [sizedFeed(9000), secondFeed()];
   const worker = feedWorkerFixture(stalledInstagram(), scripts, moveInstagram, null, (posts, count) => {
     assert.equal(count, 2);
     assert.equal(posts.length, 2);
@@ -261,7 +261,7 @@ test("a persistent missing permalink gets one pinned, article-matched fallback a
 });
 
 test("a partial Instagram feed respects the initial delivery, pinned document and remaining key limit", async () => {
-  const scripts = [sizedFeed(9000), sizedFeed(9000).replaceAll("LargeFeed_123", "LargeFeed_234")];
+  const scripts = [sizedFeed(9000), secondFeed()];
   const worker = () => feedWorkerFixture(stalledInstagram(), scripts, moveInstagram, null, () => [1, 0]);
   const grant = { version: 2, source: "instagram", maxKeys: 5, deadlineMs: 30000, browserMs: 21000 };
   const delivery = { seq: 1, remainingKeys: 1, expiresAtMs: 21000, usedMs: 0 };
@@ -298,6 +298,40 @@ test("matching a partial feed rejects inconsistent identities, promotions and in
       () => resolveInstagramStructuredFeedInMainWorld({ matchArticles: true }));
     assert.equal(result.candidates.length, 0);
   }
+});
+
+test("article matches reject conflicting records even after the output limit in either order", () => {
+  const item = instagramItem({ code: "Mounted_123", username: "aku.example" });
+  const unrelated = instagramItem({ code: "Unrelated_321", username: "other.example" });
+  unrelated.image_versions2.candidates[0].url = "https://instagram.example.fbcdn.net/other.jpg";
+  unrelated.video_versions[0].url = "https://instagram.example.fbcdn.net/other.mp4";
+  const resolve = (rows, options = { matchArticles: true }) =>
+    withScripts(rows.map(row => JSON.stringify(row)), () =>
+      resolveInstagramStructuredFeedInMainWorld({ maxCandidates: 2, ...options }));
+  for (const patch of [
+    { user: { username: "other.example" } }, { product_type: "feed" },
+    { link: "/p/Mounted_123/" }, { shortcode: "Different_321" },
+    { is_paid_partnership: true }, { product_type: "ad" }, { sponsor_tags: [{}] },
+    { is_ad: true }, { ad_id: "advert" }, { ad_metadata: {} },
+    { code: "SamePhoto_456" },
+  ]) {
+    const conflict = { ...item, ...patch };
+    for (const rows of [[item, unrelated, conflict], [conflict, unrelated, item]]) {
+      const result = resolve(rows);
+      assert.deepEqual(result.candidates.map(c => c.author), ["other.example"], JSON.stringify(patch));
+      assert.equal(result.diagnostics.candidateCount, 1);
+      assert.doesNotMatch(JSON.stringify(result.diagnostics), /Mounted|Unrelated|aku\.example|https:/);
+    }
+  }
+  const repeat = { ...item, user: { ...item.user, username: "AKU.example" } };
+  assert.equal(resolve([item, unrelated, repeat]).candidates.length, 2);
+  assert.equal(resolve([item, unrelated, { ...item, product_type: "feed" }], {}).candidates.length, 2);
+  const others = Array.from({ length: 4 }, (_, i) => instagramItem({ code: "Other_" + i, username: "other." + i }));
+  const full = [item, ...others, { ...item, is_ad: true }];
+  const afterLimit = resolve(full, { matchArticles: true, maxCandidates: 5 });
+  assert.deepEqual(afterLimit.candidates.map(c => c.author), others.map(row => row.user.username));
+  const mixed = resolve([[item, { code: item.code, is_paid_partnership: true }]]);
+  assert.equal(mixed.candidates.length, 0);
 });
 
 test("a stalled Instagram script cannot hold the worker past its one-second article scan", async () => {
@@ -356,6 +390,11 @@ test("the unlinked article path needs an isolated first delivery, a safe feed an
     assert.equal(worker.executions, 0);
   }
 });
+
+function secondFeed() {
+  return sizedFeed(9000).replaceAll("LargeFeed_123", "LargeFeed_234")
+    .replace("poster.jpg", "second.jpg").replace("video.mp4", "second.mp4");
+}
 
 function sizedFeed(length) {
   const item = instagramItem({ code: "LargeFeed_123", username: "aku.example" });

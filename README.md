@@ -1,11 +1,20 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.86`** / Chrome manifest
-**`0.9.86.0`** / runtime **`source-adapters-v213`**.
+Current source candidate identity: **`0.9.87`** / Chrome manifest
+**`0.9.87.0`** / runtime **`source-adapters-v214`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+### Instagram article matching in v214
+
+Partial Home recovery checks that the byline and post media belong to the
+same article and are rendered. A hidden slide, a nested post or an asset
+outside the visible article cannot establish its identity. The same bounded
+scan checks later records for conflicting codes, owners, routes, promotions
+and reused assets even after filling the five output slots. Conflicted posts
+are dropped. Native links can still arrive during the original wait.
 
 ### Managed feed recovery in v213
 

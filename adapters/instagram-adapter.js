@@ -505,18 +505,30 @@
         mediaKey(entry?.url, "image"), mediaKey(entry?.playbackUrl, "video"),
       ]).filter(Boolean));
     });
+    const excluded = 'aside,nav,dialog,[role="dialog"],[role="alertdialog"],[aria-hidden="true"],[inert],' +
+      '[data-comment-id],[data-commentid],[data-testid*="comment" i]';
+    const rendered = node => !node.closest(excluded) &&
+      node.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true });
     const matches = articles.map(article => {
-      if (article.closest('aside,nav,dialog,[role="dialog"],[role="alertdialog"],[aria-hidden="true"],[inert]') ||
-          !article.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return [];
+      if (!rendered(article)) return [];
       const rect = article.getBoundingClientRect();
       if (!(rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth)) return [];
       if (/^\s*(sponsored|bersponsor|paid partnership.*|kemitraan berbayar.*)\s*$/im.test(article.innerText)) return [];
+      const owned = node => node.closest('article,[role="article"]') === article && rendered(node);
       const byline = instagramProfileAnchors(article)[0];
-      if (!byline) return [];
+      if (!byline || !owned(byline)) return [];
       const profile = new URL(byline.href, window.location.href);
       if (profile.protocol !== "https:" || profile.port || profile.username || profile.password) return [];
       const owner = profile.pathname.split("/")[1].toLowerCase();
       const assets = instagramMediaRoots(article, { uniqueElements: values => [...new Set(values)] })
+        .filter(({ root }) => {
+          // A hidden carousel slide can retain its natural image dimensions.
+          if (!owned(root)) return false;
+          const box = root.getBoundingClientRect();
+          return box.width >= 180 && box.height >= 90 &&
+            Math.max(0, rect.left, box.left) < Math.min(window.innerWidth, rect.right, box.right) &&
+            Math.max(0, rect.top, box.top) < Math.min(window.innerHeight, rect.bottom, box.bottom);
+        })
         .flatMap(({ root, kind }) => [mediaKey(root.currentSrc || root.src, kind),
           kind === "video" && mediaKey(root.poster, "image")]).filter(Boolean);
       return candidates.flatMap((candidate, index) =>

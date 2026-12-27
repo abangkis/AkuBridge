@@ -13,6 +13,11 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   const maxDepth = clamp(request.maxDepth, 8, 48, 40);
   const maxCaptionCharacters = clamp(request.maxCaptionCharacters, 200, 4_000, 4_000);
   const candidates = new Map();
+  const articleConflicts = new Set();
+  const articleAssets = new Map();
+  // The output cap must not hide conflicting evidence later in the same
+  // bounded scan. Other lookups still finish as soon as the quota is full.
+  const outputComplete = () => !request.matchArticles && candidates.size >= maxCandidates;
   // Keep the original numeric token for conflict checks. A rounded number
   // alone must never become a provider ID, even on older Chrome versions.
   const numericTokens = new WeakMap();
@@ -47,7 +52,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   }).slice(0, maxScripts);
 
   for (const script of scripts) {
-    if (timedOut() || candidates.size >= maxCandidates || traversedNodeCount >= maxTraversalNodes) break;
+    if (timedOut() || outputComplete() || traversedNodeCount >= maxTraversalNodes) break;
     const text = typeof script?.textContent === "string" ? script.textContent : "";
     if (!text) continue;
     largestMatchedScriptBytes = Math.max(largestMatchedScriptBytes, text.length);
@@ -74,8 +79,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     }
     const queue = [{ value: root, depth: 0 }];
     const seen = new Set();
-    while (queue.length && traversedNodeCount < maxTraversalNodes && candidates.size < maxCandidates) {
-      const current = queue.shift();
+    for (let next = 0; next < queue.length && traversedNodeCount < maxTraversalNodes && !outputComplete(); next++) {
+      const current = queue[next];
       if (timedOut()) break;
       const value = current?.value;
       if (!isObject(value) || seen.has(value)) continue;
@@ -86,6 +91,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
         rejectedPromotedCount += 1;
       } else if (candidate && request.targetCode && candidate.candidateId !== "instagram:post:" + request.targetCode) {
         otherOwnerCount += 1;
+      } else if (candidate && request.matchArticles) {
+        rememberArticle(candidate);
       } else if (candidate && !candidates.has(candidate.candidateId)) {
         candidates.set(candidate.candidateId, candidate);
       }
@@ -97,6 +104,9 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
   }
   if (traversedNodeCount >= maxTraversalNodes) boundedReasons.add("max_traversal_nodes");
   if (inspectedBytes >= maxTotalBytes) boundedReasons.add("max_total_bytes");
+  for (const id of articleConflicts) {
+    if (candidates.delete(id)) rejectCandidate("article_conflict");
+  }
 
   return Object.freeze({
     runtimeRevision,
@@ -124,30 +134,54 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     }),
   });
 
+  function rememberArticle(candidate) {
+    const id = candidate.candidateId;
+    const previous = candidates.get(id);
+    const owner = candidate.author.toLowerCase();
+    if (previous && (previous.author.toLowerCase() !== owner || previous.platformId !== candidate.platformId)) {
+      articleConflicts.add(id);
+      return;
+    }
+    if (!previous && candidates.size < maxCandidates) candidates.set(id, candidate);
+    for (const item of candidate.media) {
+      for (const url of [item.url, item.playbackUrl]) {
+        if (!url) continue;
+        const key = owner + " " + url.split("?")[0];
+        const other = articleAssets.get(key);
+        if (other && other !== id) {
+          articleConflicts.add(other);
+          articleConflicts.add(id);
+        } else if (!previous && candidates.has(id)) {
+          articleAssets.set(key, id);
+        }
+      }
+    }
+  }
+
   function candidateFromObject(value) {
     const shortcode = normalizeShortcode(dataProperty(value, "code"));
     const user = dataProperty(value, "user");
     const username = normalizeUsername(dataProperty(user, "username"));
     const imageVersions = dataProperty(dataProperty(value, "image_versions2"), "candidates");
     if (!shortcode) return rejectCandidate("missing_shortcode");
+    const productType = boundedText(dataProperty(value, "product_type"), 40).toLowerCase();
+    const sponsorTags = dataProperty(value, "sponsor_tags");
+    const promoted = productType === "ad" || dataProperty(value, "is_paid_partnership") === true ||
+      (Array.isArray(sponsorTags) && sponsorTags.length > 0);
+    if (request.matchArticles) {
+      const alternate = dataProperty(value, "shortcode");
+      if (alternate != null && alternate !== shortcode) return rejectCandidate("code_conflict", shortcode);
+      if (promoted || dataProperty(value, "is_ad") || dataProperty(value, "ad_id") || dataProperty(value, "ad_metadata")) {
+        return rejectCandidate("promoted", shortcode);
+      }
+      if (productType && !["clips", "feed", "carousel_container"].includes(productType)) {
+        return rejectCandidate("unsupported_product", shortcode);
+      }
+    }
     if (!username) return rejectCandidate("missing_username");
     if (!Array.isArray(imageVersions) || imageVersions.length === 0) {
       return rejectCandidate("missing_image_versions");
     }
-    const productType = boundedText(dataProperty(value, "product_type"), 40).toLowerCase();
-    const sponsorTags = dataProperty(value, "sponsor_tags");
-    if (request.matchArticles) {
-      const alternate = dataProperty(value, "shortcode");
-      if (alternate != null && alternate !== shortcode) return rejectCandidate("code_conflict");
-      if (dataProperty(value, "is_ad") || dataProperty(value, "ad_id") || dataProperty(value, "ad_metadata")) {
-        return rejectCandidate("promoted");
-      }
-      if (productType && !["clips", "feed", "carousel_container"].includes(productType)) {
-        return rejectCandidate("unsupported_product");
-      }
-    }
-    const promoted = productType === "ad" || dataProperty(value, "is_paid_partnership") === true ||
-      (Array.isArray(sponsorTags) && sponsorTags.length > 0);
     const media = collectMedia(value);
     const caption = boundedText(dataProperty(dataProperty(value, "caption"), "text"), maxCaptionCharacters);
     if (!caption && media.length === 0) return rejectCandidate("missing_caption_and_media");
@@ -155,10 +189,10 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     const nativeKind = productType === "clips" ? "reel" : "p";
     const link = dataProperty(value, "link");
     const linked = canonicalInstagramPostUrl(link, shortcode);
-    if (link && !linked) return rejectCandidate("invalid_post_link");
+    if (link && !linked) return rejectCandidate("invalid_post_link", shortcode);
     if (request.matchArticles && !linked && !productType) return rejectCandidate("missing_route");
     const linkedKind = linked?.split("/")[3];
-    if (linkedKind && productType && linkedKind !== nativeKind) return rejectCandidate("route_conflict");
+    if (linkedKind && productType && linkedKind !== nativeKind) return rejectCandidate("route_conflict", shortcode);
     const route = linkedKind ?? nativeKind;
     const permalink = linked ?? `https://www.instagram.com/${route}/${shortcode}/`;
     return {
@@ -180,7 +214,8 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     };
   }
 
-  function rejectCandidate(reason) {
+  function rejectCandidate(reason, conflictingCode) {
+    if (request.matchArticles && conflictingCode) articleConflicts.add("instagram:post:" + conflictingCode);
     candidateRejectionCounts[reason] = (candidateRejectionCounts[reason] ?? 0) + 1;
     return null;
   }

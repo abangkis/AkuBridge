@@ -378,8 +378,11 @@ test("unlinked Instagram articles require a unique owner and matching post media
     card.closest = () => null;
     card.checkVisibility = () => true;
     card.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 400 });
-    const image = { currentSrc: url(id) + "?token=dom", getBoundingClientRect: () => ({ width: 400, height: 400 }) };
+    const owned = { closest: selector => selector.startsWith("article") ? card : null, checkVisibility: () => true };
+    const image = { ...owned, currentSrc: url(id) + "?token=dom",
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400 }) };
     const all = card.querySelectorAll;
+    Object.assign(all('a[href^="/"]')[0], owned);
     card.querySelectorAll = selector => selector.includes("img:not") ? [image] : all(selector);
     return card;
   }
@@ -401,6 +404,36 @@ test("unlinked Instagram articles require a unique owner and matching post media
   assert.deepEqual(match([{ ...post(1), permalink: post(2).permalink }]), []);
   assert.deepEqual(match([{ ...post(1), routeSource: "default_p" }]), []);
   assert.deepEqual(match([{ ...post(1), media: [{ url: "https://other.example/post-1.jpg" }] }]), []);
+  for (const selector of ['a[href^="/"]', 'img:not([alt*="profile picture" i])']) {
+    cards = [article(1)];
+    const child = cards[0].querySelectorAll(selector)[0];
+    child.checkVisibility = () => false;
+    assert.deepEqual(match([post(1)]), [], "hidden evidence");
+    child.checkVisibility = () => true;
+    child.closest = s => s.startsWith("article") ? article(2) : null;
+    assert.deepEqual(match([post(1)]), [], "nested post");
+    child.closest = s => s.startsWith("article") ? cards[0] : {};
+    assert.deepEqual(match([post(1)]), [], "excluded subtree");
+  }
+  cards = [article(1)];
+  const stale = cards[0].querySelectorAll('img:not([alt*="profile picture" i])')[0];
+  stale.naturalWidth = 1080;
+  stale.naturalHeight = 1350;
+  for (const rect of [
+    { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 },
+    { top: 420, left: 0, bottom: 750, right: 400, width: 400, height: 330 },
+    { top: 0, left: -410, bottom: 400, right: -10, width: 400, height: 400 },
+  ]) {
+    stale.getBoundingClientRect = () => rect;
+    assert.deepEqual(match([post(1)]), [], "zero layout or outside the visible article");
+  }
+  cards = [article(1)];
+  const hidden = { ...stale, checkVisibility: () => false };
+  const active = article(2).querySelectorAll('img:not([alt*="profile picture" i])')[0];
+  active.closest = selector => selector.startsWith("article") ? cards[0] : null;
+  const original = cards[0].querySelectorAll;
+  cards[0].querySelectorAll = selector => selector.includes("img:not") ? [hidden, active] : original(selector);
+  assert.deepEqual(match([post(1), post(2)]), [1]);
   cards = [article(1), article(1)];
   assert.deepEqual(match([post(1)]), []);
   cards = [article(1)];
