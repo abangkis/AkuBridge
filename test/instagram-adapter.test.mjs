@@ -365,6 +365,66 @@ function instagramCandidate({
   };
 }
 
+test("unlinked Instagram articles require a unique owner and matching post media in DOM order", () => {
+  const home = "https://www.instagram.com/";
+  const url = id => "https://instagram.example.fbcdn.net/post-" + id + ".jpg";
+  const post = (id, author = "aku.example") => ({
+    candidateId: "instagram:post:ABC_" + id, platformId: "instagram:p:ABC_" + id,
+    permalink: home + "p/ABC_" + id + "/", routeSource: "product_type",
+    author, media: [{ kind: "image", url: url(id) + "?token=provider" }],
+  });
+  function article(id, overrides = {}) {
+    const card = instagramCandidate({ permalink: null, ...overrides });
+    card.closest = () => null;
+    card.checkVisibility = () => true;
+    card.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 400 });
+    const image = { currentSrc: url(id) + "?token=dom", getBoundingClientRect: () => ({ width: 400, height: 400 }) };
+    const all = card.querySelectorAll;
+    card.querySelectorAll = selector => selector.includes("img:not") ? [image] : all(selector);
+    return card;
+  }
+  let cards = [article(2), article(1)];
+  const document = { visibilityState: "hidden", readyState: "complete", hasFocus: () => false,
+    querySelector: selector => selector === "main" ? {} : null,
+    querySelectorAll: selector => selector === "main article" ? cards : [] };
+  const window = { document, location: new URL(home), innerHeight: 800, innerWidth: 900 };
+  const context = vm.createContext({ document, window, URL });
+  run(context, "source-adapter-runtime.js");
+  run(context, "adapters/instagram-adapter.js");
+  const adapter = context.AkuSourceAdapters.get("instagram");
+  const match = candidates => Array.from(adapter.matchUnlinkedArticles(candidates, cards.length));
+  assert.deepEqual(match([post(1), post(3), post(2)]), [2, 0]);
+  assert.deepEqual(match([post(1, "other"), post(4)]), []);
+  assert.deepEqual(match([post(1), { ...post(3), media: post(1).media }]), []);
+  assert.deepEqual(match([{ ...post(1), platformId: post(2).platformId }]), []);
+  assert.deepEqual(match([{ ...post(1), author: undefined }]), []);
+  assert.deepEqual(match([{ ...post(1), permalink: post(2).permalink }]), []);
+  assert.deepEqual(match([{ ...post(1), routeSource: "default_p" }]), []);
+  assert.deepEqual(match([{ ...post(1), media: [{ url: "https://other.example/post-1.jpg" }] }]), []);
+  cards = [article(1), article(1)];
+  assert.deepEqual(match([post(1)]), []);
+  cards = [article(1)];
+  cards[0].checkVisibility = () => false;
+  assert.deepEqual(match([post(1)]), []);
+  cards = [article(1)];
+  cards[0].getBoundingClientRect = () => ({ top: 900, bottom: 1200, left: 10, right: 400 });
+  assert.deepEqual(match([post(1)]), []);
+  cards = [article(1)];
+  cards[0].closest = () => ({});
+  assert.deepEqual(match([post(1)]), []);
+  cards = [article(1)];
+  cards[0].innerText += "\nBersponsor";
+  assert.deepEqual(match([post(1)]), []);
+  cards = [article(1, { permalink: home + "p/Other/" })];
+  assert.deepEqual(match([post(1)]), []);
+  cards = [article(1)];
+  document.hasFocus = () => true;
+  assert.deepEqual(match([post(1)]), []);
+  document.hasFocus = () => false;
+  window.location = new URL(home + "explore/");
+  assert.deepEqual(match([post(1)]), []);
+});
+
 function compactText(value) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }

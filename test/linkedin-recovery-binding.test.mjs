@@ -68,6 +68,22 @@ function scenario({ block = joel, url = block.permalink, embed = false, onOpen, 
   return api;
 }
 
+test("LinkedIn never expands or restores text by following a link", () => {
+  const { context, container, adapter, body } = scenario();
+  for (const direction of ["more", "less"]) {
+    let link = true;
+    const control = { innerText: "See " + direction, closest: selector =>
+      link && selector.includes("a[href]") ? {} : null };
+    container.contains = node => node === control || node === body;
+    body.contains = node => node === control;
+    container.querySelectorAll = selector => selector.includes("expandable-text-button") ? [control] : [];
+    const find = () => context.AkuCapturePrimitives.findExpansionButton(container, adapter, direction);
+    assert.equal(find(), null);
+    link = false;
+    assert.equal(find(), control);
+  }
+});
+
 test("Embed inside a navigation link is skipped and only its own menu is closed", async () => {
   const s = scenario({ embed: true, onEmbed: () => assert.fail("unexpected navigation") });
   s.action.closest = selector => selector.includes("a[href]") ? { href: "#away" } : null;

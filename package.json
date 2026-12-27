@@ -1,7 +1,7 @@
 {
   "name": "@aku-browser/bridge",
-  "version": "0.9.85",
-  "akuRuntimeRevision": "source-adapters-v212",
+  "version": "0.9.86",
+  "akuRuntimeRevision": "source-adapters-v213",
   "private": true,
   "type": "module",
   "description": "AkuBridge read-only Chrome extension for AkuBrowser",

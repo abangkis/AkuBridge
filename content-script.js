@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v212";
+  const runtimeRevision = "source-adapters-v213";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -637,7 +637,7 @@
       ? sourceFreshness.evidence
       : "";
     const feedMutation = sourceFreshness.feedMutation === true;
-    if (feedMutation) {
+    if (feedMutation && !strategy.blocksFeedScroll?.()) {
       scrollContext = getScrollContext(source);
       scrollToContext(scrollContext, { x: 0, y: 0 });
       await delay(120);
@@ -647,6 +647,8 @@
       feedMutation, windowRoot: scrollContext === window, restore: plan.restoreScroll,
     });
     const firstInstagram = eligibility === "eligible";
+    const guardInstagramFeed = source === "instagram" && !payload.targetUrl &&
+      (firstInstagram || payload.tabAcquisition?.ownership === "managed");
     const instagramDeadline = firstInstagram ? Math.min(operationDeadlineAtMs,
       payload.instagramCommandStartMs + payload.adapterGrant.browserMs - payload.adapterDelivery.usedMs -
         CAPTURE_DEADLINE_RESERVE_MS, delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS) : 0;
@@ -710,6 +712,9 @@
         },
       }) : null;
     if (plan.continuation && !recovery) {
+      if (guardInstagramFeed && strategy.blocksFeedScroll?.()) {
+        throw new Error("The Instagram follow-up frontier is blocked by a dialog.");
+      }
       if (delivery && Date.now() + plan.continuation.settleMs >= delivery.deadline) {
         throw new Error("Adapter time allowance cannot fit the continuation settle.");
       }
@@ -737,6 +742,7 @@
     let unseenAhead;
     let instagramLateMount;
     let instagramScroll = internalFeed?.trace;
+    let windowScrollRequested = false;
     let scrollStopReason = plan.scrolls === 0 ? "not_requested" : "budget_exhausted";
     let restoreAttempted = false;
     let restored = false;
@@ -943,6 +949,14 @@
           }
           continue;
         }
+        // A rejected Instagram dialog must never fall through to an ordinary
+        // window scroll. Recheck after the snapshot and before each write.
+        if (guardInstagramFeed && (scrollSelection?.before.reason === "dialog" ||
+            adapter.blocksFeedScroll?.(scrollSelection?.after))) {
+          if (scrollSelection && scrollSelection.before.reason !== "dialog") scrollSelection.after.reason = "dialog";
+          scrollStopReason = "context_changed";
+          break;
+        }
         let checkScroll;
         if (index === 0 && firstInstagram) {
           try {
@@ -956,6 +970,7 @@
             instagramScroll = { outcome: "unavailable" };
           }
         }
+        windowScrollRequested = true;
         const advancedToNextCandidate = captureTuning.scrollStrategy === "next_candidate"
           && scrollNextEligibleCandidateIntoView(adapter, scrollContext);
         if (!advancedToNextCandidate) {
@@ -971,6 +986,12 @@
         const settling = timing?.elapsed();
         await delay(plan.scrollSettleMs);
         timing?.endSettle(settling);
+        if (guardInstagramFeed && adapter.blocksFeedScroll?.(scrollSelection?.after)) {
+          if (scrollSelection) scrollSelection.after.reason = "dialog";
+          instagramScroll = { attempted: false, outcome: "context_changed" };
+          scrollStopReason = "context_changed";
+          break;
+        }
         if (checkScroll) {
           try {
             instagramScroll = await checkScroll(immediateDelta);
@@ -994,12 +1015,12 @@
     } finally {
       if (plan.restoreScroll) {
         reportProgress("restoring_scroll", { source });
-        restoreAttempted = !internalFeed || internalFeed.trace.attempted;
+        restoreAttempted = internalFeed ? internalFeed.trace.attempted : !firstInstagram || windowScrollRequested;
         const restoreRetry = internalFeed?.restore ??
           (instagramScroll?.attempted ? sourceAdapters.get(source).restoreAfterScrollRetry : null);
         restored = restoreAttempted
           ? await restoreScrollContext(scrollContext, restorePosition, restoreRetry)
-          : Math.abs(scrollContext.scrollTop - restorePosition.y) < 2;
+          : Math.abs(readScrollPosition(scrollContext).y - restorePosition.y) < 2;
         if (internalFeed && !scrollContext.isConnected) restored = false;
       }
     }
@@ -1494,7 +1515,7 @@
       const pin = ownership?.capture === "pin" || (ownership?.capture === "pin_if_known" && initialIdentity?.id);
       if (pin && status !== "identified") continue;
       const matchesCapture = pin ? adapter.mediaAcquisition.createOwnerGuard(container, initialIdentity.id) : null;
-      const expansion = await expandSourceContent(container, source, operationDeadlineAtMs);
+      const expansion = await expandSourceContent(container, source, operationDeadlineAtMs, null, payload.actions);
       let block;
       let captureQuality;
       let mediaRecovery;
@@ -2026,7 +2047,7 @@
       : cleanExpandedText(structuredText(root));
   }
 
-  async function expandSourceContent(container, source, deadlineAt, stillActive = null) {
+  async function expandSourceContent(container, source, deadlineAt, stillActive = null, actions = null) {
     const adapter = sourceAdapters.get(source);
     if (!adapter.contentExpansion) return { state: "not_applicable", expanded: false };
     const identity = adapter.resolveIdentity?.(container);
@@ -2037,6 +2058,7 @@
       readText: root => readExpansionText(root, source, adapter),
       route: () => window.location.href,
       canExpand: () => Date.now() < deadlineAt && (!stillActive || stillActive()),
+      onControlClick: actions ? action => { actions.lastAction = action; } : undefined,
       deadlineAt,
       wait: delay,
     });

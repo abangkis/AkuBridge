@@ -51,6 +51,7 @@
     },
     beginScrollCheck,
     internalFeedScroll,
+    blocksFeedScroll,
     restoreAfterScrollRetry(position) {
       window.scrollTo({ left: position.x, top: position.y, behavior: "instant" });
     },
@@ -147,6 +148,7 @@
     feedRootPresent: () => Boolean(document.querySelector("main")),
     assessReadiness: assessInstagramReadiness,
     recoverReadiness: recoverInstagramReadiness,
+    matchUnlinkedArticles,
     discoverCandidates: ({ uniqueElements }) => {
       const structural = uniqueElements([...document.querySelectorAll("main article")]);
       const { containers, linkCount } = instagramPermalinkAnchoredCandidates();
@@ -246,6 +248,51 @@
     },
   });
 
+  // A mounted portal can outlive its dialog. Only display:none on the dialog
+  // or an ancestor proves the entire subtree has no layout. A native modal
+  // can still make the rest of the document inert even without a painted box.
+  function blocksFeedScroll(sample = {}) {
+    const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],:modal';
+    try {
+      if (!document.querySelector(selector)) return false;
+      sample.dialogState = "unknown";
+      const dialogs = document.querySelectorAll(selector);
+      if (!dialogs.length || dialogs.length > 8) return true;
+      const main = document.querySelector("main");
+      for (const dialog of dialogs) {
+        if (!dialog.isConnected) return true;
+        if (dialog.matches(":modal")) {
+          sample.dialogState = "modal";
+          return true;
+        }
+        if (dialog.contains(document.activeElement) || dialog.contains(main)) {
+          sample.dialogState = "owns_focus_or_feed";
+          return true;
+        }
+        let hidden = false;
+        let el = dialog;
+        for (let depth = 0; el && depth < 16; depth++, el = el.parentElement) {
+          if (getComputedStyle(el).display === "none") {
+            hidden = true;
+            break;
+          }
+        }
+        if (!hidden) {
+          sample.dialogState = "blocking";
+          const rect = dialog.getBoundingClientRect?.();
+          if (rect) sample.dialogInViewport = rect.width > 0 && rect.height > 0 &&
+            rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+          return true;
+        }
+      }
+      sample.dialogState = "hidden";
+      return false;
+    } catch {
+      sample.dialogState = "unknown";
+      return true;
+    }
+  }
+
   // Only a single vertical feed ancestor may own the coordinates for this capture.
   function internalFeedScroll({ tab, visible, deadline, settleMs, probe = {} }) {
     // The probe is serialized. Never attach DOM references, post IDs or exception text.
@@ -262,13 +309,13 @@
     if (!Number.isFinite(deadline)) return reject(probe, "invalid_deadline");
     const doc = document.scrollingElement;
     const main = document.querySelector("main");
-    const excluded = 'aside,nav,dialog,[role="dialog"],[aria-modal="true"],[aria-roledescription="carousel" i]';
-    function blocker() {
+    const excluded = 'aside,nav,dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[aria-roledescription="carousel" i]';
+    function blocker(sample) {
       if (window.location.href !== "https://www.instagram.com/") return "not_home";
       if (document.visibilityState !== "hidden" || document.hasFocus()) return "visible_or_focused";
       if (!doc || doc !== document.scrollingElement) return "document_changed";
       if (!main || !main.isConnected || document.querySelector("main") !== main) return "main_unavailable";
-      if (document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')) return "dialog";
+      if (blocksFeedScroll(sample)) return "dialog";
       if (doc.clientHeight <= 0) return "empty_viewport";
       if (doc.scrollHeight - doc.clientHeight >= 2) return "document_scrollable";
       return null;
@@ -277,7 +324,7 @@
       sample.viewportHeight = window.innerHeight;
       sample.viewportWidth = window.innerWidth;
       if (doc) sample.documentRange = Math.max(0, doc.scrollHeight - doc.clientHeight);
-      const blocked = blocker();
+      const blocked = blocker(sample);
       if (blocked) return reject(sample, blocked,
         blocked === "empty_viewport" || (blocked === "document_scrollable" && window.scrollY === 0));
       const articles = [...main.querySelectorAll("article")];
@@ -396,7 +443,8 @@
     const quietAtStart = document.visibilityState === "hidden" && !document.hasFocus();
     const safe = () => window.location.href === "https://www.instagram.com/" &&
       root === document.scrollingElement && main === document.querySelector("main") &&
-      quietAtStart && document.visibilityState === "hidden" && !document.hasFocus() && valid();
+      quietAtStart && document.visibilityState === "hidden" && !document.hasFocus() && valid() &&
+      !blocksFeedScroll(trace);
     function finish(outcome) {
       trace.outcome = outcome;
       trace.delta = Math.round(window.scrollY - top);
@@ -429,6 +477,54 @@
       if (!safe()) return finish("context_changed");
       return finish(window.scrollY - top >= 2 ? "recovered" : "stalled");
     };
+  }
+
+  // A bootstrap script may include unrelated recommendations. Match its
+  // native identity to one article using both the profile and a post asset.
+  // Only indices leave the isolated page, in the order of the mounted feed.
+  function matchUnlinkedArticles(candidates, expectedArticles) {
+    if (window.location.href !== "https://www.instagram.com/" || document.readyState !== "complete" ||
+        document.visibilityState !== "hidden" || document.hasFocus() || blocksFeedScroll() ||
+        document.querySelector('input[name="username"], input[name="password"], [aria-busy="true"], [role="progressbar"]') ||
+        !Array.isArray(candidates) || candidates.length > 5 || instagramPermalinkAnchoredCandidates().linkCount) return [];
+    const articles = [...document.querySelectorAll("main article")];
+    if (articles.length !== expectedArticles || articles.length > 5 ||
+        articles.some(article => instagramPostIdentity(article).status !== "missing")) return [];
+    const mediaKey = (raw, kind) => {
+      const url = safeInstagramMediaUrl(raw, kind);
+      return url ? url.split("?")[0] : null;
+    };
+    const keys = candidates.map(candidate => {
+      const match = /^https:\/\/www\.instagram\.com\/(p|reel|tv)\/([\w-]{3,80})\/$/.exec(candidate?.permalink);
+      if (!match || typeof candidate.author !== "string" || !/^[\w.]{1,80}$/.test(candidate.author) ||
+          candidate.candidateId !== "instagram:post:" + match[2] ||
+          candidate.platformId !== "instagram:" + match[1] + ":" + match[2] ||
+          !["product_type", "structured_link"].includes(candidate.routeSource) ||
+          !Array.isArray(candidate.media)) return new Set();
+      return new Set(candidate.media.slice(0, 20).flatMap(entry => [
+        mediaKey(entry?.url, "image"), mediaKey(entry?.playbackUrl, "video"),
+      ]).filter(Boolean));
+    });
+    const matches = articles.map(article => {
+      if (article.closest('aside,nav,dialog,[role="dialog"],[role="alertdialog"],[aria-hidden="true"],[inert]') ||
+          !article.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return [];
+      const rect = article.getBoundingClientRect();
+      if (!(rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth)) return [];
+      if (/^\s*(sponsored|bersponsor|paid partnership.*|kemitraan berbayar.*)\s*$/im.test(article.innerText)) return [];
+      const byline = instagramProfileAnchors(article)[0];
+      if (!byline) return [];
+      const profile = new URL(byline.href, window.location.href);
+      if (profile.protocol !== "https:" || profile.port || profile.username || profile.password) return [];
+      const owner = profile.pathname.split("/")[1].toLowerCase();
+      const assets = instagramMediaRoots(article, { uniqueElements: values => [...new Set(values)] })
+        .flatMap(({ root, kind }) => [mediaKey(root.currentSrc || root.src, kind),
+          kind === "video" && mediaKey(root.poster, "image")]).filter(Boolean);
+      return candidates.flatMap((candidate, index) =>
+        keys[index].size && candidate.author.toLowerCase() === owner && assets.some(key => keys[index].has(key))
+          ? [index] : []);
+    });
+    return matches.flatMap(row => row.length === 1 &&
+      matches.filter(other => other.includes(row[0])).length === 1 ? row : []);
   }
 
   function assessInstagramReadiness(context) {

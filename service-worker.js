@@ -1241,7 +1241,10 @@ async function dispatchMediaRecapture(message) {
 
 async function captureWithSourceTabRecovery(command) {
   const { adapterGrant: grant, adapterDelivery: frame } = command.payload;
-  const layoutDeadline = command.type === "collect_visible" && grant?.source === "linkedin" &&
+  const firstInstagramFeed = grant?.source === "instagram" && command.payload.mode === "catch_up" &&
+    (command.payload.acquisitionRound ?? 1) === 1 && frame?.remainingKeys > 0 && grant.maxKeys > 0;
+  const layoutDeadline = command.type === "collect_visible" && grant?.source === command.payload.source &&
+    (grant?.source === "linkedin" || firstInstagramFeed) &&
     grant.version === 2 && frame?.seq === 1 && !command.payload.targetUrl
     ? Math.min(grant.deadlineMs, frame.expiresAtMs, Date.now() + grant.browserMs - frame.usedMs) : null;
   const videoLookup = command.type === "recapture_media" && command.payload.videoTarget &&
@@ -1703,6 +1706,7 @@ async function findOrOpenSourceTab(
               {
                 ownership: "managed",
                 readinessScroll,
+                layoutDeadline,
                 recoverHiddenFeed: isolatedInstagram && managed.opened && acquisitionRound === 1 &&
                   managedLoadAttempt === 0 ? managed.recoverHiddenFeed : null,
                 captureVisibilityPolicy: visibilityPlan.policy,
@@ -2257,6 +2261,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   const readinessPolicy = sourceDefinition(source)?.readiness ?? {};
   const instagramRecovery = source === "instagram" && opened && options.ownership === "managed" &&
     options.recoverHiddenFeed ? sourceDefinition(source).captureRecovery : null;
+  let structuredFeedResult = null;
   const hydrationTimeoutMs = Math.min(sourceHydrationTimeout(source, options.hydrationTimeoutMs),
     options.retryUntil ? options.retryUntil - startedAt : Infinity);
   if (hydrationTimeoutMs <= 0) throw new AkuBridgeError("capture_budget_exhausted", "readiness", "Recovery window expired.");
@@ -2264,6 +2269,11 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     readinessPolicy.initialTimeoutMs ?? hydrationTimeoutMs,
     hydrationTimeoutMs,
   );
+  // Hold the last second for capture. Neither the move nor a fallback
+  // scan may extend the original hydration or delivery allowance.
+  const permalinkDeadline = instagramRecovery && !recaptureTarget && !options.videoLookup &&
+    Number.isSafeInteger(options.layoutDeadline)
+    ? Math.min(startedAt + initialTimeoutMs, options.layoutDeadline - 1_000) : null;
   // Only a newly opened isolated LinkedIn feed can be moved. Its first
   // qualifying hidden sample can arrive after the ordinary activation timeout.
   const isolatedLinkedIn = source === "linkedin" && opened && !backgroundAtDispatch &&
@@ -2296,6 +2306,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         detectHiddenFeed: isolatedLinkedIn,
         hiddenMoveReserveMs: 1_000,
         instagramHiddenMs: instagramRecovery?.hiddenShellMs,
+        instagramPermalinkDeadline: permalinkDeadline,
       },
     );
   }
@@ -2343,21 +2354,29 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     if (timedRecovery) recoveryMs = Date.now() - startedAt - beforeRecoveryMs;
     trace.phase = "retry_readiness";
     const firstSample = readiness.pageContext?.start;
+    const canCheckLayout = lease.feedDocumentId && Number.isFinite(options.layoutDeadline);
+    const stallProbe = linkedInMove && trace.recovery === "moved" && paint.samples > 0 && !paint.visible
+      ? linkedInStallProbe(readiness, startedAt, canCheckLayout && paint.samples >= 2) : null;
+    const matchArticles = instagramMove && trace.recovery === "moved" && lease.feedDocumentId;
     readiness = await waitForSourceReady(tab.id, source, retryAfterActivationMs, instagramMove ? {
       requireVisualHydration,
       instagramHiddenMs: trace.recovery === "moved" ? instagramRecovery.hiddenAfterMoveMs : undefined,
+      instagramPermalinkDeadline: matchArticles ? permalinkDeadline : null,
+      onStalledPermalinks: async sample => {
+        structuredFeedResult = await collectMatchedInstagramArticles(tab.id, sample, lease, permalinkDeadline);
+        return Boolean(structuredFeedResult?.observation);
+      },
     } : {
-      requireVisualHydration, recaptureTarget,
-      stallProbe: linkedInMove && trace.recovery === "moved" && paint.samples > 0 && !paint.visible
-        ? linkedInStallProbe(readiness, startedAt) : null,
+      requireVisualHydration, recaptureTarget, stallProbe,
     });
-    if (linkedInMove && readiness.earlyReturn?.reason === "persistent_hidden_feed" &&
-        lease.feedDocumentId && Number.isFinite(options.layoutDeadline)) {
+    if (linkedInMove && canCheckLayout && readiness.earlyReturn?.reason === "persistent_hidden_feed") {
       // Keep the capture reserve and never extend the original hydration budget.
       const deadline = Math.min(startedAt + hydrationTimeoutMs, options.layoutDeadline - 2_000);
+      const confirmHidden = readiness.earlyReturn.earlyLayout
+        ? sample => stallProbe(sample, Date.now())?.earlyLayout === true : null;
       if (deadline - Date.now() >= 750) {
         trace.phase = "layout_retry";
-        const retry = await retryLinkedInLayout(lease, deadline, requireVisualHydration);
+        const retry = await retryLinkedInLayout(lease, deadline, requireVisualHydration, confirmHidden);
         if (retry.sample) readiness = { ...retry.sample, pageContext: readiness.pageContext };
         paint.layoutRetry = retry.outcome;
         paint.layoutEvidence = retry.evidence;
@@ -2366,6 +2385,12 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
           options.onHiddenLayout?.(lease, deadline);
         }
       } else paint.layoutRetry = "budget";
+      // An early resize is provisional. On progress, missing evidence or a
+      // skipped resize, let the same document finish rendering without another move.
+      if (confirmHidden && readiness.earlyReturn && paint.layoutEvidence?.reason !== "still_hidden" && remaining() > 0) {
+        trace.phase = "retry_readiness";
+        readiness = await waitForSourceReady(tab.id, source, remaining(), { requireVisualHydration, recaptureTarget });
+      }
     }
     if (linkedInMove) readiness.linkedInPaint = { ...paint };
     if (instagramMove) {
@@ -2394,12 +2419,13 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     };
   }
   const captureReady = isSourceCaptureReady(readiness);
-  if (lease.feedDocumentId && (captureReady || (instagramMove && readiness.state === "selector_mismatch"))) {
+  if (lease.feedDocumentId && (captureReady || structuredFeedResult?.observation ||
+      (instagramMove && readiness.state === "selector_mismatch"))) {
     await assertTabLease(lease, "readiness");
   }
-  const structuredFeedResult = !captureReady
-    ? await collectStructuredFeedFallback(tab.id, source, readiness, options.videoLookup, lease)
-    : null;
+  if (!captureReady && !structuredFeedResult) {
+    structuredFeedResult = await collectStructuredFeedFallback(tab.id, source, readiness, options.videoLookup, lease);
+  }
   const structuredFeedFallback = structuredFeedResult?.observation ?? null;
   if (!captureReady && !structuredFeedFallback) {
     if (options.restoreFocus) await options.restoreFocus();
@@ -2500,7 +2526,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
 
 // Only the pinned document may handle this one-shot layout retry. The
 // response must independently pass readiness and the normal lease check.
-async function retryLinkedInLayout(lease, deadline, requireVisualHydration) {
+async function retryLinkedInLayout(lease, deadline, requireVisualHydration, confirmHidden = null) {
   await assertTabLease(lease, "readiness");
   const started = Date.now();
   const until = Math.min(deadline, started + 750);
@@ -2541,6 +2567,7 @@ async function retryLinkedInLayout(lease, deadline, requireVisualHydration) {
         return finish("unavailable", "unavailable", sample);
       }
       if (sample?.state !== "feed_not_visible") return finish("state_changed");
+      if (confirmHidden && !confirmHidden(sample)) return finish("suppression_unconfirmed");
       if (evidence.resizeDispatched && (sample.loadingIndicator !== false || sample.availability ||
           sample.recoveryHint || sample.visibleStructuralCandidateCount !== 0 ||
           !hiddenFeedNeedsRender({ ...sample, pageContext: { end: sample.pageSample } }))) {
@@ -2582,7 +2609,24 @@ function instagramLookupRoute(url, allowReelsRedirect = false) {
   return { route: /^https:\/\/(?:www\.)?instagram\.com\/reels\//.test(url) ? "reels" : "other" };
 }
 
-async function collectStructuredFeedFallback(tabId, source, readiness, lookup, lease) {
+// A slow renderer must not consume the remaining native readiness window.
+// Check the absolute deadline again after each script returns.
+async function collectMatchedInstagramArticles(tabId, sample, lease, deadline) {
+  const start = Date.now();
+  const allowance = Math.min(1_000, deadline - start);
+  if (allowance <= 500) return null;
+  let timer;
+  try {
+    return await Promise.race([
+      collectStructuredFeedFallback(tabId, "instagram", sample, null, lease, start + allowance),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), allowance); }),
+    ]) ?? { observation: null, diagnostics: { attempted: true, outcome: "unverified_article" } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function collectStructuredFeedFallback(tabId, source, readiness, lookup, lease, articleDeadline = null) {
   const target = lookup && instagramLookupRoute(lookup.url);
   const bound = lookup && lease && instagramLookupRoute(lease.boundUrl, target.route === "reel" || target.route === "p");
   const remaining = () => Math.max(0, Math.min(30_000, Math.floor(lookup.deadline - Date.now())));
@@ -2602,13 +2646,22 @@ async function collectStructuredFeedFallback(tabId, source, readiness, lookup, l
   let stage = "readiness";
   const emptyVideo = lookup && readiness?.state === "feed_ready" && source === "instagram"
     && sourceDefinition(source)?.captureFallback?.emptyShell === "instagram_structured_feed_v1";
-  if (!emptyVideo && !shouldUseInstagramStructuredFeedFallback({
+  const matchArticles = !lookup && source === "instagram" && Number.isSafeInteger(articleDeadline) &&
+    lease?.feedDocumentId && lease.tabId === tabId && lease.boundUrl === sourceDefinition(source).feedUrl &&
+    sourceDefinition(source).captureFallback?.emptyShell === "instagram_structured_feed_v1" &&
+    hiddenInstagramState(readiness, true) === "permalinks";
+  if (!matchArticles && !emptyVideo && !shouldUseInstagramStructuredFeedFallback({
     source,
     configuredFallback: sourceDefinition(source)?.captureFallback?.emptyShell,
     readiness,
   })) return stop("readiness_ineligible");
   const targetCode = target?.code;
   let documentId;
+  if (matchArticles) {
+    await assertTabLease(lease, "before_article_lookup");
+    if (Date.now() >= articleDeadline) return null;
+    documentId = lease.feedDocumentId;
+  }
   try {
     if (lookup) {
       if (lookup.used) return stop("already_used");
@@ -2635,6 +2688,7 @@ async function collectStructuredFeedFallback(tabId, source, readiness, lookup, l
       func: resolveInstagramStructuredFeedInMainWorld,
       args: [{
         ...(lookup && { targetCode, deadline: lookup.deadline }),
+        ...(matchArticles && { matchArticles: true, deadline: articleDeadline }),
         maxCandidates: 5,
         maxMediaPerCandidate: 20,
         maxScripts: 48,
@@ -2654,7 +2708,28 @@ async function collectStructuredFeedFallback(tabId, source, readiness, lookup, l
       if (await completeFeedDocumentId(lease) !== documentId) return stop("document_changed");
     }
     stage = "read_result";
-    const evidence = results?.[0]?.result ?? null;
+    let evidence = results?.[0]?.result ?? null;
+    if (matchArticles) {
+      const frame = results?.[0];
+      if (frame?.frameId !== 0 || frame.documentId !== documentId || Date.now() >= articleDeadline) return null;
+      const candidates = evidence?.candidates;
+      let matches = [];
+      if (Array.isArray(candidates) && candidates.length > 0 && candidates.length <= 5) {
+        const [verified] = await chrome.scripting.executeScript({
+          target: { tabId, documentIds: [documentId] },
+          world: "ISOLATED",
+          func: (posts, count) => globalThis.AkuSourceAdapters.get("instagram").matchUnlinkedArticles(posts, count),
+          args: [candidates, readiness.structuralCandidateCount],
+        });
+        if (verified?.frameId !== 0 || verified.documentId !== documentId || Date.now() >= articleDeadline) return null;
+        matches = verified.result;
+      }
+      if (!Array.isArray(matches) || new Set(matches).size !== matches.length ||
+          matches.some(i => !Number.isInteger(i) || i < 0 || i >= candidates.length)) return null;
+      evidence = { candidates: matches.map(i => candidates[i]), diagnostics: {
+        ...evidence?.diagnostics, candidateCount: matches.length, articleMatches: matches.length,
+      } };
+    }
     const diagnostics = evidence?.diagnostics && typeof evidence.diagnostics === "object"
       ? { ...evidence.diagnostics, attempted: true }
       : { attempted: true, outcome: "no_diagnostics" };
@@ -2693,7 +2768,7 @@ function isSourceCaptureReady(readiness) {
 }
 
 function linkedInLeaseDetails(lease, stage, actions, reason, documentId) {
-  const known = ["menu_open", "embed", "dialog_close", "menu_close", "none"];
+  const known = ["menu_open", "embed", "dialog_close", "menu_close", "expand", "collapse", "none"];
   return { source: "linkedin", feedCheck: {
     stage, reason,
     documentChanged: lease.feedDocumentId && documentId ? lease.feedDocumentId !== documentId : null,
@@ -2732,7 +2807,8 @@ async function waitForSourceReady(
   tabId,
   source,
   timeoutMs,
-  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null, instagramHiddenMs, stallProbe, recaptureTarget } = {},
+  { requireVisualHydration = false, detectHiddenFeed = false, hiddenMoveReserveMs = 0, revealCandidate = null,
+    instagramHiddenMs, instagramPermalinkDeadline, onStalledPermalinks, stallProbe, recaptureTarget } = {},
 ) {
   const startedAt = Date.now();
   const instagramDOM = source === "instagram" ? {
@@ -2743,6 +2819,7 @@ async function waitForSourceReady(
   let inPageRecoveryAttempted = false;
   let hiddenSince = null;
   let hiddenSamples = 0;
+  let hiddenSignature, lastHiddenAt;
   let startSample = null;
   let latest = {
     state: "page_shell",
@@ -2772,14 +2849,33 @@ async function waitForSourceReady(
       break;
     }
     if (instagramDOM && instagramHiddenMs) {
-      if (isHiddenInstagramShell(latest)) {
-        hiddenSince ??= Date.now();
+      const permalinkMs = sourceDefinition(source).captureRecovery?.hiddenShellMs;
+      const reserveMs = onStalledPermalinks ? 500 : permalinkMs + 1_000;
+      const kind = hiddenInstagramState(latest, Date.now() + reserveMs < instagramPermalinkDeadline);
+      if (kind) {
+        const now = Date.now();
+        const signature = [kind, latest.structuralCandidateCount, latest.visibleStructuralCandidateCount].join(":");
+        if (signature !== hiddenSignature || (kind === "permalinks" && (now - lastHiddenAt > 500 || now < lastHiddenAt))) {
+          hiddenSince = now;
+          hiddenSamples = 0;
+        }
+        hiddenSignature = signature;
+        lastHiddenAt = now;
         hiddenSamples++;
-        if (hiddenSamples >= 3 && Date.now() - hiddenSince >= instagramHiddenMs) {
+        const threshold = kind === "permalinks" ? permalinkMs : instagramHiddenMs;
+        if (hiddenSamples >= 3 && now - hiddenSince >= threshold) {
+          if (kind === "permalinks" && onStalledPermalinks) {
+            // Scan once. A miss leaves all remaining time for native links.
+            instagramPermalinkDeadline = null;
+            if (await onStalledPermalinks(latest)) break;
+            continue;
+          }
           instagramDOM.hiddenThresholdReached = true;
+          if (kind === "permalinks") instagramDOM.permalinkStalled = true;
           break;
         }
       } else {
+        hiddenSignature = undefined;
         hiddenSince = null;
         hiddenSamples = 0;
       }
@@ -2809,17 +2905,25 @@ async function waitForSourceReady(
   return { ...readiness, waitMs };
 }
 
-function isHiddenInstagramShell(sample) {
+function hiddenInstagramState(sample, allowPermalinks) {
   const dom = sample.instagramDOM;
   const page = sample.pageSample;
   const navigation = page?.documentNavigation;
-  return sample.state === "selector_mismatch" && sample.diagnosis === "feed_state_unverified" &&
-    sample.documentReadyState === "complete" && sample.loadingIndicator === false &&
-    sample.feedRootPresent === true && !sample.availability && sample.structuralCandidateCount === 0 &&
-    sample.selectorCandidateCount === 0 && sample.visibleSelectorCandidateCount === 0 &&
-    dom?.visibility === "hidden" && dom.focused === false && dom.articles === 0 && dom.permalinkLinks === 0 &&
-    page?.complete === true && page.route === "feed" && !page.notice &&
-    navigation?.route === "feed" && navigation.matchesCurrent === true && navigation.httpStatus === 200;
+  if (sample.documentReadyState !== "complete" || sample.loadingIndicator !== false ||
+      sample.feedRootPresent !== true || sample.availability || sample.selectorCandidateCount !== 0 ||
+      sample.visibleSelectorCandidateCount !== 0 || dom?.visibility !== "hidden" || dom.focused !== false ||
+      dom.permalinkLinks !== 0 || page?.complete !== true || page.route !== "feed" || page.notice ||
+      navigation?.route !== "feed" || navigation.matchesCurrent !== true || navigation.httpStatus !== 200) return null;
+  if (sample.state === "selector_mismatch" && sample.diagnosis === "feed_state_unverified" &&
+      sample.structuralCandidateCount === 0 && dom.articles === 0) return "shell";
+  const layout = sample.layout;
+  if (allowPermalinks && sample.state === "feed_hydrating" && sample.diagnosis === "post_permalink_unhydrated" &&
+      sample.visibleStructuralCandidateCount > 0 && dom.articles === sample.structuralCandidateCount &&
+      dom.articles > 0 && dom.articles <= 5 && layout?.complete === true && layout.candidateCount === dom.articles &&
+      Array.isArray(layout.samples) && layout.samples.length === dom.articles &&
+      layout.samples.every(s => s?.tag === "article" && s.busy === false) &&
+      layout.samples.some(s => s.visible === true && s.hasMedia === true)) return "permalinks";
+  return null;
 }
 
 async function sampleInstagramPaint(lease, during, start, deadline, inWindow) {

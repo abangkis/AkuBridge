@@ -1,11 +1,21 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.85`** / Chrome manifest
-**`0.9.85.0`** / runtime **`source-adapters-v212`**.
+Current source candidate identity: **`0.9.86`** / Chrome manifest
+**`0.9.86.0`** / runtime **`source-adapters-v213`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+### Managed feed recovery in v213
+
+LinkedIn can check a persistently hidden layout earlier after a managed
+window move. Instagram can recover mounted posts whose links never hydrate
+and scroll a verified vertical feed past dormant dialog elements. These
+paths use the existing capture grant and do not change the ranking policy.
+LinkedIn also skips text expansion and collapse controls inside links.
+If a feed changes document, the last attempted control is recorded as
+a category without the link, post text or document identifier.
 
 ### Structured media cleanup in v212
 
@@ -164,6 +174,21 @@ A continuously hidden, verified empty Instagram feed may move once after
 1.5 seconds in a newly opened isolated window. The post-move hidden-shell
 wait stays at seven seconds. A declined move retains the original deadline.
 The same document and feed URL must survive the move.
+
+On the first managed Instagram Home delivery, a complete but unlinked
+feed can also qualify for the move. One to five idle articles, visible
+post media and zero native links must persist for 1.5 seconds. After
+another 1.5 seconds in the same pinned document, a single bounded scan
+can match bootstrap records to visible articles by profile and CDN asset.
+Only a unique match with a native post code and verified route can enter
+the degraded snapshot. A miss leaves the remaining wait for normal links.
+The scan has a one-second limit and reserves the last second for capture.
+
+Instagram checks for dialogs before advancing the feed and again after
+scroll settlement. Only a dialog under `display:none` on itself or an
+ancestor can be ignored. Native modals, focused dialogs and uncertain
+states block scrolling. A blocked internal feed cannot fall through to
+a window scroll. An interrupted move restores its original coordinates.
 
 LinkedIn, Instagram and Facebook structured video evidence converts positive
 finite dimensions to the nearest integer and caps each at 8192. Other values
@@ -616,13 +641,16 @@ span 500 ms or more. A gap over 500 ms resets the streak. The existing
 1.5-second gate handles other qualifying hidden redirects. Neither gate
 changes focus policy, the 300 ms paint window or the total readiness budget.
 
-After a confirmed move of a new isolated LinkedIn tab, a negative paint
+After a confirmed move of a new isolated LinkedIn tab, one negative paint
 sample and unchanged, fully suppressed candidates can end the readiness
-wait early. This requires at least 7 seconds total and 3 seconds of stable
-post-move probes. A visible paint, missing evidence or progress keeps the
-ordinary deadline. For `persistent_hidden_feed` on the first adaptive v2
-delivery, the pinned document can receive one synthetic resize request
-and two follow-up probes within 750 ms. `linkedInPaint.layoutEvidence`
+wait after 7 seconds total and 3 seconds of stable post-move probes.
+On a pinned first adaptive v2 delivery, two negative paint samples and
+at least five identical full-layout probes spanning 1.5 seconds with
+gaps of at most 500 ms allow an earlier layout check. The pinned document
+can receive one synthetic resize request and two follow-up probes within
+750 ms. Early failure requires acknowledgement and the same hidden layout
+on all three replies. Progress or inconclusive evidence returns to normal
+readiness polling within the remaining budget. `linkedInPaint.layoutEvidence`
 records bounded timings, states, replies and dispatch acknowledgement.
 Missing replies, rejection, changed state and continued suppression are
 distinct outcomes. No post content is retained in these diagnostics.

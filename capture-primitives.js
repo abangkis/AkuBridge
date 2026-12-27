@@ -525,6 +525,7 @@
     readText = structuredText,
     route = defaultRoute,
     canExpand = () => true,
+    onControlClick,
     expectedPermalink = null,
     requireExactXPermalink = false,
     deadlineAt = Infinity,
@@ -599,6 +600,7 @@
       ? textWithoutControl(initialRoot, button) : null;
     const canRestore = policy.createRestoreGuard?.(initialContainer);
     try {
+      onControlClick?.("expand");
       button.click();
     } catch {
       return state("expand_failed", { button, contentRoot: initialRoot, before });
@@ -630,7 +632,7 @@
           capturedRoute: startRoute,
         };
         if (!verifiedByLayout) {
-          expansionContexts.set(expansion, { container, adapter, readText, route, wait, intervalMs, attempts, canRestore });
+          expansionContexts.set(expansion, { container, adapter, readText, route, wait, intervalMs, attempts, canRestore, onControlClick });
         }
         return expansion;
       }
@@ -680,6 +682,7 @@
       return expansion.state;
     }
     try {
+      context.onControlClick?.("collapse");
       button.click();
     } catch {
       expansion.state = "expanded_restore_failed";

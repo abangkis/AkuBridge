@@ -87,6 +87,12 @@ was observed later. It cannot identify the original rejection.
   the document range, viewport, article counts, candidate root size and
   remaining range in CSS pixels. Missing measurements are unknown.
   `probe_error` contains no exception message, URL or DOM identifier.
+- `dialogState=hidden` means every detected dialog has a `display:none`
+  ancestor or is itself hidden that way. A native modal, a dialog owning
+  focus or the feed, an unproven state, or a potentially blocking subtree
+  stops the scroll. `dialogInViewport` describes only the bounding box of
+  a blocking dialog. An empty box cannot authorize a scroll because a
+  descendant or backdrop may still be visible.
 - A transient layout can qualify for one immediate recheck, without a
   timer or new grant. Ambiguous roots, excluded panels, focus changes,
   and errors cannot authorize an internal scroll. `switchedAfterSnapshot`

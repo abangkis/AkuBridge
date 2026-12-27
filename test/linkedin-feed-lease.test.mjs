@@ -51,6 +51,20 @@ test("LinkedIn keeps the original ready feed after capture", async () => {
   await fixture()("after_capture");
 });
 
+test("LinkedIn lease failures identify the last text control without retaining its contents", async () => {
+  for (const lastAction of ["expand", "collapse"]) {
+    await assert.rejects(fixture({ documentId: "private-new" })("after_capture", {
+      lastAction, embedAttempted: false, text: "private",
+    }), error => {
+      assert.equal(error.code, "wrong_page");
+      assert.equal(error.details.feedCheck.lastAction, lastAction);
+      assert.equal(error.details.feedCheck.embedAttempted, false);
+      assert.doesNotMatch(JSON.stringify(error), /private|https?:/);
+      return true;
+    });
+  }
+});
+
 test("LinkedIn detail cannot reuse the same URL in a replacement document", async () => {
   await fixture({ detail: true })("before_capture");
   await assert.rejects(fixture({ detail: true, documentId: "changed" })("after_capture"),

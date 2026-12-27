@@ -119,7 +119,7 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
   assert.equal(attempts, 1);
 });
 
-async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, decline = false, paint = true, update = () => ({}), layoutDeadline, layout = "hidden" }) {
+async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, renderOnMove = true, decline = false, paint = true, paintSamples = 1, update = () => ({}), layoutDeadline, layout = "hidden" }) {
   const requests = [];
   let now = 0, moves = 0, pins = 0, activations = 0;
   const { pageContext, ...hidden } = suppressedFeed();
@@ -141,7 +141,13 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
           if (layout === "missing") return undefined;
           if (layout === "progress") return { ok: true, resizeDispatched: true,
             sample: { ...hidden, loadingIndicator: true } };
-          return { ok: true, sample: layout === "recover" && requests.length === 2 ? ready : hidden };
+          if (layout === "suppressed" || layout === "changed_counts") {
+            const sample = { ...hidden, pageSample: pageContext.end };
+            if (layout === "changed_counts" && requests.length > 1) sample.structuralCandidateCount++;
+            return { ok: true, resizeDispatched: message.requestLayout, sample };
+          }
+          return { ok: true, sample: layout === "recover" && requests.length === 2
+            ? ready : { ...hidden, pageSample: pageContext.end } };
         }
         return { ok: true, visible: paint };
       },
@@ -177,7 +183,7 @@ async function exerciseColdFeed({ hiddenAt, visibleAt = Infinity, terminal, rend
         moves++;
         if (decline) return null;
         await pin(feed);
-        if (sample) await sample(now, now + 300, () => true);
+        for (let i = 0; sample && i < paintSamples; i++) await sample(now, now + 300, () => true);
         now += 300;
         return { ...feed, windowId: 31 };
       },
@@ -305,6 +311,56 @@ test("a late move cannot extend the deadline or shorten the minimum post-move wa
   assert.equal(run.failure.details.readiness.earlyReturn, undefined);
   const slow = await exerciseColdFeed({ hiddenAt: 0, visibleAt: 6000, renderOnMove: false, paint: false });
   assert.equal(slow.result.readiness.state, "feed_ready");
+});
+
+const persistent = { hiddenAt: 0, renderOnMove: false, paint: false, paintSamples: 3,
+  layoutDeadline: 18000, layout: "suppressed" };
+
+test("repeated negative paint and pinned resize confirm an unchanged hidden feed sooner", async () => {
+  const stuck = await exerciseColdFeed(persistent);
+  const r = stuck.failure.details.readiness;
+  assert.equal(stuck.failure.code, "source_readiness_failed");
+  assert.equal(r.earlyReturn.reason, "persistent_hidden_feed");
+  assert.equal(r.earlyReturn.stableMs, 1500);
+  assert.equal(r.linkedInPaint.layoutEvidence.reason, "still_hidden");
+  assert.equal(r.linkedInReadiness.afterMs, 2000);
+  assert.equal(r.waitMs, stuck.now);
+  assert.deepEqual(stuck.requests, [true, false, false]);
+  assert.equal(stuck.moves, 1);
+  assert.equal(stuck.activations, 0);
+  for (const patch of [{ paintSamples: 1 }, { layoutDeadline: null }]) {
+    assert.ok((await exerciseColdFeed({ ...persistent, ...patch })).now >= 7000);
+  }
+});
+
+test("early layout accepts real readiness but never turns inconclusive replies into a fast failure", async () => {
+  const success = await exerciseColdFeed({ ...persistent, layout: "recover" });
+  assert.equal(success.result.readiness.state, "feed_ready");
+  assert.equal(success.result.readiness.linkedInReadiness.afterMs, 1750);
+  for (const layout of ["progress", "changed_counts", "missing", "hidden", "rejected", "timeout", "failed"]) {
+    const run = await exerciseColdFeed({ ...persistent, layout, visibleAt: 6500 });
+    assert.equal(run.result?.readiness.state, "feed_ready", layout);
+    assert.equal(run.result.readiness.earlyReturn, undefined);
+    assert.equal(run.requests.filter(Boolean).length, 1, layout);
+    assert.ok(run.now >= 6500 && run.now < 7000);
+    assert.equal(run.moves, 1);
+  }
+  const late = await exerciseColdFeed({ ...persistent, hiddenAt: 15000, visibleAt: 17750 });
+  assert.equal(late.result.readiness.state, "feed_ready");
+  assert.deepEqual(late.requests, []);
+});
+
+test("a changing feed, missing layout samples or a late paint never shortens the recovery window", async () => {
+  const layout = suppressedFeed().layout;
+  layout.samples.pop();
+  for (const patch of [
+    { update: () => ({ layout }) }, { paint: true },
+    { update: now => now === 2050 ? { loadingIndicator: true } : {} },
+  ]) {
+    const run = await exerciseColdFeed({ ...persistent, ...patch, visibleAt: 6000 });
+    assert.equal(run.result.readiness.state, "feed_ready");
+    assert.deepEqual(run.requests, []);
+  }
 });
 
 test("transient progress or missing evidence keeps the normal LinkedIn window", async () => {

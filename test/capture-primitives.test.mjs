@@ -221,9 +221,11 @@ test("expandContent ignores quote controls, follows replaced content roots, and 
     findQuotedRoot: () => quoteRoot,
     contentExpansion: { buttonSelector: ".button", restorable: true, attempts: 2, intervalMs: 0 },
   };
+  const clicks = [];
   const expansion = await api.expandContent({
     container,
     adapter,
+    onControlClick: action => clicks.push(action),
     readText: (node) => api.structuredText(node),
     route: () => route,
     wait: async () => {},
@@ -236,6 +238,7 @@ test("expandContent ignores quote controls, follows replaced content roots, and 
   assert.equal(expansion.button, activeButton);
   assert.equal(await api.restoreContent(expansion, { route: () => route, wait: async () => {} }), "expanded_restored");
   assert.equal(expansion.state, "expanded_restored");
+  assert.deepEqual(clicks, ["expand", "collapse"]);
 });
 
 // The foreground traces showed that the body already exists before More

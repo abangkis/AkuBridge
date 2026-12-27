@@ -395,6 +395,122 @@ function internalInstagramFixture() {
   return { ...f, feed, cards, internalWrites: writes };
 }
 
+function mountInstagramDialogs(f, ...dialogs) {
+  const c = f.context;
+  const style = c.getComputedStyle;
+  c.getComputedStyle = el => ({ ...style(el), display: el.display ?? "block",
+    visibility: el.visibility ?? "visible", opacity: el.opacity ?? "1" });
+  const query = c.document.querySelector;
+  c.document.querySelector = s => s.includes("dialog") ? dialogs[0] ?? null : query(s);
+  c.document.querySelectorAll = s => s.includes("dialog") ? dialogs : [];
+}
+
+function instagramDialog(overrides = {}) {
+  return { isConnected: true, matches: () => false, contains: () => false, ...overrides };
+}
+
+test("Instagram ignores only unrendered dialogs and still verifies and restores the feed", async () => {
+  const f = internalInstagramFixture();
+  mountInstagramDialogs(f, instagramDialog({ display: "none" }),
+    instagramDialog({ parentElement: { display: "none" } }));
+  const { coverage } = await f.run();
+  assert.equal(coverage.instagramScrollSelection.before.dialogState, "hidden");
+  assert.equal(coverage.instagramScrollSelection.before.reason, "selected");
+  assert.equal(coverage.instagramScroll.verifiedSteps, 2);
+  assert.deepEqual(f.internalWrites, [498.5, 957, 40]);
+  assert.equal(coverage.restored, true);
+});
+
+for (const [name, dialog] of [
+  ["rendered", instagramDialog()],
+  ["transparent", instagramDialog({ opacity: "0" })],
+  ["potentially visible children", instagramDialog({ visibility: "hidden" })],
+  ["top layer", instagramDialog({ display: "none", matches: () => true })],
+  ["focused or enclosing the feed", instagramDialog({ display: "none", contains: () => true })],
+  ["invalidated", instagramDialog({ display: "none", isConnected: false })],
+  ["unknown", instagramDialog({ matches() { throw Error("private fixture detail"); } })],
+]) {
+  test("Instagram blocks internal and window scroll for dialog state: " + name, async () => {
+    const f = internalInstagramFixture();
+    mountInstagramDialogs(f, instagramDialog({ display: "none" }), dialog);
+    const writes = [];
+    f.context.scrollToContext = f.context.scrollByContext = f.context.scrollNextEligibleCandidateIntoView =
+      () => { writes.push("unexpected"); };
+    const { coverage, snapshots } = await f.run();
+    assert.equal(coverage.instagramScrollSelection.before.reason, "dialog");
+    assert.doesNotMatch(JSON.stringify(coverage.instagramScrollSelection), /private|https:|caption/);
+    assert.equal(coverage.scrollStopReason, "context_changed");
+    assert.equal(snapshots.length, 1);
+    assert.deepEqual(f.internalWrites, []);
+    assert.deepEqual(writes, []);
+    assert.equal(coverage.restoreAttempted, false);
+    assert.equal(coverage.restored, true);
+  });
+}
+
+test("Instagram rechecks dialog state after the first snapshot before writing to the window", async () => {
+  const f = instagramScrollFixture();
+  const snapshot = f.context.captureVisibleSnapshot;
+  f.context.captureVisibleSnapshot = async (...args) => {
+    const result = await snapshot(...args);
+    mountInstagramDialogs(f, instagramDialog());
+    return result;
+  };
+  const { coverage } = await f.run();
+  assert.equal(coverage.scrollStopReason, "context_changed");
+  assert.deepEqual(f.writes, []);
+});
+
+test("Instagram cancels a pending window retry if a blocking dialog arrives during settle", async () => {
+  const f = instagramScrollFixture();
+  f.context.scrollByContext = () => mountInstagramDialogs(f, instagramDialog());
+  const { coverage } = await f.run();
+  assert.equal(coverage.instagramScroll.outcome, "context_changed");
+  assert.deepEqual(f.writes, []);
+});
+
+test("Instagram refuses a managed window continuation behind a dialog", async () => {
+  const f = instagramScrollFixture();
+  mountInstagramDialogs(f, instagramDialog());
+  const writes = [];
+  f.context.scrollToContext = () => { writes.push("unexpected"); };
+  f.payload.acquisitionRound = 2;
+  f.payload.continuation = { startScrollY: 350, anchorKeys: ["instagram:p:A"], settleMs: 300 };
+  Object.assign(f.payload.adapterDelivery, { seq: 2, priorIdentities: ["instagram:p:A"] });
+  await assert.rejects(f.run(), /dialog/);
+  assert.deepEqual(writes, []);
+});
+
+test("Instagram stops after a window move if a dialog opens, then restores the position", async () => {
+  const f = instagramScrollFixture();
+  f.context.scrollByContext = (root, y) => {
+    f.context.scrollToContext(root, { y });
+    mountInstagramDialogs(f, instagramDialog());
+  };
+  const { coverage, snapshots } = await f.run();
+  assert.equal(coverage.scrollStopReason, "context_changed");
+  assert.equal(coverage.performedScrolls, 0);
+  assert.equal(snapshots.length, 1);
+  assert.equal(f.y(), 0);
+});
+
+test("Instagram rechecks a hidden dialog on settle and only restores when it opens", async () => {
+  const f = internalInstagramFixture();
+  const dialog = instagramDialog({ display: "none" });
+  mountInstagramDialogs(f, dialog);
+  const wait = f.context.delay;
+  f.context.delay = async ms => {
+    await wait(ms);
+    if (f.internalWrites.length) dialog.display = "block";
+  };
+  const { coverage, snapshots } = await f.run();
+  assert.equal(coverage.instagramScroll.verifyReason, "dialog");
+  assert.equal(coverage.performedScrolls, 0);
+  assert.equal(snapshots.length, 1);
+  assert.deepEqual(f.internalWrites, [498.5, 40]);
+  assert.equal(coverage.restored, true);
+});
+
 function delayedInstagramFeed(change = () => {}) {
   const f = internalInstagramFixture();
   f.feed.scrollHeight = 917;

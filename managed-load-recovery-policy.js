@@ -64,9 +64,11 @@ export function linkedInMoveProbe() {
 
 // A single sign of progress or missing evidence restores the ordinary timeout.
 // Budget starts at the first readiness wait, stability starts after the move.
-export function linkedInStallProbe(before, startedAt) {
+export function linkedInStallProbe(before, startedAt, allowEarlyLayout = false) {
   const signature = suppressedLinkedInSignature(before);
   if (!signature) return null;
+  // Only a fully sampled feed can request the earlier, pinned resize check.
+  let earlyLayout = allowEarlyLayout && before.layout.samples.length === before.selectorCandidateCount;
   let stableSince, previous, samples = 0;
   let tracking = true;
   return (current, now) => {
@@ -76,6 +78,7 @@ export function linkedInStallProbe(before, startedAt) {
       tracking = false;
       return null;
     }
+    if (previous !== undefined && (now - previous > 500 || now < previous)) earlyLayout = false;
     if (previous === undefined || now - previous > 1_000 || now < previous) {
       stableSince = now;
       samples = 0;
@@ -83,6 +86,9 @@ export function linkedInStallProbe(before, startedAt) {
     previous = now;
     samples++;
     const stableMs = now - stableSince;
+    if (earlyLayout && samples >= 5 && stableMs >= 1_500) {
+      return { reason: "persistent_hidden_feed", stableMs, samples, earlyLayout: true };
+    }
     if (samples < 3 || stableMs < 3_000 || now - startedAt < 7_000) return null;
     return { reason: "persistent_hidden_feed", stableMs, samples };
   };

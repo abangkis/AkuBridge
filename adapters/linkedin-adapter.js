@@ -50,8 +50,9 @@
     scrollRootSelectors: Object.freeze(['[data-testid="mainFeed"]', "main", "#workspace"]),
     contentExpansion: Object.freeze({
       buttonSelector: '[data-testid="expandable-text-button"]',
-      ownsButton: (container, button) => ownsPostNode(container, button) &&
-        Boolean(primaryBody(container)?.contains?.(button)),
+      // Both More and Less can be descendants of navigable links.
+      ownsButton: (container, button) => !button.closest?.("a[href], area[href]") &&
+        ownsPostNode(container, button) && Boolean(primaryBody(container)?.contains?.(button)),
       createRestoreGuard,
       restorable: true,
       verifyTextOverflow: true,

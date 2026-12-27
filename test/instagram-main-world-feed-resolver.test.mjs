@@ -146,7 +146,7 @@ function fallbackAllowed(readiness, overrides = {}) {
   });
 }
 
-function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMessage = undefined) {
+function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMessage = undefined, matchArticles = null) {
   const worker = fs.readFileSync(new URL("../service-worker.js", import.meta.url), "utf8");
   const start = worker.indexOf("async function prepareLoadedSourceTab(");
   const end = worker.indexOf("\nasync function assertTabLease(", start);
@@ -154,20 +154,31 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
   let executions = 0;
   let now = 0;
   const context = vm.createContext({
-    AkuBridgeError, createTabLease, sourceLabel: () => "Instagram",
+    AkuBridgeError, createTabLease, setTimeout, clearTimeout, sourceLabel: () => "Instagram",
     sourceHydrationTimeout, Date: { now: () => now }, delay: async ms => { now += ms; },
     probeSourceReadiness: async () => typeof readiness === "function" ? readiness(now) : { ...readiness },
-    sourceAccessGranted: async () => true, shouldRetrySourceTab: () => false,
+    sourceAccessGranted: async () => true, shouldRetrySourceTab: () => false, createReadinessScroll: () => null,
     shouldCloseOpenedSourceTab: () => false, observationEvidenceBlockCount: () => 1,
     assertTabLease: async () => {}, completeFeedDocumentId: async () => "doc",
     pinFeedDocument: async tab => ({ tabId: tab.id, feedDocumentId: "fixture", boundUrl: tab.url }),
     sourceDefinition, shouldUseInstagramStructuredFeedFallback,
+    recoverSourceReadiness: async () => ({ attempted: true }),
     resolveInstagramStructuredFeedInMainWorld, instagramStructuredFeedObservation,
     chrome: { tabs: { sendMessage }, scripting: { async executeScript(request) {
+      if (request.world === "ISOLATED") {
+        assert.deepEqual(Array.from(request.target.documentIds), ["fixture"]);
+        return [{ frameId: 0, documentId: "fixture", result: matchArticles(...request.args) }];
+      }
       executions += 1;
       assert.equal(request.world, "MAIN");
       assert.equal(request.target.tabId, 42);
-      return [{ result: withScripts(scripts, () => request.func(...request.args)) }];
+      if (matchArticles) assert.deepEqual(Array.from(request.target.documentIds), ["fixture"]);
+      const input = { ...request.args[0] };
+      if (input.matchArticles) {
+        assert.ok(input.deadline > now && input.deadline <= now + 1000);
+        input.deadline = Date.now() + (input.deadline - now);
+      }
+      return [{ frameId: 0, documentId: "fixture", result: withScripts(scripts, () => request.func(input)) }];
     } } },
   });
   vm.runInContext(worker.slice(start, end), context, { filename: "service-worker.js" });
@@ -178,13 +189,14 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
   ]) {
     vm.runInContext(worker.slice(worker.indexOf(from), worker.indexOf(to)), context);
   }
-  const prepare = (hydrationTimeoutMs, videoLookup, url) => context.prepareLoadedSourceTab(
+  const prepare = (hydrationTimeoutMs, videoLookup, url, layoutDeadline) => context.prepareLoadedSourceTab(
     { id: 42, windowId: 1, active: true, url }, "instagram", Boolean(recoverHiddenFeed),
-    { hydrationTimeoutMs, videoLookup, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }),
+    { hydrationTimeoutMs, videoLookup, layoutDeadline, requireVisualHydration: false, restoreFocus: async () => ({ restored: true }),
       ownership: recoverHiddenFeed ? "managed" : "shared", recoverHiddenFeed }, {},
   );
-  context.findOrOpenSourceTab = () => prepare();
+  context.findOrOpenSourceTab = (...args) => prepare(args[7], args[10], args[5] || home, args[11]);
   return {
+    get executions() { return executions; },
     async lookup(request, lease, guard = {}) {
       Object.assign(context, guard);
       const result = await context.collectStructuredFeedFallback(42, "instagram", readiness, request, lease);
@@ -195,13 +207,155 @@ function feedWorkerFixture(readiness, scripts, recoverHiddenFeed = null, sendMes
       return { result, executions };
     },
     prepare,
-    capture: (payload = {}) => context.captureWithSourceTabRecovery({ payload: { source: "instagram", ...payload } }),
+    capture(payload = {}, guard = {}) {
+      Object.assign(context, guard);
+      return context.captureWithSourceTabRecovery({ type: "collect_visible", payload: {
+        source: "instagram", mode: "catch_up", ...payload,
+      } });
+    },
   };
 }
 
 function collectFallbackFixture(readiness, scripts) {
   return feedWorkerFixture(readiness, scripts).collect();
 }
+
+function stalledInstagram() {
+  return {
+    ...assessInstagramFixture({ structuralCandidateCount: 2, visibleStructuralCandidateCount: 2 }),
+    instagramDOM: { articles: 2, permalinkLinks: 0, visibility: "hidden", focused: false },
+    pageSample: { complete: true, route: "feed", notice: null,
+      documentNavigation: { route: "feed", matchesCurrent: true, httpStatus: 200 } },
+    layout: { complete: true, candidateCount: 2, samples: [1, 2].map(() =>
+      ({ tag: "article", visible: true, busy: false, hasMedia: true })) },
+  };
+}
+
+const home = "https://www.instagram.com/";
+async function moveInstagram(pin) {
+  const tab = { id: 42, windowId: 2, active: true, url: home };
+  await pin(tab);
+  return tab;
+}
+
+test("a persistent missing permalink gets one pinned, article-matched fallback after a move", async () => {
+  const scripts = [sizedFeed(9000), sizedFeed(9000).replaceAll("LargeFeed_123", "LargeFeed_234")];
+  const worker = feedWorkerFixture(stalledInstagram(), scripts, moveInstagram, null, (posts, count) => {
+    assert.equal(count, 2);
+    assert.equal(posts.length, 2);
+    return [1];
+  });
+  const result = await worker.prepare(15000, null, home, 21000);
+  assert.equal(worker.executions, 1);
+  assert.equal(result.lease.feedDocumentId, "fixture");
+  assert.equal(result.readiness.state, "feed_hydrating");
+  assert.equal(result.readiness.waitMs, 3000);
+  assert.equal(result.readiness.instagramDOMReadiness.recovery.outcome, "moved");
+  const { snapshots, coverage } = result.structuredFeedFallback;
+  assert.deepEqual(snapshots[0].blocks.map(b => b.platformId), ["instagram:reel:LargeFeed_234"]);
+  assert.equal(coverage.captureQuality.verdict, "usable_degraded");
+  assert.equal(coverage.frontier.hasMoreCandidateSignal, false);
+  assert.equal(coverage.structuredFeedEvidence.candidateCount, 1);
+  assert.equal(coverage.structuredFeedEvidence.articleMatches, 1);
+  assert.doesNotMatch(JSON.stringify(result.structuredFeedDiagnostics), /https?:|LargeFeed|aku\.example/);
+});
+
+test("a partial Instagram feed respects the initial delivery, pinned document and remaining key limit", async () => {
+  const scripts = [sizedFeed(9000), sizedFeed(9000).replaceAll("LargeFeed_123", "LargeFeed_234")];
+  const worker = () => feedWorkerFixture(stalledInstagram(), scripts, moveInstagram, null, () => [1, 0]);
+  const grant = { version: 2, source: "instagram", maxKeys: 5, deadlineMs: 30000, browserMs: 21000 };
+  const delivery = { seq: 1, remainingKeys: 1, expiresAtMs: 21000, usedMs: 0 };
+  const payload = { adapterGrant: grant, adapterDelivery: delivery };
+  const stages = [];
+  const obs = await worker().capture(payload, { assertTabLease: async (lease, stage) => {
+    assert.equal(lease.feedDocumentId, "fixture");
+    stages.push(stage);
+  } });
+  assert.deepEqual(stages, ["before_article_lookup", "readiness", "before_capture", "after_capture"]);
+  assert.equal(obs.coverage.discoveredKeys, 1);
+  assert.equal(obs.snapshots[0].qualityReports.length, 1);
+  assert.equal(obs.snapshots[0].blocks[0].platformId, "instagram:reel:LargeFeed_234");
+  await assert.rejects(worker().capture(payload, { assertTabLease: async (_, stage) => {
+    if (stage === "readiness") throw new AkuBridgeError("wrong_page", stage, "Lost the document.");
+  } }), error => error.code === "wrong_page");
+  for (const invalid of [
+    { acquisitionRound: 2 }, { mode: "capture_single_post" }, { targetUrl: home + "p/Other/" },
+    { adapterGrant: { ...grant, version: 1 } }, { adapterGrant: { ...grant, source: "x" } },
+    { adapterDelivery: { ...delivery, seq: 2 } }, { adapterDelivery: { ...delivery, remainingKeys: 0 } },
+    { adapterDelivery: { ...delivery, usedMs: 18000 } },
+  ]) {
+    const f = worker();
+    await assert.rejects(f.capture({ ...payload, ...invalid }), error => error.code === "source_readiness_failed");
+    assert.equal(f.executions, 0);
+  }
+});
+
+test("matching a partial feed rejects inconsistent identities, promotions and inferred routes", () => {
+  const item = instagramItem({ code: "Mounted_123", username: "aku.example" });
+  for (const patch of [{ shortcode: "Foreign_123" }, { is_ad: true }, { ad_id: "abc" }, { ad_metadata: {} },
+    { product_type: "story" }, { product_type: undefined }, { sponsor_tags: [{}] }]) {
+    const result = withScripts([JSON.stringify({ ...item, ...patch })],
+      () => resolveInstagramStructuredFeedInMainWorld({ matchArticles: true }));
+    assert.equal(result.candidates.length, 0);
+  }
+});
+
+test("a stalled Instagram script cannot hold the worker past its one-second article scan", async () => {
+  const worker = feedWorkerFixture(stalledInstagram(), [sizedFeed(9000)], moveInstagram, null, () => [0]);
+  let bounded = 0;
+  await assert.rejects(worker.capture({
+    adapterGrant: { version: 2, source: "instagram", maxKeys: 5, deadlineMs: 30000, browserMs: 21000 },
+    adapterDelivery: { seq: 1, remainingKeys: 1, expiresAtMs: 21000, usedMs: 0 },
+  }, {
+    chrome: { scripting: { executeScript: () => new Promise(() => {}) } },
+    setTimeout: (fn, delay) => { bounded++; assert.equal(delay, 1000); return setTimeout(fn, 0); },
+  }), error => {
+    assert.equal(error.code, "source_readiness_failed");
+    assert.equal(error.details.structuredFeedFallback.outcome, "unverified_article");
+    assert.equal(error.details.readiness.waitMs, 15000);
+    return true;
+  });
+  assert.equal(bounded, 1);
+});
+
+test("a late native Instagram link wins and an unverified fallback preserves the ordinary deadline", async () => {
+  const ready = { state: "feed_ready", visualHydrationReady: true };
+  const stalled = stalledInstagram();
+  for (const [readyAt, scans] of [[1500, 0], [2500, 0], [7500, 1]]) {
+    const worker = feedWorkerFixture(ms => ms < readyAt ? stalled : ready,
+      [sizedFeed(9000)], moveInstagram, null, () => []);
+    const result = await worker.prepare(15000, null, home, 21000);
+    assert.equal(result.structuredFeedFallback, null);
+    assert.equal(result.readiness.waitMs, readyAt);
+    assert.equal(worker.executions, scans);
+  }
+  const worker = feedWorkerFixture(stalled, [sizedFeed(9000)], moveInstagram, null, () => []);
+  await assert.rejects(worker.prepare(15000, null, home, 21000), error => {
+    assert.equal(error.code, "source_readiness_failed");
+    assert.equal(error.details.readiness.waitMs, 15000);
+    assert.equal(error.details.structuredFeedFallback.articleMatches, 0);
+    return true;
+  });
+  assert.equal(worker.executions, 1);
+});
+
+test("the unlinked article path needs an isolated first delivery, a safe feed and capture time", async () => {
+  const stalled = stalledInstagram();
+  for (const [patch, deadline = 21000, recover = moveInstagram] of [
+    [{}, null], [{}, 2000], [{}, 21000, null], [{}, 21000, async () => null],
+    [{ loadingIndicator: true }], [{ state: "login_required" }], [{ state: "challenge_required" }],
+    [{ state: "wrong_page" }], [{ state: "source_unavailable" }],
+    [{ pageSample: { ...stalled.pageSample, notice: "login" } }],
+    [{ instagramDOM: { ...stalled.instagramDOM, permalinkLinks: 1 } }],
+    [{ instagramDOM: { ...stalled.instagramDOM, focused: true } }],
+    [{ instagramDOM: { ...stalled.instagramDOM, visibility: "visible" } }],
+    [{ selectorCandidateCount: 1 }], [{ layout: { complete: false } }],
+  ]) {
+    const worker = feedWorkerFixture({ ...stalled, ...patch }, [sizedFeed(9000)], recover, null, () => [0]);
+    await assert.rejects(worker.prepare(15000, null, home, deadline));
+    assert.equal(worker.executions, 0);
+  }
+});
 
 function sizedFeed(length) {
   const item = instagramItem({ code: "LargeFeed_123", username: "aku.example" });

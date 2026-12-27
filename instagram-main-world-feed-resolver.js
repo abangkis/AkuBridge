@@ -136,6 +136,16 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     }
     const productType = boundedText(dataProperty(value, "product_type"), 40).toLowerCase();
     const sponsorTags = dataProperty(value, "sponsor_tags");
+    if (request.matchArticles) {
+      const alternate = dataProperty(value, "shortcode");
+      if (alternate != null && alternate !== shortcode) return rejectCandidate("code_conflict");
+      if (dataProperty(value, "is_ad") || dataProperty(value, "ad_id") || dataProperty(value, "ad_metadata")) {
+        return rejectCandidate("promoted");
+      }
+      if (productType && !["clips", "feed", "carousel_container"].includes(productType)) {
+        return rejectCandidate("unsupported_product");
+      }
+    }
     const promoted = productType === "ad" || dataProperty(value, "is_paid_partnership") === true ||
       (Array.isArray(sponsorTags) && sponsorTags.length > 0);
     const media = collectMedia(value);
@@ -146,6 +156,7 @@ export function resolveInstagramStructuredFeedInMainWorld(request = {}) {
     const link = dataProperty(value, "link");
     const linked = canonicalInstagramPostUrl(link, shortcode);
     if (link && !linked) return rejectCandidate("invalid_post_link");
+    if (request.matchArticles && !linked && !productType) return rejectCandidate("missing_route");
     const linkedKind = linked?.split("/")[3];
     if (linkedKind && productType && linkedKind !== nativeKind) return rejectCandidate("route_conflict");
     const route = linkedKind ?? nativeKind;
