@@ -2228,10 +2228,17 @@ test("managed readiness requires a live lease and a single unfocused, owned feed
     current.status = "complete";
     const check = () => runtime.withManagedFeed("x", "cold", tab.id, t => t.id);
     assert.equal(await check(), tab.id);
+    const reloadOwner = () => runtime.withManagedFeed("x", "cold", tab.id, t => t.id, { minimizedOnly: true });
+    win.state = "normal";
+    assert.equal(await reloadOwner(), null);
+    assert.equal(await check(), tab.id);
+    win.state = "minimized";
+    assert.equal(await reloadOwner(), tab.id);
     assert.equal(await runtime.withManagedFeed("x", "wrong", tab.id, assert.fail), null);
     assert.equal(await runtime.withManagedFeed("x", "cold", 11, assert.fail), null);
     chrome.focusedWindowId = win.id;
     assert.equal(await check(), null);
+    assert.equal(await reloadOwner(), null);
     chrome.focusedWindowId = 1;
     chrome.addTab(win.id, "https://example.com/", 999);
     assert.equal(await check(), null);

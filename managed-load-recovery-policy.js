@@ -15,7 +15,7 @@ export function hiddenFeedNeedsRender(readiness) {
 
 // Only a complete, idle feed with no visible controls or text can be
 // considered stalled. Compare bounded diagnostic counts, never post content.
-function suppressedLinkedInSignature(readiness) {
+export function suppressedLinkedInSignature(readiness) {
   const page = readiness?.pageContext?.end;
   const viewport = page?.viewport;
   const counts = viewport?.counts;

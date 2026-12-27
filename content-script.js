@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v215";
+  const runtimeRevision = "source-adapters-v216";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -1261,6 +1261,8 @@
         ],
         sourceReadinessState: payload.sourceReadiness?.state ?? null,
         sourceReadinessWaitMs: payload.sourceReadiness?.waitMs ?? 0,
+        ...(payload.sourceReadiness?.managedFeedReload
+          ? { managedFeedReload: payload.sourceReadiness.managedFeedReload } : {}),
         ...(source === "linkedin" && payload.sourceReadiness?.linkedInReadiness
           ? { linkedInReadiness: payload.sourceReadiness.linkedInReadiness } : {}),
         ...(source === "linkedin" && payload.sourceReadiness?.linkedInPaint

@@ -1,7 +1,7 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.88`** / Chrome manifest
-**`0.9.88.0`** / runtime **`source-adapters-v215`**.
+Current source candidate identity: **`0.9.89`** / Chrome manifest
+**`0.9.89.0`** / runtime **`source-adapters-v216`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
@@ -682,11 +682,26 @@ Missing replies, rejection, changed state and continued suppression are
 distinct outcomes. No post content is retained in these diagnostics.
 
 LinkedIn keeps the same managed tab through the move and resize probes.
-The source catalog disables the fresh-tab pilot (`hiddenFeedReplacement`).
-After three confirmed hidden samples and a resize acknowledgement, the
-original readiness failure reports `details.readiness.linkedInReadiness.replacement`
-with outcome `skipped` and reason `disabled`. Ordinary session cleanup owns
-the moved tab. This policy does not change recovery for a failed page load.
+The fresh-tab pilot (`hiddenFeedReplacement`) stays disabled. If all three
+layout replies still show a fully suppressed redirect from `/feed/` to
+`/feed/foryou/` after resize, the worker can reload that final URL once.
+
+X can reload `/home` when every visible article lacks an identifiable
+author, text and permalink, at least one article has competing status IDs,
+and no verified offscreen article can be revealed. At least five matching
+samples must span 1.5 seconds after the page loads, with a four-second
+minimum wait and no gap over 500 ms. Conflicting IDs remain ineligible.
+
+Both recoveries require a newly opened Adaptive feed, an unspent first
+v2 delivery with same-tab mutation enabled, and a single active tab in a
+minimized, unfocused managed window. The worker rechecks the stall in the
+pinned document, checks permission and ownership, and leaves two seconds
+for capture. At least five seconds must remain for recovery inside the
+original readiness and delivery budgets. A new document must prove a reload
+at the same URL and pass normal feed and media readiness before extraction.
+The `managedFeedReload` receipt records the trigger, outcome, elapsed time
+and optional reason without URLs, post content or document IDs. Ordinary
+session cleanup still owns the tab.
 
 LinkedIn capture still uses a bounded feed-readiness probe because a completed
 page shell may contain no rendered feed. Freshness is a separate generic stage:

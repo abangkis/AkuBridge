@@ -1,6 +1,7 @@
 import { createBridgeTiming } from "./diagnostics/bridge-timing.js";
 import { createBridgeCommandTransport } from "./bridge-command-transport.js";
 import { createReadinessScroll } from "./managed-readiness-scroll.js";
+import { planFeedReload, reloadStalledFeed, xFeedStallProbe } from "./managed-feed-reload.js";
 import { reportWorkerIssue } from "./diagnostics/worker-operations.js";
 import { createHeartbeatDelivery } from "./heartbeat-delivery.js";
 import { createCaptureSurfaceReporter } from "./capture-surface-reporting.js";
@@ -1241,6 +1242,9 @@ async function dispatchMediaRecapture(message) {
 
 async function captureWithSourceTabRecovery(command) {
   const { adapterGrant: grant, adapterDelivery: frame } = command.payload;
+  const feedReload = command.type === "collect_visible" && grant?.version === 2 &&
+    (command.payload.source === "x" || command.payload.source === "linkedin")
+    ? planFeedReload(command.payload) : null;
   const firstInstagramFeed = grant?.source === "instagram" && command.payload.mode === "catch_up" &&
     (command.payload.acquisitionRound ?? 1) === 1 && frame?.remainingKeys > 0 && grant.maxKeys > 0;
   const layoutDeadline = command.type === "collect_visible" && grant?.source === command.payload.source &&
@@ -1282,6 +1286,7 @@ async function captureWithSourceTabRecovery(command) {
         command.payload.sourceHydrationTimeoutMs,
         command.payload.acquisitionRound,
         readinessScroll, videoLookup, attempt === 0 ? layoutDeadline : null,
+        attempt === 0 ? feedReload : null,
       );
       if (readinessScroll?.evidence) prepared.readiness.candidateScroll = readinessScroll.evidence;
       if (Date.now() >= command.payload.adapterDelivery?.expiresAtMs) {
@@ -1350,7 +1355,8 @@ async function captureWithSourceTabRecovery(command) {
       return observation;
     } catch (error) {
       const sourcePolicy = sourceDefinition(command.payload.source);
-      const retry = !error?.linkedInReplacement && !prepared?.readiness?.linkedInReadiness?.replacement &&
+      const retry = !error?.feedReloadAttempted && !prepared?.readiness?.managedFeedReload &&
+        !error?.linkedInReplacement && !prepared?.readiness?.linkedInReadiness?.replacement &&
         !(Date.now() >= command.payload.adapterDelivery?.expiresAtMs) && shouldRetrySourceTab({
         error,
         acquisitionRound: command.payload.acquisitionRound ?? 1,
@@ -1634,6 +1640,7 @@ async function findOrOpenSourceTab(
   readinessScroll = null,
   videoLookup = null,
   layoutDeadline = null,
+  feedReload = null,
 ) {
   const visibilityPlan = planCaptureVisibility({
     policy: requestedVisibilityPolicy,
@@ -1905,6 +1912,7 @@ async function findOrOpenSourceTab(
       navigationPhase: managed.reset ? "adaptive_feed_reset" : opened ? "adaptive_capture_window_created" : null,
       onHiddenLayout: (lease, deadline) => { stalled = { lease, deadline }; },
       readinessScroll,
+      feedReload: adaptiveFeed && opened && !foregroundAuthorized ? feedReload : null,
       captureVisibilityPolicy: visibilityPlan.policy,
       captureVisibilityMode: "managed_window_adaptive",
       recoverHiddenFeed: isolatedFeed && opened && acquisitionRound === 1 ? managed.recoverHiddenFeed : null,
@@ -1920,7 +1928,8 @@ async function findOrOpenSourceTab(
     try {
       prepared = await prepareSourceTab(tab, source, opened, options);
     } catch (error) {
-      if (!stalled || source !== "linkedin" || !isolatedFeed || !opened || acquisitionRound !== 1 ||
+      if (error?.feedReloadAttempted || error?.details?.readiness?.managedFeedReload ||
+          !stalled || source !== "linkedin" || !isolatedFeed || !opened || acquisitionRound !== 1 ||
           !captureLeaseId || error?.code !== "source_readiness_failed") throw error;
       prepared = await replaceHiddenLinkedIn(stalled, captureLeaseId, options, error);
     }
@@ -2250,6 +2259,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       (leaseId, reserve) => managedCaptureWindow.withManagedFeed(source, leaseId, tab.id, async current => {
         if (current.windowId !== tab.windowId || !isCanonicalFeedUrl(current.url, source)) return null;
         const pinned = await pinFeedDocument(current, source, opened);
+        if (lease.feedDocumentId && lease.feedDocumentId !== pinned.feedDocumentId) return null;
         if (Date.now() + 250 >= deadline) return null;
         lease = pinned;
         reserve();
@@ -2278,6 +2288,10 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
   // qualifying hidden sample can arrive after the ordinary activation timeout.
   const isolatedLinkedIn = source === "linkedin" && opened && !backgroundAtDispatch &&
     options.ownership === "managed" && typeof options.recoverHiddenFeed === "function";
+  const reload = opened && !backgroundAtDispatch && options.ownership === "managed" &&
+    options.feedReload?.source === source ? options.feedReload : null;
+  const reloadDeadline = reload && Math.min(startedAt + hydrationTimeoutMs, reload.until);
+  let confirmedHidden = false;
   const remaining = () => hydrationTimeoutMs - (Date.now() - startedAt);
   let retryAfterActivationMs = !options.retryUntil && readinessPolicy.retryAfterActivationMs
     ? Math.max(1_000, hydrationTimeoutMs - initialTimeoutMs)
@@ -2303,6 +2317,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       isolatedLinkedIn || options.retryUntil ? hydrationTimeoutMs : initialTimeoutMs,
       {
         requireVisualHydration, revealCandidate, recaptureTarget,
+        stallProbe: reload && source === "x" ? xFeedStallProbe(startedAt, reloadDeadline) : null,
         detectHiddenFeed: isolatedLinkedIn,
         hiddenMoveReserveMs: 1_000,
         instagramHiddenMs: instagramRecovery?.hiddenShellMs,
@@ -2383,6 +2398,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         if (retry.evidence.reason === "still_hidden" && retry.evidence.resizeDispatched &&
             trace.recovery === "moved") {
           options.onHiddenLayout?.(lease, deadline);
+          confirmedHidden = true;
         }
       } else paint.layoutRetry = "budget";
       // An early resize is provisional. On progress, missing evidence or a
@@ -2401,6 +2417,47 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
     }
     if (firstSample) readiness.pageContext = { start: firstSample, end: readiness.pageContext?.end ?? null };
   }
+  if (reload && (confirmedHidden || readiness.earlyReturn?.reason === "persistent_missing_identity")) {
+    trace.phase = "feed_reload";
+    // Only pin X after confirming a stall. LinkedIn already pinned its moved document.
+    try {
+      const pinned = lease.feedDocumentId ? lease : await pinFeedDocument(tab, source, opened);
+      const result = await reloadStalledFeed({ chrome, managed: managedCaptureWindow, plan: reload,
+        lease: pinned, readiness, deadline: reloadDeadline, delay });
+      if (result.lease) {
+        tab = result.tab;
+        lease = result.lease;
+        await assertTabLease(lease, "readiness");
+      }
+      // Resume ordinary polling on progress, but never continue after a lost
+      // permission, ownership or focus check.
+      if (result.lease || result.evidence.reason === "state_changed" ||
+          (source === "x" && result.evidence.reason === "budget")) {
+        const left = reloadDeadline - Date.now();
+        if (left > 0) {
+          readiness = await waitForSourceReady(tab.id, source, left, { requireVisualHydration, revealCandidate });
+        }
+      }
+      if (result.lease) {
+        const ready = Date.now() < reloadDeadline && readiness.state === "feed_ready" &&
+          readiness.visibleSelectorCandidateCount > 0 && (!requireVisualHydration || readiness.visualHydrationReady === true);
+        if (ready) {
+          const stillOwned = await managedCaptureWindow.withManagedFeed(source, reload.leaseId, tab.id,
+            current => current.windowId === lease.windowId && current.url === lease.boundUrl, { minimizedOnly: true });
+          if (!stillOwned || !await sourceAccessGranted(chrome, source)) {
+            throw new AkuBridgeError("source_readiness_failed", "readiness",
+              "The refreshed feed lost its managed owner.", { source,
+                managedFeedReload: { ...result.evidence, outcome: "failed", reason: "owner_changed" } });
+          }
+        }
+        result.evidence.outcome = ready ? "ready" : "unresolved";
+      }
+      readiness.managedFeedReload = result.evidence;
+    } catch (error) {
+      error.feedReloadAttempted = true;
+      throw error;
+    }
+  }
   const { pageContext } = readiness;
   if (options.readinessScroll?.evidence) readiness.candidateScroll = options.readinessScroll.evidence;
   delete readiness.pageContext;
@@ -2418,7 +2475,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
       outcome: readiness.earlyReturn?.reason ?? readiness.state,
     };
   }
-  const captureReady = isSourceCaptureReady(readiness);
+  const captureReady = isSourceCaptureReady(readiness) && readiness.managedFeedReload?.outcome !== "unresolved";
   if (lease.feedDocumentId && (captureReady || structuredFeedResult?.observation ||
       (instagramMove && readiness.state === "selector_mismatch"))) {
     await assertTabLease(lease, "readiness");

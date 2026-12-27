@@ -32,7 +32,7 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
   const releaseLease = leaseId => cleanup.release(leaseId, null, () => runtime.release(leaseId));
   // Both window layouts record managed feeds. A continuation with a recorded
   // owner must never fall through to URL-based selection if that owner changed.
-  async function resolveManagedFeed(source, leaseId, { expectedTabId, continuation = false } = {}) {
+  async function resolveManagedFeed(source, leaseId, { expectedTabId, continuation = false, minimizedOnly = false } = {}) {
     if (!leaseId) return null;
     const state = await loadState(chromeApi);
     const ledger = await loadLedger(chromeApi);
@@ -62,7 +62,9 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       return refuse(absent ? "tab_absent" : "journal_mismatch");
     }
     const current = await inspectIsolatedFeed(chromeApi, source, binding);
-    return current.reason ? refuse(current.reason) : current.tab;
+    if (current.reason) return refuse(current.reason);
+    if (minimizedOnly && current.state !== "minimized") return refuse("window_state");
+    return current.tab;
   }
   return Object.freeze({
     assertReloadReady: () => enqueue(() => cleanup.assertReloadReady()),
@@ -85,9 +87,9 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
         retainWindow: false, hiddenFeed: { tabId, windowId: current.windowId, verify },
       }));
     }),
-    withManagedFeed: (source, leaseId, tabId, operation) => serialize(async () => {
+    withManagedFeed: (source, leaseId, tabId, operation, { minimizedOnly = false } = {}) => serialize(async () => {
       if (!leaseId || !Number.isInteger(tabId)) return null;
-      const tab = await resolveManagedFeed(source, leaseId, { expectedTabId: tabId });
+      const tab = await resolveManagedFeed(source, leaseId, { expectedTabId: tabId, minimizedOnly });
       return tab ? operation(tab) : null;
     }),
     journalPreview: () => serialize(() => cleanup.maintenancePreview()),
