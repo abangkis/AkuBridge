@@ -448,6 +448,25 @@ for (const [name, dialog] of [
   });
 }
 
+test("Instagram distinguishes a focused control from a dialog containing Home without logging elements", async () => {
+  for (const [focus, main] of [[true, false], [false, true], [true, true]]) {
+    const f = internalInstagramFixture();
+    const active = { text: "private control" };
+    f.context.document.activeElement = active;
+    mountInstagramDialogs(f, instagramDialog({
+      contains: element => (focus && element === active) || (main && element === f.main),
+    }));
+    const { coverage } = await f.run();
+    const probe = coverage.instagramScrollSelection.before;
+    assert.equal(probe.dialogState, "owns_focus_or_feed");
+    assert.equal(probe.dialogOwnsFocus, focus);
+    assert.equal(probe.dialogContainsMain, main);
+    assert.doesNotMatch(JSON.stringify(probe), /private|control|https:/);
+    assert.deepEqual(f.internalWrites, []);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
 test("Instagram rechecks dialog state after the first snapshot before writing to the window", async () => {
   const f = instagramScrollFixture();
   const snapshot = f.context.captureVisibleSnapshot;

@@ -265,8 +265,12 @@
           sample.dialogState = "modal";
           return true;
         }
-        if (dialog.contains(document.activeElement) || dialog.contains(main)) {
+        const ownsFocus = dialog.contains(document.activeElement);
+        const containsMain = dialog.contains(main);
+        if (ownsFocus || containsMain) {
           sample.dialogState = "owns_focus_or_feed";
+          sample.dialogOwnsFocus = ownsFocus;
+          sample.dialogContainsMain = containsMain;
           return true;
         }
         let hidden = false;

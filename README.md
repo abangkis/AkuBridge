@@ -196,7 +196,9 @@ The scan has a one-second limit and reserves the last second for capture.
 Instagram checks for dialogs before advancing the feed and again after
 scroll settlement. Only a dialog under `display:none` on itself or an
 ancestor can be ignored. Native modals, focused dialogs and uncertain
-states block scrolling. A blocked internal feed cannot fall through to
+states block scrolling. For `owns_focus_or_feed`, two booleans distinguish
+the active control from the Home container without storing DOM details.
+A blocked internal feed cannot fall through to
 a window scroll. An interrupted move restores its original coordinates.
 
 LinkedIn, Instagram and Facebook structured video evidence converts positive
