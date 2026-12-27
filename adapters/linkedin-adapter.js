@@ -964,8 +964,8 @@
       posterUrl,
       playbackUrl,
       playbackMode: "inline",
-      width: positiveMediaDimension(value.width),
-      height: positiveMediaDimension(value.height),
+      width: registry.positiveMediaDimension(value.width),
+      height: registry.positiveMediaDimension(value.height),
       provenance: String(value.provenance || "linkedin_main_world_player").slice(0, 60),
     });
   }
@@ -1121,31 +1121,20 @@
   }
 
   function safeLinkedInStructuredMediaURL(value, kind) {
-    if (typeof value !== "string") return null;
-    try {
-      const url = new URL(value);
-      const host = url.hostname.toLowerCase();
-      if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
-      if (kind === "poster") {
-        const imagePoster = host === "media.licdn.com" && /^\/dms\/image\//i.test(url.pathname);
-        const playlistPoster = host === "dms.licdn.com" &&
-          /^\/playlist\/vid\//i.test(url.pathname) &&
-          /\/thumbnail(?:-[a-z0-9]+(?:_\d{1,4}_\d{1,4})?)?\//i.test(url.pathname);
-        if (!imagePoster && !playlistPoster) return null;
-      } else if (
-        host !== "dms.licdn.com" || !/^\/playlist\//i.test(url.pathname) ||
-        !/\/mp4-\d{2,4}p(?:-|\/)/i.test(url.pathname)
-      ) return null;
-      url.hash = "";
-      return url.href;
-    } catch {
-      return null;
-    }
-  }
-
-  function positiveMediaDimension(value) {
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.min(8_192, Math.round(number)) : 0;
+    const url = registry.parseStructuredMediaURL(value);
+    if (!url) return null;
+    const host = url.hostname;
+    if (kind === "poster") {
+      const imagePoster = host === "media.licdn.com" && /^\/dms\/image\//i.test(url.pathname);
+      const playlistPoster = host === "dms.licdn.com" &&
+        /^\/playlist\/vid\//i.test(url.pathname) &&
+        /\/thumbnail(?:-[a-z0-9]+(?:_\d{1,4}_\d{1,4})?)?\//i.test(url.pathname);
+      if (!imagePoster && !playlistPoster) return null;
+    } else if (
+      host !== "dms.licdn.com" || !/^\/playlist\//i.test(url.pathname) ||
+      !/\/mp4-\d{2,4}p(?:-|\/)/i.test(url.pathname)
+    ) return null;
+    return url.href;
   }
 
   const permalinkRecoveryOwners = new WeakMap();

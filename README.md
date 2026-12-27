@@ -1,11 +1,17 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.84`** / Chrome manifest
-**`0.9.84.0`** / runtime **`source-adapters-v211`**.
+Current source candidate identity: **`0.9.85`** / Chrome manifest
+**`0.9.85.0`** / runtime **`source-adapters-v212`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+### Structured media cleanup in v212
+
+LinkedIn, Instagram and Facebook share dimension normalization and strict
+URL parsing. Each adapter retains its own host, format and ownership rules.
+See [the offline comparison](docs/adapter-cleanup.md).
 
 ### LinkedIn single-cover recovery in v211
 

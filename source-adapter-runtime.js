@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v18";
+  const runtimeRevision = "source-adapters-v19";
   const directContextLimit = 8;
   const supportedContentFamilies = new Set(["feed_post"]);
   const supportedEvidenceModalities = new Set([
@@ -18,6 +18,34 @@
   ]);
 
   const adapters = new Map();
+
+  function positiveMediaDimension(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? Math.min(8_192, Math.round(number)) : 0;
+  }
+
+  // Structured evidence has stricter transport rules than ordinary DOM media.
+  // The adapter still has to verify the host, path and ownership.
+  function parseStructuredMediaURL(value) {
+    if (typeof value !== "string") return null;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    url.hash = "";
+    return url;
+  }
+
+  function cdnMediaURL(value, kind, hosts, imagePattern) {
+    const url = parseStructuredMediaURL(value);
+    if (!url || !hosts.some(host => url.hostname === host || url.hostname.endsWith("." + host))) return null;
+    if (kind === "video" && /\.mp4$/i.test(url.pathname)) return url.href;
+    if (kind === "image" && imagePattern.test(url.pathname)) return url.href;
+    return null;
+  }
 
   function ownershipContract(adapter) {
     const { roles, capture } = adapter.ownership ?? {};
@@ -332,6 +360,9 @@
 
   globalThis.AkuSourceAdapters = Object.freeze({
     runtimeRevision,
+    positiveMediaDimension,
+    parseStructuredMediaURL,
+    cdnMediaURL,
     register,
     get,
     capabilities,

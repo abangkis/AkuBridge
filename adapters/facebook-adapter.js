@@ -16,6 +16,7 @@
     '[data-ad-preview="message"] ~ * img[src]',
     'video',
   ].join(", ");
+  const mediaHosts = Object.freeze(["fbcdn.net", "fbsbx.com"]);
   const mediaEvidenceRuntime = globalThis.AkuMediaPostProcessor?.createEvidenceRuntime?.({
     source: "facebook",
     candidateIdFromContainer: facebookCandidateIdFromContainer,
@@ -27,7 +28,7 @@
   registry.register({
     source: "facebook",
     version: "facebook-dom-v19",
-    mediaHosts: Object.freeze(["fbcdn.net", "fbsbx.com"]),
+    mediaHosts,
     structuredMediaEvidence: Object.freeze({
       payloadField: "facebookStructuredMediaEvidence",
       runtime: () => mediaEvidenceRuntime,
@@ -322,33 +323,14 @@
       posterUrl,
       playbackUrl,
       playbackMode: "inline",
-      width: positiveMediaDimension(value.width),
-      height: positiveMediaDimension(value.height),
+      width: registry.positiveMediaDimension(value.width),
+      height: registry.positiveMediaDimension(value.height),
       provenance: String(value.provenance || "facebook_structured_json").slice(0, 60),
     });
   }
 
   function safeFacebookMediaUrl(value, kind) {
-    if (typeof value !== "string") return null;
-    try {
-      const url = new URL(value);
-      const host = url.hostname.toLowerCase();
-      if (
-        url.protocol !== "https:" || url.username || url.password || url.port ||
-        !["fbcdn.net", "fbsbx.com"].some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
-      ) return null;
-      if (kind === "video" && !/\.mp4$/i.test(url.pathname)) return null;
-      if (kind === "image" && !/\.(?:avif|gif|jpe?g|png|webp)$/i.test(url.pathname)) return null;
-      url.hash = "";
-      return url.href;
-    } catch {
-      return null;
-    }
-  }
-
-  function positiveMediaDimension(value) {
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.min(8_192, Math.round(number)) : 0;
+    return registry.cdnMediaURL(value, kind, mediaHosts, /\.(?:avif|gif|jpe?g|png|webp)$/i);
   }
 
   function facebookPostAdmission(candidate) {

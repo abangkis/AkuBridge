@@ -141,6 +141,8 @@ test("late LinkedIn media updates block and snapshot quality without rereading r
   for (const retry of [0, 1]) for (const matching of [true, false]) {
     const { context, cache, snapshot, block, root } = await linkedinSnapshot({ retry });
     const before = block.captureQuality;
+    const originalReport = JSON.stringify(before);
+    const reportCount = snapshot.qualityReports.length;
     assert.equal(before.verdict, "usable_degraded");
     assert.ok(before.issues.some(i => i.code === "video_stream_not_resolved"));
     root.querySelectorAll = () => { throw Error("recycled"); };
@@ -152,6 +154,12 @@ test("late LinkedIn media updates block and snapshot quality without rereading r
     assert.equal(block.captureQuality.issues.some(i => i.code === "video_stream_not_resolved"), !matching);
     assert.equal(snapshot.qualityReports[0], block.captureQuality);
     assert.equal(block.mediaRecovery.outcome, matching ? "recovered" : "unresolved");
+    const finalReport = JSON.stringify(block.captureQuality);
+    context.probe.enrichSnapshots("linkedin", [snapshot], cache);
+    assert.equal(snapshot.qualityReports.length, reportCount);
+    assert.equal(snapshot.qualityReports[0], block.captureQuality);
+    assert.equal(JSON.stringify(block.captureQuality), finalReport);
+    assert.equal(JSON.stringify(before), originalReport);
     assert.match(block.text, /long enough/);
   }
 });

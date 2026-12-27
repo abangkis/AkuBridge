@@ -325,7 +325,7 @@ test("a reinjected adapter runtime replaces the stale registry generation", () =
   context.AkuSourceAdapters = previous;
   runScript(context, "source-adapter-runtime.js");
   assert.notEqual(context.AkuSourceAdapters, previous);
-  assert.equal(context.AkuSourceAdapters.runtimeRevision, "source-adapters-v18");
+  assert.equal(context.AkuSourceAdapters.runtimeRevision, "source-adapters-v19");
   assert.deepEqual([...context.AkuSourceAdapters.capabilities()], []);
 });
 
@@ -386,6 +386,41 @@ for (const [source, owner, posterUrl, playbackUrl] of [
   ["facebook", "facebook:post:123456", "https://video.example.fbcdn.net/poster.jpg",
     "https://video.example.fbcdn.net/post.mp4"],
 ]) {
+  test(source + " structured URLs preserve signed queries and enforce the source boundary", () => {
+    const context = createBrowserContext();
+    for (const file of ["source-adapter-runtime.js", "bounded-capture-policy.js", "media-post-processor.js",
+      path.join("adapters", source + "-adapter.js")]) runScript(context, file);
+    const cache = context.AkuSourceAdapters.get(source).structuredMediaEvidence.runtime();
+    const ingest = (poster, playback) => cache.ingestStructured([{ candidateId: owner,
+      media: [{ kind: "video", posterUrl: poster, playbackUrl: playback, width: 640, height: 360 }] }]);
+    const query = "?sig=x%2By%3D&n=1&n=2";
+    assert.equal(ingest(posterUrl + query + "#poster", playbackUrl + query + "#clip"), 1);
+    const [video] = cache.lookup(owner);
+    assert.equal(video.posterUrl, posterUrl + query);
+    assert.equal(video.playbackUrl, playbackUrl + query);
+    for (const key of ["poster", "playback"]) {
+      const input = key === "poster" ? posterUrl : playbackUrl;
+      const url = new URL(input);
+      for (const invalid of [input.replace("https:", "http:"), input.replace("//", "//user:pass@"),
+        input.replace(url.host, url.host + ":8443"), input.replace(url.host, url.host + ".invalid"),
+        input.replace(url.pathname, "/wrong/file.txt")]) {
+        assert.equal(key === "poster" ? ingest(invalid, playbackUrl) : ingest(posterUrl, invalid), 0, invalid);
+      }
+    }
+    assert.equal(cache.lookup(owner)[0].playbackUrl, playbackUrl + query);
+    if (source === "linkedin") {
+      assert.equal(ingest(posterUrl, playbackUrl.replace("dms.", "sub.dms.")), 0);
+      assert.equal(ingest(posterUrl, playbackUrl.replace("/playlist/", "/other/")), 0);
+    } else {
+      const own = source === "instagram" ? "cdninstagram.com" : "fbsbx.com";
+      const other = source === "instagram" ? "fbsbx.com" : "cdninstagram.com";
+      assert.equal(ingest(posterUrl, "https://edge." + own + "/video.mp4"), 1);
+      assert.equal(ingest(posterUrl, "https://edge." + other + "/video.mp4"), 0);
+      assert.equal(ingest(posterUrl.replace(".jpg", ".heic"), playbackUrl), source === "instagram" ? 1 : 0);
+      assert.equal(ingest(posterUrl, playbackUrl.replace(".mp4", ".m3u8")), 0);
+    }
+  });
+
   test(source + " structured video dimensions preserve the owner and playback pair", () => {
     const context = createBrowserContext();
     for (const file of ["source-adapter-runtime.js", "bounded-capture-policy.js", "media-post-processor.js",

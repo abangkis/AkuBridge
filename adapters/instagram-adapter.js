@@ -12,6 +12,7 @@
     "legal",
     "about",
   ]);
+  const mediaHosts = Object.freeze(["fbcdn.net", "cdninstagram.com"]);
   const mediaEvidenceRuntime = globalThis.AkuMediaPostProcessor?.createEvidenceRuntime?.({
     source: "instagram",
     candidateIdFromContainer: instagramCandidateIdFromContainer,
@@ -24,7 +25,7 @@
   registry.register({
     source: "instagram",
     version: "instagram-dom-v9",
-    mediaHosts: Object.freeze(["fbcdn.net", "cdninstagram.com"]),
+    mediaHosts,
     structuredMediaEvidence: Object.freeze({
       payloadField: "instagramStructuredMediaEvidence",
       runtime: () => mediaEvidenceRuntime,
@@ -577,8 +578,8 @@
         posterUrl: null,
         playbackUrl: null,
         playbackMode: null,
-        width: positiveMediaDimension(value.width),
-        height: positiveMediaDimension(value.height),
+        width: registry.positiveMediaDimension(value.width),
+        height: registry.positiveMediaDimension(value.height),
         provenance: String(value.provenance || "instagram_structured_json").slice(0, 60),
       });
     }
@@ -594,8 +595,8 @@
       playbackMode: playbackUrl ? "inline" : "native",
       ...(typeof value.videoBinding === "string" && /^ig1:[A-Za-z0-9_-]{3,80}(?::[1-9]\d{0,29}){3}$/.test(value.videoBinding)
         ? { videoBinding: value.videoBinding } : {}),
-      width: positiveMediaDimension(value.width),
-      height: positiveMediaDimension(value.height),
+      width: registry.positiveMediaDimension(value.width),
+      height: registry.positiveMediaDimension(value.height),
       provenance: String(value.provenance || "instagram_structured_json").slice(0, 60),
     });
   }
@@ -618,26 +619,7 @@
   }
 
   function safeInstagramMediaUrl(value, kind) {
-    if (typeof value !== "string") return null;
-    try {
-      const url = new URL(value);
-      const host = url.hostname.toLowerCase();
-      if (
-        url.protocol !== "https:" || url.username || url.password || url.port ||
-        !["fbcdn.net", "cdninstagram.com"].some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
-      ) return null;
-      if (kind === "video" && !/\.mp4$/i.test(url.pathname)) return null;
-      if (kind === "image" && !/\.(?:avif|gif|heic|jpe?g|png|webp)$/i.test(url.pathname)) return null;
-      url.hash = "";
-      return url.href;
-    } catch {
-      return null;
-    }
-  }
-
-  function positiveMediaDimension(value) {
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.min(8_192, Math.round(number)) : 0;
+    return registry.cdnMediaURL(value, kind, mediaHosts, /\.(?:avif|gif|heic|jpe?g|png|webp)$/i);
   }
 
   function instagramPermalink(container) {
