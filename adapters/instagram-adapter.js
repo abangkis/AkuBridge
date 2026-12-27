@@ -248,10 +248,98 @@
     },
   });
 
+  // This allowlist is diagnostic only. A generic dismiss button, a caption or
+  // an arbitrary occurrence of "notifications" does not identify a prompt.
+  function instagramDialogCategory(value, isDialogLabel = false) {
+    if (typeof value !== "string" || value.length > 128) return null;
+    const label = value.replace(/[\u200b-\u200f\ufeff]/gu, "").trim().replace(/\s+/gu, " ").replace(/[?!.]+$/, "").toLowerCase();
+    if (/^(?:turn on (?:push )?notifications(?: for instagram)?|get notifications from instagram|(?:aktifkan|nyalakan) (?:notifikasi|pemberitahuan)(?: push)?(?: instagram)?)$/.test(label)) return "notifications";
+    if (/^(?:save (?:your )?login (?:info|information)(?: on this (?:browser|device))?|simpan (?:info|informasi) login(?: anda)?(?: di (?:browser|perangkat) ini)?)$/.test(label)) return "save_login";
+    if (/^(?:allow the use of cookies from instagram(?: on this browser)?|allow all cookies|izinkan (?:penggunaan cookie dari instagram|semua cookie))$/.test(label)) return "cookies";
+    if (/^(?:open in (?:the )?instagram app|use the instagram app|switch to the app|buka di aplikasi instagram|gunakan aplikasi instagram)$/.test(label)) return "open_app";
+    if (/^(?:confirm your identity|enter security code|verify it's you|konfirmasi identitas anda|masukkan kode keamanan)$/.test(label)) return "verification";
+    if (/^(?:log in to instagram|sign up for instagram|masuk ke instagram|daftar instagram)$/.test(label)) return "login";
+    if (/^(?:something went wrong|try again later|terjadi kesalahan|coba lagi nanti)$/.test(label)) return "error";
+    // These short names are common controls inside unrelated dialogs.
+    if (isDialogLabel) {
+      if (/^(?:messages|direct messages|chats|pesan|obrolan)$/.test(label)) return "messages";
+      if (/^(?:comments|komentar)$/.test(label)) return "comments";
+      if (/^(?:share|share to|bagikan|bagikan ke)$/.test(label)) return "share";
+      if (/^(?:create new post|buat postingan baru)$/.test(label)) return "create_post";
+    }
+    return null;
+  }
+
+  // Only called after an existing guard has decided to block. Do not read
+  // input values, serialize DOM strings or let a failed probe relax the guard.
+  function instagramDialogDiagnostic(dialog, containsMain) {
+    const unknown = { version: 1, category: "unknown" };
+    try {
+      const role = dialog.getAttribute("role");
+      const active = document.activeElement;
+      const rect = dialog.getBoundingClientRect?.();
+      const info = {
+        ...unknown,
+        role: role === "dialog" || role === "alertdialog" ? role : dialog.localName === "dialog" ? "native" : "other",
+        ariaModal: dialog.getAttribute("aria-modal") === "true",
+        focus: active === dialog ? "self" : !active || !dialog.contains(active) ? "outside"
+          : active.localName === "button" || active.getAttribute?.("role") === "button" ? "button"
+          : active.localName === "input" || active.localName === "textarea" || active.isContentEditable ? "editable"
+          : active.localName === "a" ? "link" : "other",
+        box: !rect ? "unknown" : !rect.width || !rect.height ? "empty"
+          : rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth
+            ? "in_view" : "offscreen",
+        buttons: 0, limited: false, basis: "none",
+      };
+      if (containsMain) return { ...info, basis: "encloses_feed" };
+
+      // Inspect short standalone labels, never a subtree's combined text.
+      // Walk at most 160 nodes even when a dialog contains an entire page.
+      const label = instagramDialogCategory(dialog.getAttribute("aria-label"), true);
+      const matches = new Set(label ? [label] : []);
+      const pending = [dialog];
+      for (let visited = 0; pending.length && visited < 160; visited++) {
+        const node = pending.pop();
+        if (node !== dialog && node.nextSibling) pending.push(node.nextSibling);
+        if (node.nodeType === 3 && node.length <= 128) {
+          const category = instagramDialogCategory(node.data);
+          if (category) matches.add(category);
+          continue;
+        }
+        if (node.nodeType !== 1) continue;
+        const tag = node.localName;
+        const nodeRole = node.getAttribute("role");
+        if (node.getAttribute("contenteditable") != null || nodeRole === "textbox" || node.hidden || node.inert ||
+            node.getAttribute("aria-hidden") === "true") continue;
+        if (node !== dialog && (["article", "main", "dialog", "nav", "aside", "input", "textarea", "select",
+          "style", "script", "template", "svg"].includes(tag) ||
+          ["feed", "article", "dialog", "alertdialog", "log", "navigation", "listitem"].includes(nodeRole) ||
+          node.getAttribute("aria-modal") === "true")) continue;
+        if (tag === "button" || nodeRole === "button") info.buttons = Math.min(8, info.buttons + 1);
+        if (node.firstChild) pending.push(node.firstChild);
+      }
+      info.limited = pending.length > 0;
+      if (matches.size > 1) info.basis = "ambiguous";
+      else if (info.limited && !label) info.basis = "incomplete";
+      else if (matches.size === 1) {
+        info.category = matches.values().next().value;
+        info.basis = label ? "label" : "prompt";
+      }
+      return info;
+    } catch {
+      return { ...unknown, basis: "unavailable" };
+    }
+  }
+
   // A mounted portal can outlive its dialog. Only display:none on the dialog
   // or an ancestor proves the entire subtree has no layout. A native modal
   // can still make the rest of the document inert even without a painted box.
-  function blocksFeedScroll(sample = {}) {
+  function blocksFeedScroll(probe) {
+    const sample = probe ?? {};
+    function blocked(dialog) {
+      if (probe) sample.dialogDiagnostic = instagramDialogDiagnostic(dialog, sample.dialogContainsMain);
+      return true;
+    }
     const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],:modal';
     try {
       if (!document.querySelector(selector)) return false;
@@ -263,7 +351,7 @@
         if (!dialog.isConnected) return true;
         if (dialog.matches(":modal")) {
           sample.dialogState = "modal";
-          return true;
+          return blocked(dialog);
         }
         const ownsFocus = dialog.contains(document.activeElement);
         const containsMain = dialog.contains(main);
@@ -271,7 +359,7 @@
           sample.dialogState = "owns_focus_or_feed";
           sample.dialogOwnsFocus = ownsFocus;
           sample.dialogContainsMain = containsMain;
-          return true;
+          return blocked(dialog);
         }
         let hidden = false;
         let el = dialog;
@@ -286,7 +374,7 @@
           const rect = dialog.getBoundingClientRect?.();
           if (rect) sample.dialogInViewport = rect.width > 0 && rect.height > 0 &&
             rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
-          return true;
+          return blocked(dialog);
         }
       }
       sample.dialogState = "hidden";
@@ -399,7 +487,7 @@
       },
       verify() {
         if (Date.now() >= deadline) return stop("budget");
-        const reason = blocker();
+        const reason = blocker(trace);
         if (reason || !root.isConnected || !root.contains(anchor) || anchor.closest(excluded) ||
             instagramPostIdentity(anchor).id !== id) {
           trace.verifyReason = reason || "anchor_changed";

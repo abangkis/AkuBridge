@@ -467,6 +467,94 @@ test("Instagram distinguishes a focused control from a dialog containing Home wi
   }
 });
 
+function dialogNode(tag, attrs = {}, ...children) {
+  const el = { nodeType: 1, localName: tag, getAttribute: name => attrs[name] ?? null };
+  let last;
+  for (const child of children) {
+    const node = typeof child === "string" ? { nodeType: 3, data: child, length: child.length } : child;
+    if (last) last.nextSibling = node;
+    else el.firstChild = node;
+    last = node;
+  }
+  return el;
+}
+
+function dialogCase(f, root, focus = root) {
+  f.context.document.activeElement = focus;
+  const dialog = Object.assign(root, instagramDialog({
+    contains: node => node === focus,
+    getBoundingClientRect: () => ({ top: 20, bottom: 180, left: 20, right: 320, width: 300, height: 160 }),
+  }));
+  mountInstagramDialogs(f, dialog);
+  return dialog;
+}
+
+test("Instagram classifies only bounded dialog evidence and does not expose page strings", async () => {
+  for (const [prompt, category] of [
+    ["Turn on Notifications?", "notifications"], ["Aktifkan Notifikasi", "notifications"],
+    ["Save Your Login Info?", "save_login"], ["Simpan info login Anda?", "save_login"],
+    ["Save login info on this browser?", "save_login"], ["Allow the use of cookies from Instagram?", "cookies"],
+    ["Open in the Instagram app", "open_app"], ["Not Now", "unknown"],
+    ["Private notification preview from @private", "unknown"],
+  ]) {
+    const f = internalInstagramFixture();
+    const button = dialogNode("button", { "aria-label": "private name" }, "Not Now");
+    const dialog = dialogNode("div", { role: "dialog", "aria-modal": "true", id: "private" },
+      dialogNode("h2", {}, dialogNode("span", {}, prompt)), button,
+      dialogNode("p", {}, "https://private.invalid/sensitive"), dialogNode("article", {}, "Turn on notifications"));
+    dialogCase(f, dialog, button);
+    const { coverage } = await f.run();
+    const probe = coverage.instagramScrollSelection.before;
+    assert.equal(probe.reason, "dialog");
+    assert.equal(probe.dialogOwnsFocus, true);
+    assert.equal(probe.dialogDiagnostic.category, category);
+    assert.equal(probe.dialogDiagnostic.focus, "button");
+    assert.equal(probe.dialogDiagnostic.role, "dialog");
+    assert.equal(probe.dialogDiagnostic.box, "in_view");
+    assert.equal(probe.dialogDiagnostic.ariaModal, true);
+    assert.equal(probe.dialogDiagnostic.buttons, 1);
+    assert.equal(JSON.stringify(probe).includes(prompt), false);
+    assert.doesNotMatch(JSON.stringify(probe), /private|https:|sensitive|Not Now|caption/);
+    assert.deepEqual(f.internalWrites, []);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("Instagram labels a late alert without falling through to window scroll", async () => {
+  const f = internalInstagramFixture();
+  f.payload.tabAcquisition.captureSurface.windowState = "normal";
+  dialogCase(f, dialogNode("div", { role: "alertdialog", "aria-label": "Turn on push notifications" }));
+  const { coverage } = await f.run();
+  const { before, after } = coverage.instagramScrollSelection;
+  assert.equal(before.reason, "unsafe_surface");
+  assert.equal(after.reason, "dialog");
+  assert.equal(after.dialogDiagnostic.category, "notifications");
+  assert.equal(after.dialogDiagnostic.role, "alertdialog");
+  assert.equal(after.dialogDiagnostic.focus, "self");
+  assert.equal(coverage.performedScrolls, 0);
+  assert.deepEqual(f.writes, []);
+});
+
+test("Instagram ignores unrelated content, limits reads and preserves a blocking decision on errors", () => {
+  for (const [reason, root] of [
+    ["conflict", dialogNode("div", {}, "Turn on notifications", "Save your login info?")],
+    ["nested", dialogNode("div", {}, dialogNode("div", { role: "dialog" }, "Turn on notifications"),
+      dialogNode("div", { "aria-hidden": "true" }, "Save your login info?"),
+      dialogNode("div", { contenteditable: "true" }, "Turn on notifications"))],
+    ["limit", dialogNode("div", {}, ...Array.from({ length: 200 }, () => dialogNode("span")), "Turn on notifications")],
+    ["unavailable", { getAttribute() { throw new Error("private failure"); } }],
+  ]) {
+    const f = internalInstagramFixture();
+    dialogCase(f, root);
+    const probe = {};
+    assert.equal(f.context.sourceAdapters.get().blocksFeedScroll(probe), true);
+    assert.equal(probe.dialogDiagnostic.category, "unknown", reason);
+    if (reason === "limit") assert.equal(probe.dialogDiagnostic.limited, true);
+    assert.equal(probe.dialogState, "owns_focus_or_feed");
+    assert.doesNotMatch(JSON.stringify(probe), /private|notifications|save_login/);
+  }
+});
+
 test("Instagram rechecks dialog state after the first snapshot before writing to the window", async () => {
   const f = instagramScrollFixture();
   const snapshot = f.context.captureVisibleSnapshot;
@@ -515,7 +603,8 @@ test("Instagram stops after a window move if a dialog opens, then restores the p
 
 test("Instagram rechecks a hidden dialog on settle and only restores when it opens", async () => {
   const f = internalInstagramFixture();
-  const dialog = instagramDialog({ display: "none" });
+  const dialog = Object.assign(dialogNode("div", { role: "dialog", "aria-label": "Pesan" }),
+    instagramDialog({ display: "none" }));
   mountInstagramDialogs(f, dialog);
   const wait = f.context.delay;
   f.context.delay = async ms => {
@@ -524,6 +613,8 @@ test("Instagram rechecks a hidden dialog on settle and only restores when it ope
   };
   const { coverage, snapshots } = await f.run();
   assert.equal(coverage.instagramScroll.verifyReason, "dialog");
+  assert.equal(coverage.instagramScroll.dialogDiagnostic.category, "messages");
+  assert.equal(coverage.instagramScroll.dialogDiagnostic.basis, "label");
   assert.equal(coverage.performedScrolls, 0);
   assert.equal(snapshots.length, 1);
   assert.deepEqual(f.internalWrites, [498.5, 40]);

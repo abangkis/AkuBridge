@@ -1,11 +1,26 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.87`** / Chrome manifest
-**`0.9.87.0`** / runtime **`source-adapters-v214`**.
+Current source candidate identity: **`0.9.88`** / Chrome manifest
+**`0.9.88.0`** / runtime **`source-adapters-v215`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+### Instagram dialog diagnostics in v215
+
+When a dialog blocks a feed scroll, `dialogDiagnostic` describes the blocker
+on the existing selection or scroll probe. It includes a category, the evidence
+used (`label` or `prompt`), a coarse focus target, role, modal attribute,
+viewport geometry class, and a button count capped at eight. A box in the
+viewport does not establish visibility to the user.
+
+The probe checks a fixed English and Indonesian allowlist, up to 160 nodes
+and 128 characters per label. It skips nested dialogs, articles and editable
+content. Unrecognized or conflicting prompts stay `unknown`. No label, page
+text, input value, identifier, URL or exception message is copied into the
+diagnostic. The guard decides whether to block before classification. The
+probe never clicks, dismisses or authorizes scrolling.
 
 ### Instagram article matching in v214
 
