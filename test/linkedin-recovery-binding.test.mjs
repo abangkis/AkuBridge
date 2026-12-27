@@ -420,7 +420,12 @@ test("public video recovery requires the original, still connected owner of a bl
     assert.equal(selection.diagnostics.identity.recoveryReason, "existing_menu");
     let calls = 0;
     context.AkuLinkedInEmbedVideo = { scopedRequest: () => ({ owner: expected,
-      recover({ current }) { calls++; assert.ok(current()); return { contentKind: "video" }; } }) };
+      recover({ current, ownerName }) {
+        calls++;
+        assert.ok(current());
+        assert.equal(ownerName, author);
+        return { contentKind: "video" };
+      } }) };
     const lookup = rec.prepareVideo(payload);
     if (change === "new owner") s.state.text = "Replacement article";
     if (change === "changed page") s.location.href = husseinURL;

@@ -22,7 +22,12 @@ function scenario() {
   const article = { get attributes() { return [{ name: "data-urn", value: s.owner }]; },
     contains: node => node === video, querySelector: () => s.reshare,
     querySelectorAll: sel => {
-      if (sel.startsWith("h1")) return [text(s.author)];
+      if (sel.startsWith("h1")) {
+        const name = { ...text(s.author), textContent: s.label ?? s.author, tagName: s.tagName ?? (s.href ? "A" : "H2"),
+          getAttribute: key => key === "href" ? s.href : null, compareDocumentPosition: () => s.position ?? 4,
+          closest: selector => selector.startsWith("header,") ? !s.unattributed : !!s.excluded };
+        return s.duplicate ? [name, { ...name }] : [name];
+      }
       return s.secondBody ? [text(s.text), text("Extra text")] : [text(s.text)];
     } };
   const video = { parentElement: article, attributes: [], querySelector: () => null,
@@ -52,7 +57,8 @@ function scenario() {
   for (const file of ["source-adapter-runtime.js", "adapters/linkedin-embed-video.js", "adapters/linkedin-adapter.js"]) {
     vm.runInContext(read(file), c);
   }
-  const io = { current: () => s.live, safe: raw => raw?.startsWith("https://dms.licdn.com/") ? raw : null,
+  const io = { current: () => s.live, get ownerName() { return s.ownerName; }, check: stage => { s.check = stage; },
+    safe: raw => raw?.startsWith("https://dms.licdn.com/") ? raw : null,
     asset: raw => raw && new URL(raw).pathname.split("/")[4], normalize: value => value };
   s.prepare = override => c.AkuLinkedInEmbedVideo.scopedRequest({ ...payload, ...override });
   s.run = (request = s.prepare(), end = deadline()) => request.recover(io, end);
@@ -95,6 +101,43 @@ test("the single public GET omits credentials and selects one rendition without 
   assert.equal(JSON.stringify(block).includes(payload.linkedInCoverFingerprint), false);
   s.sources = [{ url: mp4(640).src, mimeType: "video/mp4" }];
   assert.equal((await s.run()).media[0].playbackUrl, mp4(640).src);
+});
+
+test("a plain profile byline must precede the post and agree with its pinned author and fingerprint", async () => {
+  for (const href of ["https://www.linkedin.com/in/fixture/", "/company/fixture?trk=embed",
+    "https://id.linkedin.com/school/fixture", "/showcase/caf%C3%A9/"]) {
+    const s = Object.assign(scenario(), { unattributed: true, href, ownerName: fixture.author.normalize("NFD") });
+    const block = await s.run();
+    assert.equal(block?.media[0].playbackUrl, mp4(720).src, href);
+    assert.equal(s.calls.length, 1);
+    assert.equal(JSON.stringify(block).includes(href), false);
+  }
+});
+
+test("plain links cannot supply a byline from unrelated people, content or non-profile URLs", async () => {
+  for (const change of [
+    { ownerName: "" }, { ownerName: "Other" }, { author: "Other", ownerName: "Other" },
+    { position: 2 }, { excluded: true }, { duplicate: true }, { tagName: "SPAN" }, { label: "" },
+    { text: fixture.body + " altered" }, { link: url.replace("74111", "74222") },
+    ...["/feed/", "/in/", "/in/fixture/other", "/in/../in/fixture", "/in/user%2Fother", "/in/%ZZ",
+      "/in/fixture#bio", "http://www.linkedin.com/in/fixture", "//www.linkedin.com/in/fixture",
+      "https://www.linkedin.com.evil.invalid/in/fixture", "https://example.invalid@www.linkedin.com/in/fixture",
+      "https://linkedin.com:8443/in/fixture", "javascript:alert(1)"].map(href => ({ href })),
+  ]) {
+    const s = Object.assign(scenario(), { unattributed: true, href: "/in/fixture", ownerName: fixture.author }, change);
+    assert.equal(await s.run(), null, JSON.stringify(change));
+    assert.equal(s.calls.length, 1);
+  }
+});
+
+test("failed Embed checks report only the failing stage", async () => {
+  for (const [change, stage] of [[{ status: 403 }, "response"], [{ login: true }, "response"],
+    [{ multiple: true }, "structure"], [{ meta: "" }, "activity"], [{ sources: [] }, "player"],
+    [{ unattributed: true }, "content"]]) {
+    const s = Object.assign(scenario(), change);
+    assert.equal(await s.run(), null);
+    assert.equal(s.check, stage);
+  }
 });
 
 test("ambiguous or mismatched Embed evidence cannot supply a stream", async () => {

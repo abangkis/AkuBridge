@@ -27,7 +27,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
   Object.freeze({
     id: "linkedin",
     displayName: "LinkedIn",
-    adapterVersion: "linkedin-dom-v25",
+    adapterVersion: "linkedin-dom-v26",
     adapterScript: "adapters/linkedin-adapter.js",
     supportScripts: Object.freeze(["linkedin-promotion-policy.js", "linkedin-permalink-policy.js", "linkedin-timestamp-policy.js", "linkedin-continuation.js", "adapters/linkedin-embed-video.js", LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, ANCHOR_GEOMETRY_SCRIPT, ...LINKEDIN_DOM_SHADOW_SCRIPTS]),
     ...feedRoutes.linkedin,

@@ -1,13 +1,20 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.83`** / Chrome manifest
-**`0.9.83.0`** / runtime **`source-adapters-v210`**.
+Current source candidate identity: **`0.9.84`** / Chrome manifest
+**`0.9.84.0`** / runtime **`source-adapters-v211`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
 
-### LinkedIn single-cover recovery in v210
+### LinkedIn single-cover recovery in v211
+
+When the public article lacks an actor wrapper, the adapter requires one
+named LinkedIn profile link before the post body. Its normalized author must
+match the pinned control on the live post and the stored digest below.
+The adapter never follows the profile link. The bounded `publicEmbedCheck`
+field identifies the last stage reached (`response`, `structure`, `activity`,
+`player` or `content`) without recording the link, author or public HTML.
 
 Only an explicit **Recapture video** request can supply a scoped
 `linkedInCoverFingerprint`. The LinkedIn adapter can use it in the initial
@@ -187,7 +194,7 @@ reference still listed `x-dom-v23`.
 flowchart LR
     V["Generic visibility orchestrator<br/>Quiet or Adaptive"] --> DOM["Rendered source DOM"]
     DOM --> XA["X adapter<br/>x-dom-v25<br/>x-freshness-v1<br/>x-media-acquisition-v2"]
-    DOM --> LA["LinkedIn adapter<br/>linkedin-dom-v25<br/>linkedin-freshness-v2<br/>linkedin-media-acquisition-v3"]
+    DOM --> LA["LinkedIn adapter<br/>linkedin-dom-v26<br/>linkedin-freshness-v2<br/>linkedin-media-acquisition-v3"]
     DOM --> FA["Facebook adapter<br/>facebook-dom-v19<br/>facebook-media-acquisition-v2"]
     DOM --> IA["Instagram adapter<br/>instagram-dom-v9<br/>instagram-media-acquisition-v2"]
     XA --> R["Source-adapter registry"]

@@ -44,7 +44,7 @@
 
   registry.register({
     source: "linkedin",
-    version: "linkedin-dom-v25",
+    version: "linkedin-dom-v26",
     maxBlocksPerSnapshot: 8,
     scrollContext: "nearest_scrollable",
     scrollRootSelectors: Object.freeze(['[data-testid="mainFeed"]', "main", "#workspace"]),
@@ -715,6 +715,8 @@
         resolvePostIdentity(container).status === "missing" && !registry.get("linkedin").loginRequired();
       if (!current()) return null;
       const block = await request.recover({
+        ownerName: pinned.label.replace(/^Open control menu for post by\s+/i, ""),
+        check: stage => { diagnostics.publicEmbedCheck = stage; },
         current, safe: safeLinkedInStructuredMediaURL, asset: linkedInAsset, normalize: normalizeLinkedInStructuredMedia,
       }, deadline);
       diagnostics.publicEmbed = block ? "matched" : "unavailable";

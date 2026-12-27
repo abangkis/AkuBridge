@@ -151,7 +151,21 @@
     return clean(copy.textContent);
   }
 
-  async function matchText(article, video, request, key, current) {
+  // A public Embed can omit the actor wrapper. Read the link as evidence
+  // only, never navigate it or treat it as the post's identity.
+  function profileByline(node, message) {
+    // Require visible name text, not the alt text on a linked avatar.
+    // DOCUMENT_POSITION_FOLLOWING (4) excludes ancestors and detached nodes.
+    if (node.tagName !== "A" || node.compareDocumentPosition(message) !== 4 || !clean(node.textContent)) return false;
+    const href = node.getAttribute("href");
+    if (!href || href.length > 1800 || /[\s\\#]/u.test(href)) return false;
+    const profile = href.match(/^(?:https:\/\/(?:(?:www|[a-z]{2})\.)?linkedin\.com)?\/(?:in|company|school|showcase)\/([^/?]+)\/?(?:\?.*)?$/i);
+    try {
+      return !!profile && /^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*$/u.test(decodeURIComponent(profile[1]));
+    } catch { return false; }
+  }
+
+  async function matchText(article, video, request, key, current, ownerName) {
     const names = [...article.querySelectorAll('h1, h2, h3, h4, strong, a[href], .author, .actor, [itemprop="name"], [class*="__name"], [class*="__title"], [class*="actor-name"], [class*="author-name"]')];
     const bodies = [...article.querySelectorAll("section, " + bodySelector)];
     if (names.length > 48 || bodies.length > 16) return null;
@@ -165,11 +179,19 @@
     const message = top[0];
     const text = textOf(message);
     if (text.length < 80 || text.length > 8000 || /(?:…|\.{3})$/.test(text) || text.includes("\0")) return null;
+    const candidates = names.filter(name => !name.contains(message) && !message.contains(name) &&
+      !name.closest(excluded + ", " + bodySelector + ', .comment, .comments, [class*="comment-"], [class*="comment_"], [class*="comments"], [class*="reshare"], [class*="repost"], [class*="reply"], [class*="quote"]'));
+    const markedNames = candidates.filter(name =>
+      name.closest('header, h1, h2, h3, h4, .author, .actor, [itemprop="name"], [class*="actor"], [class*="author"], [class*="__name"], [class*="__title"]'));
+    if (!markedNames.length) {
+      if (!ownerName) return null;
+      const profiles = candidates.filter(name => profileByline(name, message) && textOf(name));
+      if (profiles.length !== 1 || textOf(profiles[0]) !== clean(ownerName)) return null;
+      markedNames.push(profiles[0]);
+    }
     const checked = new Set();
-    for (const name of names) {
+    for (const name of markedNames) {
       if (!current()) return null;
-      if (name.closest(excluded + ", " + bodySelector) || name.contains(message) || message.contains(name) ||
-          !name.closest('header, h1, h2, h3, h4, .author, .actor, [itemprop="name"], [class*="actor"], [class*="author"], [class*="__name"], [class*="__title"]')) continue;
       const author = textOf(name);
       if (!author || author.length > 600 || author.includes("\0") || checked.has(author)) continue;
       checked.add(author);
@@ -190,17 +212,23 @@
     signal?.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(cancel, end - Date.now());
     try {
+      io.check?.("response");
       const root = await publicDocument(request.url, abort.signal);
       if (!root || !current()) return null;
+      io.check?.("structure");
       const articles = root.querySelectorAll("article");
       const videos = root.querySelectorAll("video");
       if (articles.length !== 1 || videos.length !== 1 || root.querySelectorAll("[data-sources]").length !== 1 ||
           !articles[0].contains(videos[0]) || !articles[0].contains(videos[0].closest("[data-sources]")) ||
           articles[0].querySelector('blockquote, [class*="reshared-post"], [class*="reposted-content"], [class*="reshare-content"], [class*="reshare-card"], [class*="quoted-post"], [data-reshare-urn]')) return null;
+      io.check?.("activity");
       const proof = activityProof(root, videos[0]);
-      const player = proof && mediaForPlayer(videos[0], io);
+      if (!proof) return null;
+      io.check?.("player");
+      const player = mediaForPlayer(videos[0], io);
       if (!player) return null;
-      const content = await matchText(articles[0], videos[0], request, player.key, current);
+      io.check?.("content");
+      const content = await matchText(articles[0], videos[0], request, player.key, current, io.ownerName);
       if (!content || !current()) return null;
       return {
         ...content, platformId: proof.article, permalink: site + "/feed/update/urn:li:activity:" + proof.article.split(":")[2] + "/",
