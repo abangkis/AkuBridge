@@ -399,6 +399,40 @@ test("P5c: a recovered URL proves coverage only while its live owner is unchange
   assert.equal(decide(), "changed");
 });
 
+test("public video recovery requires the original, still connected owner of a blocked detail capture", async () => {
+  const { payload, author, body } = JSON.parse(fs.readFileSync(new URL("fixtures/linkedin-embed-video.json", import.meta.url)));
+  for (const change of ["none", "new owner", "changed page", "copied failure", "login", "conflict", "detached"]) {
+    const s = scenario({ block: { author, text: body, permalink: payload.targetUrl } });
+    const { context, container, adapter, helpers, menu } = s;
+    s.location.href = payload.targetUrl;
+    container.ownerDocument = context.document;
+    menu.closest = () => null;
+    menu.visible = true;
+    s.menus.push(menu);
+    helpers.detailTarget = payload.targetUrl;
+    helpers.traceIdentity = true;
+    const rec = adapter.recapture;
+    const expected = rec.id(payload.targetUrl);
+    const selection = rec.select(adapter, [container], expected, () => true);
+    const recovery = await s.recover();
+    selection.diagnostics.outcome = rec.reject({}, expected);
+    selection.recordRejection("initial", {}, recovery);
+    assert.equal(selection.diagnostics.identity.recoveryReason, "existing_menu");
+    let calls = 0;
+    context.AkuLinkedInEmbedVideo = { scopedRequest: () => ({ owner: expected,
+      recover({ current }) { calls++; assert.ok(current()); return { contentKind: "video" }; } }) };
+    const lookup = rec.prepareVideo(payload);
+    if (change === "new owner") s.state.text = "Replacement article";
+    if (change === "changed page") s.location.href = husseinURL;
+    if (change === "login") context.document.querySelector = () => ({});
+    if (change === "conflict") selection.diagnostics.identity.nativeConflict = 1;
+    if (change === "detached") container.isConnected = false;
+    await lookup(selection, Date.now() + 5000, change === "copied failure" ? { ...recovery } : recovery);
+    assert.equal(calls, change === "none" ? 1 : 0, change);
+    assert.equal(s.state.menuClicks, 0);
+  }
+});
+
 // The post has a verified embed permalink but no identifier in the feed DOM.
 async function embedVideo({ mutate, noise = false, quota = 0, snapshot = false, detail = false, rejection = false, afterLookup } = {}) {
   const block = { author: "Fixture", text: "Synthetic video post for a verified player.",

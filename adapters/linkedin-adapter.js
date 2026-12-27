@@ -44,7 +44,7 @@
 
   registry.register({
     source: "linkedin",
-    version: "linkedin-dom-v24",
+    version: "linkedin-dom-v25",
     maxBlocksPerSnapshot: 8,
     scrollContext: "nearest_scrollable",
     scrollRootSelectors: Object.freeze(['[data-testid="mainFeed"]', "main", "#workspace"]),
@@ -69,6 +69,7 @@
     recapture: Object.freeze({
       applies: mode => mode === "recapture_media",
       id: detailId, probeIdentity, select: selectDetailCandidate, reject: rejectDetailBlock,
+      prepareVideo: prepareLinkedInCoverRecovery,
       availability: () => /^\/404\/?$/i.test(window.location.pathname)
         ? { state: "source_unavailable", message: "LinkedIn did not find the requested post." } : null,
     }),
@@ -155,6 +156,7 @@
       selectDOMPlayback: selectLinkedInDOMPlayback,
       createOwnerGuard: linkedInOwnerGuard,
       allowDeferred(block, incoming) {
+        if (block.mediaRecovery?.linkedInEmbedVideo) return false;
         // Deferred lookups are keyed by post, not by player. Do not let a
         // later candidate displace a complete, owned player on that post.
         const playing = block.media?.filter(item => item.kind === "video" && item.playbackUrl) ?? [];
@@ -687,6 +689,36 @@
           else if (detailId(block.permalink) !== expected) facts.reason = "permalink_mismatch";
         } catch { /* A diagnostic must never change the original rejection. */ }
       },
+    };
+  }
+
+  // Only the exact detail candidate blocked before opening any menu can try
+  // the public document. Diagnostics by themselves never grant this fallback.
+  const blockedDetailOwners = new WeakMap();
+  function prepareLinkedInCoverRecovery(payload) {
+    const embed = globalThis.AkuLinkedInEmbedVideo;
+    const request = embed?.scopedRequest(payload);
+    if (!request) return null;
+    return async (selection, deadline, recovery) => {
+      const { container, diagnostics } = selection;
+      const failure = diagnostics.identity;
+      // This is a narrow fallback for an unresolved permalink. Never reinterpret
+      // a different post, a changed page or an explicit conflict as a match.
+      if (!container || diagnostics.outcome !== "target_identity_mismatch" ||
+          failure?.reason !== "permalink_unavailable" || failure.recoveryReason !== "existing_menu" ||
+          failure.nativeConflict || failure.hasId || failure.hasPermalink || failure.proofBound) return null;
+      const pinned = blockedDetailOwners.get(recovery);
+      if (pinned?.container !== container) return null;
+      const page = document;
+      const current = () => document === page && container.ownerDocument === page &&
+        detailId(window.location.href) === request.owner && recoveryOwnerMatches(pinned, true) &&
+        resolvePostIdentity(container).status === "missing" && !registry.get("linkedin").loginRequired();
+      if (!current()) return null;
+      const block = await request.recover({
+        current, safe: safeLinkedInStructuredMediaURL, asset: linkedInAsset, normalize: normalizeLinkedInStructuredMedia,
+      }, deadline);
+      diagnostics.publicEmbed = block ? "matched" : "unavailable";
+      return block;
     };
   }
 
@@ -1309,6 +1341,10 @@
       let visibleDialogs = null;
       if (visibleMenus.length || (visibleDialogs = visible(allDialogs())).length) {
         const result = unavailable("An existing menu or dialog prevents exclusive post recovery.");
+        if (expected && containers.length === 1 && visibleMenus.length === 1 &&
+            detailId(window.location.href) === expected && !visible(allDialogs()).length) {
+          blockedDetailOwners.set(result, owner);
+        }
         try {
           if (helpers.traceIdentity) {
             const trace = {

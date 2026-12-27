@@ -34,7 +34,7 @@
     }
   },
   "linkedin": {
-    "version": "linkedin-dom-v24",
+    "version": "linkedin-dom-v25",
     "selector": "[data-view-name=\"feed-full-update\"]",
     "strategy": "[data-view-name=\"feed-full-update\"]",
     "contentKind": "document",

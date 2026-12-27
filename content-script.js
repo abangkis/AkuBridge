@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v209";
+  const runtimeRevision = "source-adapters-v210";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -606,7 +606,10 @@
     const continuation = delivery && strategy.continuation;
     const snapshotPlan = {
       ...strategy.snapshotOptions?.({ actions, delivery }), ...plan,
-      ...(strategy.recapture?.applies(payload.mode) ? { recaptureTarget: payload.targetUrl ?? "" } : {}),
+      ...(strategy.recapture?.applies(payload.mode) ? {
+        recaptureTarget: payload.targetUrl ?? "",
+        recoverTargetVideo: strategy.recapture.prepareVideo?.(payload),
+      } : {}),
     };
     const captureVisibilityMode =
       payload.tabAcquisition?.captureVisibilityMode ?? "same_window";
@@ -1664,6 +1667,17 @@
       blocks.push(block);
       if (targetSelection) targetSelection.diagnostics.outcome = "target_captured";
       if (blocks.length >= payload.maxBlocksPerSnapshot) break;
+    }
+
+    if (!blocks.length && snapshotIndex === 0 && targetSelection?.container && payload.recoverTargetVideo &&
+        Date.now() < operationDeadlineAtMs) {
+      const recovered = await payload.recoverTargetVideo(
+        targetSelection, operationDeadlineAtMs, recoveredPermalinks.get(targetSelection.container),
+      );
+      if (recovered) {
+        blocks.push(recovered);
+        targetSelection.diagnostics.outcome = "target_video_recovered";
+      }
     }
 
     return {

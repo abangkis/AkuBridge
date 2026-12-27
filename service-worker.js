@@ -3104,9 +3104,11 @@ async function collectFromTab(tabId, payload) {
       target: { tabId },
       files: SOURCE_SCRIPT_FILES,
     });
+    // A lost reply does not prove that the first document did no work.
+    // A redelivery may read the DOM but cannot repeat a one-shot lookup.
     return chrome.tabs.sendMessage(tabId, {
       type: "AKU_BROWSER_COLLECT_VISIBLE",
-      payload,
+      payload: payload.mode === "recapture_media" ? { ...payload, redelivery: true } : payload,
     });
   }
 }

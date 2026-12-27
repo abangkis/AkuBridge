@@ -1,0 +1,31 @@
+{
+  "payload": {
+    "source": "linkedin",
+    "mode": "recapture_media",
+    "reason": "unresolved_video",
+    "targetUrl": "https://www.linkedin.com/feed/update/urn:li:ugcPost:7422222222222222222/",
+    "scrolls": 0,
+    "acquisitionRound": 1,
+    "maxAcquisitionRounds": 1,
+    "captureLeaseId": "recapture_0123456789abcdef0123456789abcdef",
+    "captureCollector": {
+      "version": 1,
+      "backend": "bridge"
+    },
+    "foregroundAuthorized": false,
+    "tabAcquisition": {
+      "ownership": "managed",
+      "recoveryCount": 0,
+      "opened": true
+    },
+    "videoTarget": {
+      "generation": 1,
+      "assetRef": "va1_432eabcb6745d8ee8d129e5da69d624f"
+    },
+    "linkedInCoverFingerprint": "2f50743e6221f27b03f8be2a5aa74d292367a875c92d25665b51863a28b25a97"
+  },
+  "activity": "urn:li:activity:7411111111111111111",
+  "author": "Café Example",
+  "body": "A complete original message about the one published video with its own full text and a verified cover.",
+  "playlist": "https://dms.licdn.com/playlist/vid/v2/Example_aB-12/"
+}

@@ -1,11 +1,40 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.82`** / Chrome manifest
-**`0.9.82.0`** / runtime **`source-adapters-v209`**.
+Current source candidate identity: **`0.9.83`** / Chrome manifest
+**`0.9.83.0`** / runtime **`source-adapters-v210`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+### LinkedIn single-cover recovery in v210
+
+Only an explicit **Recapture video** request can supply a scoped
+`linkedInCoverFingerprint`. The LinkedIn adapter can use it in the initial
+managed background tab if the requested UGC post lacks a verified detail
+permalink and an existing menu prevented ordinary recovery. The original post
+element, author control and body must remain bound to the same document.
+A redelivered message, source-tab retry or foreground job is ineligible.
+
+The adapter issues at most one same-origin GET to the corresponding public
+Embed. Credentials and referrer are omitted. Redirects, authentication gates,
+non-HTML responses, over 2,000,000 decoded bytes or an expired budget stop
+the lookup. The request has at most 4.5 seconds within the capture budget.
+The HTML stays in a detached template. No nodes are inserted in the page.
+
+One article, one player and one poster must agree with the requested card.
+The metadata, player ancestry and post link must agree on the activity.
+The adapter compares the complete normalized post text and author together
+with the case-sensitive cover key against the scoped digest. It accepts one
+or two progressive MP4 renditions of that same asset and selects the highest
+declared resolution. It returns the observed activity and its proof to the
+store. The original UGC identity remains unchanged. Feed capture, passive
+probes and headless collection do not invoke this lookup.
+
+Run `node --test test/linkedin-embed-video.test.mjs test/linkedin-recovery-binding.test.mjs`
+for the synthetic request, response and owner checks.
+
+### Earlier LinkedIn detail and feed behavior
 
 For a LinkedIn detail recapture, v200 pins the top-level document and looks
 for the post enclosing the interaction controls. The requested post and page
@@ -158,7 +187,7 @@ reference still listed `x-dom-v23`.
 flowchart LR
     V["Generic visibility orchestrator<br/>Quiet or Adaptive"] --> DOM["Rendered source DOM"]
     DOM --> XA["X adapter<br/>x-dom-v25<br/>x-freshness-v1<br/>x-media-acquisition-v2"]
-    DOM --> LA["LinkedIn adapter<br/>linkedin-dom-v24<br/>linkedin-freshness-v2<br/>linkedin-media-acquisition-v3"]
+    DOM --> LA["LinkedIn adapter<br/>linkedin-dom-v25<br/>linkedin-freshness-v2<br/>linkedin-media-acquisition-v3"]
     DOM --> FA["Facebook adapter<br/>facebook-dom-v19<br/>facebook-media-acquisition-v2"]
     DOM --> IA["Instagram adapter<br/>instagram-dom-v9<br/>instagram-media-acquisition-v2"]
     XA --> R["Source-adapter registry"]
