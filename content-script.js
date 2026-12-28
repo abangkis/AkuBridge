@@ -212,7 +212,11 @@
         sendResponse({ ok: false, code: challenge.code, challengeCategory: challenge.category });
         return false;
       }
-      sendResponse({ ok: true, freshness: freshnessRuntime.probe(message.source) });
+      const freshness = freshnessRuntime.probe(message.source);
+      if (message.source === "instagram" && message.notificationSample) {
+        sourceAdapters.get(message.source).observeNotification?.(message.notificationSample);
+      }
+      sendResponse({ ok: true, freshness });
       return false;
     }
     if (message?.type === "AKU_BROWSER_REVEAL_PENDING_CONTENT") {
@@ -847,6 +851,11 @@
           const { before, after } = scrollSelection;
           const notification = firstInstagram && before.reason === "dialog" &&
             before.dialogDiagnostic?.category === "notifications";
+          if (firstInstagram) {
+            const visibility = strategy.finishNotificationObservation?.(
+              payload.instagramCommandStartMs, sourceFreshness.probeCount, notification);
+            if (visibility) scrollSelection.notificationVisibility = visibility;
+          }
           const canDeferPrompt = notification && before.dialogOwnsFocus &&
             payload.mode === "catch_up" && payload.acquisitionRound === 1 &&
             payload.captureLeaseId && plan.sameTabMutationAllowed && !payload.foregroundAuthorized &&

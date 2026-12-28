@@ -142,6 +142,44 @@ center must hit the text's immediate parent. Failures are `no_text_bounds`,
 `text_outside` or `text_obscured`. A range alone can include transparent text.
 All button, label, ownership, budget and final hit checks still apply.
 
+#### Instagram notification visibility (IG2 and IG3)
+
+On a prompt visibility failure, `notificationDiagnostic.obstruction` reports
+the nearest observed blocker. Depth zero is the element containing the text.
+The walk includes the dialog and stops after 16 elements. The reasons are
+`transparent`, `display_none`, `visibility_hidden` and `content_hidden`.
+`path_incomplete`, `unavailable` and `unexplained` leave the cause open.
+This field describes the failed check, even if there were no earlier samples.
+
+The optional sibling `instagramScrollSelection.notificationVisibility`
+summarizes existing freshness probes and one sample after the first snapshot.
+Only the first leased, mutation-eligible managed Home capture in a minimized
+window requests this observation. No extra poll, delay or action is scheduled.
+The page keeps weak references for comparison. The report excludes raw text,
+URLs, CSS, animation names and identifiers.
+
+- `probes` counts freshness checks (at most eight). `samples` counts matched
+  prompt observations including the snapshot check. `spanMs` measures time
+  between matched observations, not time since the popup appeared.
+- `comparison` is `changed` or `unchanged` for observed visibility and opacity.
+  A different text node, wrapper path or disappearing dialog interrupts
+  comparison. Missing probes and bounded traversal failures are incomplete.
+  Fewer than two matching samples are insufficient.
+- `first` and `last` describe the text at each end. `rendered` means the
+  visibility check passed. Button and ownership checks are separate.
+  `opacity` reports the direction across matching wrappers. `varied` means
+  both increases and decreases occurred.
+- `firstAnimation` and `lastAnimation` describe animation state on that path.
+  `mixed` marks different simultaneous states.
+  Up to eight animations per element are considered. `clock` compares the
+  same animation object on the same element in consecutive samples. A moving clock alone does
+  not prove a fade. A stationary clock cannot establish a permanent stall.
+
+For example, a transparent wrapper at depth one with unchanged opacity and
+a moving clock warrants checking which property was animated. A change from
+transparent to rendered provides evidence of a visibility transition. Only
+the existing live checks can authorize deferral. Never retry using this report.
+
 `operation_failed` identifies an exception in the recorded phase. Never
 retry a click from this evidence. A later capture must independently
 verify its own window, document, prompt, controls and budget.

@@ -52,6 +52,10 @@
     beginScrollCheck,
     internalFeedScroll,
     deferNotificationPrompt,
+    observeNotification(cursor) { notificationSampler?.observe(cursor); },
+    finishNotificationObservation(start, probes, notification) {
+      return notificationSampler?.finish(start, probes, notification);
+    },
     blocksFeedScroll,
     restoreAfterScrollRetry(position) {
       window.scrollTo({ left: position.x, top: position.y, behavior: "instant" });
@@ -271,9 +275,9 @@
     return null;
   }
 
-  // Only called after an existing guard has decided to block. Do not read
-  // input values, serialize DOM strings or let a failed probe relax the guard.
-  function instagramDialogDiagnostic(dialog, containsMain) {
+  // Shared by blocker diagnostics and read-only freshness sampling. Do not
+  // read input values or serialize DOM strings. This never authorizes action.
+  function instagramDialogDiagnostic(dialog, containsMain, onNotificationText) {
     const unknown = { version: 1, category: "unknown" };
     try {
       const role = dialog.getAttribute("role");
@@ -305,6 +309,7 @@
         if (node.nodeType === 3 && node.length <= 128) {
           const category = instagramDialogCategory(node.data);
           if (category) matches.add(category);
+          if (category === "notifications") onNotificationText?.(node);
           continue;
         }
         if (node.nodeType !== 1) continue;
@@ -336,6 +341,25 @@
   // or an ancestor proves the entire subtree has no layout. A native modal
   // can still make the rest of the document inert even without a painted box.
   const dialogSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],:modal';
+  const notificationSampler = globalThis.AkuInstagramNotification?.createSampler(locateNotification, promptVisibilityFailure);
+
+  function locateNotification() {
+    if (window.location.href !== "https://www.instagram.com/" ||
+        document.visibilityState !== "hidden" || document.hasFocus()) return null;
+    const dialogs = document.querySelectorAll(dialogSelector);
+    if (dialogs.length !== 1) return null;
+    const dialog = dialogs[0];
+    if (!dialog.isConnected || dialog.contains(document.querySelector("main"))) return null;
+    let text, duplicate = false;
+    const probe = instagramDialogDiagnostic(dialog, false, node => {
+      if (text) duplicate = true;
+      text = node;
+    });
+    if (probe.category !== "notifications" || probe.role !== "dialog" || !probe.ariaModal ||
+        probe.limited || !text || duplicate || text.parentElement.closest('button,[role="button"]')) return null;
+    return { dialog, text };
+  }
+
   function blocksFeedScroll(probe) {
     const sample = probe ?? {};
     function blocked(dialog) {
@@ -473,7 +497,13 @@
       if (language) return reject("multiple_prompts");
       if (parent.closest('button,[role="button"],[aria-hidden="true"],[hidden],[inert]')) return reject("not_standalone");
       const failure = promptVisibilityFailure(node, dialog, trace);
-      if (failure) return reject(failure);
+      if (failure) {
+        // Only explain an existing rejection. Nothing here can permit a click.
+        if (globalThis.AkuInstagramNotification) {
+          trace.obstruction = globalThis.AkuInstagramNotification.obstruction(node, dialog);
+        }
+        return reject(failure);
+      }
       language = /^(turn|get)\s/i.test(node.data.trim()) ? "en" : "id";
     }
     if (!language) return reject("prompt_missing");

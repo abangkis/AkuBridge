@@ -1,5 +1,5 @@
 import "./source-feed-routes.js";
-import { X_DOM_SHADOW_SCRIPTS, INSTAGRAM_DOM_SHADOW_SCRIPTS, LINKEDIN_DOM_SHADOW_SCRIPTS, DIAGNOSTIC_SCRIPTS, X_REPLY_DIAGNOSTIC_SCRIPT, LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, ANCHOR_GEOMETRY_SCRIPT } from "./source-access-policy.js";
+import { X_DOM_SHADOW_SCRIPTS, INSTAGRAM_DOM_SHADOW_SCRIPTS, LINKEDIN_DOM_SHADOW_SCRIPTS, DIAGNOSTIC_SCRIPTS, X_REPLY_DIAGNOSTIC_SCRIPT, LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT, INSTAGRAM_NOTIFICATION_SCRIPT, ANCHOR_GEOMETRY_SCRIPT } from "./source-access-policy.js";
 
 const { routes: feedRoutes } = globalThis.AkuSourceFeedRoutes;
 const SOURCE_DEFINITIONS = Object.freeze([
@@ -69,7 +69,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
     displayName: "Instagram",
     adapterVersion: "instagram-dom-v9",
     adapterScript: "adapters/instagram-adapter.js",
-    supportScripts: INSTAGRAM_DOM_SHADOW_SCRIPTS,
+    supportScripts: Object.freeze([INSTAGRAM_NOTIFICATION_SCRIPT, ...INSTAGRAM_DOM_SHADOW_SCRIPTS]),
     ...feedRoutes.instagram,
     matchPatterns: Object.freeze(["https://www.instagram.com/*", "https://instagram.com/*"]),
     nativePostPath: /^\/(?:p|reel|tv)\/[A-Za-z0-9_-]+\/?$/,

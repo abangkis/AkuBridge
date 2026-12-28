@@ -14,6 +14,7 @@ export const DIAGNOSTIC_SCRIPTS = Object.freeze([
 ]);
 export const X_REPLY_DIAGNOSTIC_SCRIPT = "diagnostics/x-reply.js";
 export const LINKEDIN_RECOVERY_DIAGNOSTIC_SCRIPT = "diagnostics/linkedin-recovery.js";
+export const INSTAGRAM_NOTIFICATION_SCRIPT = "diagnostics/instagram-notification.js";
 export const ANCHOR_GEOMETRY_SCRIPT = "anchor-geometry.js";
 export const X_DOM_SHADOW_SCRIPTS = Object.freeze([
   "shared-dom-engine/browser-runtime.js",
@@ -155,6 +156,7 @@ const SOURCE_ACCESS = Object.freeze({
           "capture-quality-policy.js",
           "source-adapter-runtime.js",
           "media-post-processor.js",
+          INSTAGRAM_NOTIFICATION_SCRIPT,
           "adapters/instagram-adapter.js",
           ...INSTAGRAM_DOM_SHADOW_SCRIPTS,
           "source-freshness-runtime.js",

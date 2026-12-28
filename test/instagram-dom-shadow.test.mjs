@@ -17,7 +17,11 @@ test('Instagram registration carries the shared engine and source probe without 
   const entries=registeredScriptsForSources(['instagram']);assert.equal(entries.length,1);
   assert.deepEqual(entries[0].matches,['https://www.instagram.com/*','https://instagram.com/*']);
   for(const file of INSTAGRAM_DOM_SHADOW_SCRIPTS)assert.ok(entries[0].js.includes(file));
-  assert.deepEqual(sourceDefinition('instagram').supportScripts,INSTAGRAM_DOM_SHADOW_SCRIPTS);
+  const diagnostic='diagnostics/instagram-notification.js';
+  assert.deepEqual(sourceDefinition('instagram').supportScripts,[diagnostic,...INSTAGRAM_DOM_SHADOW_SCRIPTS]);
+  assert.ok(entries[0].js.includes(diagnostic));
+  assert.ok(entries[0].js.indexOf(diagnostic)<entries[0].js.indexOf('adapters/instagram-adapter.js'));
+  for(const source of ['linkedin','facebook','x'])assert.equal(registeredScriptsForSources([source]).some(entry=>entry.js.includes(diagnostic)),false);
   const all=sourceRuntimeScripts();assert.equal(all.length,new Set(all).size);
   assert.ok(registeredScriptsForSources(['x']).some(entry=>entry.js.includes('adapters/x-dom-shadow.js')));
   for(const source of ['linkedin','facebook'])assert.equal(registeredScriptsForSources([source]).some(entry=>entry.js.includes('adapters/instagram-dom-shadow.js')),false);

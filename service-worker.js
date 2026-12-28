@@ -1464,6 +1464,15 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
   }
   const captureSurface = await inspectCaptureSurface(chrome, prepared.tab.id);
   const tabLifecycle = normalizeSourceTabLifecycle(command.payload.tabLifecycle);
+  const request = command.payload;
+  const observeNotification = request.source === "instagram" && request.mode === "catch_up" &&
+    request.acquisitionRound === 1 && request.adapterDelivery?.seq === 1 && request.captureLeaseId &&
+    request.sameTabMutationAllowed === true && !request.targetUrl && !request.foregroundAuthorized &&
+    prepared.opened === true && prepared.ownership === "managed" &&
+    prepared.captureVisibilityMode === "managed_window_adaptive" &&
+    (prepared.openedTabDisposition ?? tabLifecycle.openedTabDisposition) === "close_after_session" &&
+    captureSurface?.available && captureSurface.windowFocused === false && captureSurface.windowState === "minimized";
+  let sampleIndex = 0;
   const sourceFreshness = await recoverSourceFreshness({
     managedFeedReady: prepared.ownership === "managed" && prepared.readiness?.state === "feed_ready",
     source: command.payload.source,
@@ -1474,7 +1483,8 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
     pendingContentPolicy: command.payload.pendingContentPolicy,
     sameTabMutationAllowed: command.payload.sameTabMutationAllowed,
     activate: prepared.activateForRetry,
-    probe: () => probeSourceFreshness(prepared.tab.id, command.payload.source),
+    probe: () => probeSourceFreshness(prepared.tab.id, request.source, observeNotification
+      ? { start: request.instagramCommandStartMs, index: ++sampleIndex } : undefined),
     reveal: () => revealPendingSourceContent(prepared.tab.id, command.payload),
   });
   const sourcePolicy = sourceDefinition(command.payload.source);
@@ -3191,13 +3201,15 @@ async function openNativePostInReaderWindow(source, value, readerIntent = null) 
 
 let latestReaderObservation;
 
-async function probeSourceFreshness(tabId, source) {
+async function probeSourceFreshness(tabId, source, notificationSample) {
+  const message = {
+    type: "AKU_BROWSER_PROBE_SOURCE_FRESHNESS",
+    source,
+    ...(notificationSample ? { notificationSample } : {}),
+  };
   let response;
   try {
-    response = await chrome.tabs.sendMessage(tabId, {
-      type: "AKU_BROWSER_PROBE_SOURCE_FRESHNESS",
-      source,
-    });
+    response = await chrome.tabs.sendMessage(tabId, message);
   } catch {
     response = null;
   }
@@ -3209,10 +3221,7 @@ async function probeSourceFreshness(tabId, source) {
     target: { tabId },
     files: SOURCE_SCRIPT_FILES,
   });
-  response = await chrome.tabs.sendMessage(tabId, {
-    type: "AKU_BROWSER_PROBE_SOURCE_FRESHNESS",
-    source,
-  });
+  response = await chrome.tabs.sendMessage(tabId, message);
   throwAccessChallenge(response, source, "freshness");
   if (!response?.ok) throw new Error(response?.message || "Source freshness probe failed.");
   return response.freshness;

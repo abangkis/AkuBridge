@@ -330,6 +330,7 @@ function instagramScrollFixture() {
   });
   c.getComputedStyle = () => ({ overflowY: "auto" });
   c.AkuSourceAdapters = { register(adapter) { c.sourceAdapters.get = () => adapter; } };
+  vm.runInContext(read("diagnostics/instagram-notification.js"), c);
   vm.runInContext(read("adapters/instagram-adapter.js"), c);
   c.qualityPolicy.summarize = () => ({ verdict: "complete" });
   c.scrollNextEligibleCandidateIntoView = () => false;
@@ -399,7 +400,7 @@ function mountInstagramDialogs(f, ...dialogs) {
   const c = f.context;
   const style = c.getComputedStyle;
   c.getComputedStyle = el => ({ ...style(el), display: el.display ?? "block",
-    visibility: el.visibility ?? "visible", opacity: el.opacity ?? "1" });
+    visibility: el.visibility ?? "visible", opacity: el.opacity ?? "1", contentVisibility: el.contentVisibility });
   const query = c.document.querySelector;
   c.document.querySelector = s => s.includes("dialog") ? dialogs[0] ?? null : query(s);
   c.document.querySelectorAll = s => s.includes("dialog") ? dialogs : [];
@@ -505,6 +506,7 @@ function notificationFixture({ title = "Turn on Notifications?", later = "Not No
     click() { clicks.push(label); this.onClick?.(); },
   }));
   const dialog = dialogCase(f, dialogNode("div", { role: "dialog", "aria-modal": "true" }, heading, ...controls));
+  heading.parentElement = dialog;
   Object.assign(dialog, rendered, { querySelector: () => null, querySelectorAll: () => controls });
   doc.createTreeWalker = () => {
     const nodes = [heading, heading.firstChild, ...controls];
@@ -549,6 +551,52 @@ test("Instagram does not act on unrelated or ambiguous dialogs", async () => {
   }
 });
 
+test("Instagram diagnoses the blocking ancestor and the same popup across freshness probes", async () => {
+  const f = notificationFixture();
+  let now = 0;
+  f.context.performance = { now: () => now };
+  const box = { opacity: "0", parentElement: f.dialog };
+  const animation = { effect: { target: box }, playState: "running", currentTime: 0 };
+  f.heading.parentElement = box;
+  f.heading.checkVisibility = () => box.opacity !== "0";
+  f.dialog.getAnimations = f.heading.getAnimations = () => [];
+  box.getAnimations = () => [animation];
+  const adapter = f.context.sourceAdapters.get("instagram");
+  for (let index = 1; index <= 6; index++) {
+    now = (index - 1) * 250;
+    animation.currentTime = now;
+    adapter.observeNotification({ start: 1000, index });
+  }
+  f.payload.sourceFreshness.probeCount = 6;
+  const { coverage } = await f.run();
+  const selection = JSON.parse(JSON.stringify(coverage.instagramScrollSelection));
+  assert.deepEqual(selection.notificationDiagnostic, {
+    version: 1, phase: "prompt", reason: "not_rendered", clickAttempted: false,
+    obstruction: { reason: "transparent", depth: 1 },
+  });
+  assert.deepEqual(selection.notificationVisibility, {
+    version: 1, probes: 6, samples: 7, spanMs: 1250, first: "transparent", last: "transparent",
+    comparison: "unchanged", opacity: "unchanged", firstAnimation: "running", lastAnimation: "running", clock: "moved",
+  });
+  assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+  assert.equal(adapter.finishNotificationObservation(1000, 6, true), undefined);
+});
+
+test("Instagram never uses earlier visibility to authorize a later click", async () => {
+  const f = notificationFixture();
+  const adapter = f.context.sourceAdapters.get("instagram");
+  adapter.observeNotification({ start: 1000, index: 1 });
+  f.payload.sourceFreshness.probeCount = 1;
+  f.heading.contentVisibility = "hidden";
+  f.heading.checkVisibility = () => false;
+  const { coverage } = await f.run();
+  const { notificationDiagnostic, notificationVisibility } = coverage.instagramScrollSelection;
+  assert.equal(notificationDiagnostic.obstruction.reason, "content_hidden");
+  assert.equal(notificationVisibility.comparison, "changed");
+  assert.equal(notificationVisibility.last, "content_hidden");
+  assert.deepEqual(f.clicks, []);
+});
+
 function wrapNotificationText(f, depth = 1) {
   const text = f.heading.firstChild;
   for (let i = 0; i < depth; i++) {
@@ -569,10 +617,15 @@ test("Instagram verifies each line inside nested boxless wrappers before deferri
   const f = notificationFixture({ title: "Aktifkan Notifikasi?", later: "Lain Kali", enable: "Aktifkan" });
   wrapNotificationText(f, 2);
   f.lines.push({ ...f.lines[0], top: 54, bottom: 74 });
+  const adapter = f.context.sourceAdapters.get("instagram");
+  adapter.observeNotification({ start: 1000, index: 1 });
+  f.payload.sourceFreshness.probeCount = 1;
   const { coverage } = await f.run();
   assert.deepEqual(f.clicks, ["Lain Kali"]);
   const probe = coverage.instagramScrollSelection;
   assert.equal(probe.notificationDiagnostic.promptLayout, "contents");
+  assert.equal(probe.notificationVisibility.first, "rendered");
+  assert.equal(probe.notificationVisibility.last, "rendered");
   assert.equal(probe.notificationPrompt, "deferred");
   assert.equal(probe.after.reason, "selected");
   assert.equal(coverage.restored, true);
@@ -665,9 +718,12 @@ for (const [phase, reason, change, fields = {}] of [
   ["dialog", "not_rendered", f => { f.dialog.checkVisibility = () => false; }],
   ["dialog", "operation_failed", f => { f.dialog.checkVisibility = throwPrivate; }],
   ["prompt", "not_standalone", f => { f.heading.closest = () => f.enable; }],
-  ["prompt", "not_rendered", f => { f.heading.checkVisibility = () => false; }],
-  ["prompt", "hidden_style", f => { f.heading.checkVisibility = () => false; f.heading.opacity = "0"; }],
-  ["prompt", "no_box", f => { f.heading.getClientRects = () => []; }],
+  ["prompt", "not_rendered", f => { f.heading.checkVisibility = () => false; },
+    { obstruction: { reason: "unexplained" } }],
+  ["prompt", "hidden_style", f => { f.heading.checkVisibility = () => false; f.heading.opacity = "0"; },
+    { obstruction: { reason: "transparent", depth: 0 } }],
+  ["prompt", "no_box", f => { f.heading.getClientRects = () => []; },
+    { obstruction: { reason: "unexplained" } }],
   ["prompt", "prompt_missing", f => { f.doc.createTreeWalker = () => ({ nextNode: () => null }); }],
   ["prompt", "multiple_prompts", f => {
     f.doc.createTreeWalker = () => ({ nextNode: () => f.heading.firstChild });
