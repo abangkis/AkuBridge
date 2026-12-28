@@ -128,6 +128,20 @@ URLs, coordinates or exception messages.
 | `hit_test` | Distinguish empty bounds, no target and an occluded center point. |
 | `click`, `settle` | An operation failed, the context changed, a dialog still blocks the feed, or the guard cleared. Check `after.reason`, verified steps and restoration separately. |
 
+In v220, `prompt / not_rendered` combines failed visibility and missing
+layout. The updated prompt check reports `hidden_style` for hidden visibility
+or zero opacity on the text parent, `no_box` for missing layout and
+`not_rendered` for remaining visibility failures on ordinary elements.
+
+The optional `promptLayout: "contents"` marks a text parent with
+`display: contents`. It can appear even when a later control check fails.
+The adapter checks up to eight consecutive wrappers and the first ancestor
+with a box (`wrapper_limit`, `hidden_wrapper`, `hidden_ancestor`). It requires
+nonempty text rectangles inside both the dialog and viewport. Each rectangle's
+center must hit the text's immediate parent. Failures are `no_text_bounds`,
+`text_outside` or `text_obscured`. A range alone can include transparent text.
+All button, label, ownership, budget and final hit checks still apply.
+
 `operation_failed` identifies an exception in the recorded phase. Never
 retry a click from this evidence. A later capture must independently
 verify its own window, document, prompt, controls and budget.

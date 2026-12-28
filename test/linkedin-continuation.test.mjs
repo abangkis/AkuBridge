@@ -549,6 +549,67 @@ test("Instagram does not act on unrelated or ambiguous dialogs", async () => {
   }
 });
 
+function wrapNotificationText(f, depth = 1) {
+  const text = f.heading.firstChild;
+  for (let i = 0; i < depth; i++) {
+    text.parentElement = {
+      display: "contents", parentElement: text.parentElement, closest: () => null,
+      checkVisibility: () => false, getClientRects: () => [],
+    };
+  }
+  f.lines = [{ left: 40, right: 200, top: 32, bottom: 52, width: 160, height: 20 }];
+  f.doc.createRange = () => ({
+    selectNodeContents(node) { assert.equal(node, text); },
+    getClientRects: () => f.lines,
+  });
+  f.doc.elementFromPoint = (x, y) => y < 100 ? text.parentElement : f.later;
+}
+
+test("Instagram verifies each line inside nested boxless wrappers before deferring once", async () => {
+  const f = notificationFixture({ title: "Aktifkan Notifikasi?", later: "Lain Kali", enable: "Aktifkan" });
+  wrapNotificationText(f, 2);
+  f.lines.push({ ...f.lines[0], top: 54, bottom: 74 });
+  const { coverage } = await f.run();
+  assert.deepEqual(f.clicks, ["Lain Kali"]);
+  const probe = coverage.instagramScrollSelection;
+  assert.equal(probe.notificationDiagnostic.promptLayout, "contents");
+  assert.equal(probe.notificationPrompt, "deferred");
+  assert.equal(probe.after.reason, "selected");
+  assert.equal(coverage.restored, true);
+});
+
+for (const [reason, change] of [
+  ["hidden_wrapper", f => { f.heading.firstChild.parentElement.opacity = "0"; }],
+  ["hidden_wrapper", f => { f.heading.firstChild.parentElement.parentElement.visibility = "hidden"; }],
+  ["hidden_ancestor", f => { f.heading.checkVisibility = () => false; }],
+  ["wrapper_limit", f => wrapNotificationText(f, 7)],
+  ["no_text_bounds", f => { f.lines = []; }],
+  ["no_text_bounds", f => { f.lines[0].width = 0; }],
+  ["text_outside", f => { f.lines[0].right = 330; }],
+  ["text_obscured", f => {
+    f.lines.push({ ...f.lines[0], top: 54, bottom: 74 });
+    f.doc.elementFromPoint = (x, y) => y < 50 ? f.heading.firstChild.parentElement : f.later;
+  }],
+  ["text_obscured", f => { f.doc.elementFromPoint = () => f.heading; }],
+  ["operation_failed", f => { f.doc.createRange = () => { throw new Error("private"); }; }],
+  ["inactive", f => { f.later.closest = () => f.later; }],
+  ["pair_unverified", f => { f.later.innerText = "Turn On"; }],
+  ["occluded", f => { f.doc.elementFromPoint = (x, y) => y < 100 ? f.heading.firstChild.parentElement : f.enable; }],
+]) {
+  test("Instagram blocks unsafe boxless prompt: " + reason, async () => {
+    const f = notificationFixture();
+    wrapNotificationText(f, 2);
+    change(f);
+    const { coverage } = await f.run();
+    const trace = coverage.instagramScrollSelection.notificationDiagnostic;
+    assert.equal(trace.reason, reason);
+    assert.equal(trace.promptLayout, "contents");
+    assert.equal(trace.clickAttempted, false);
+    assert.doesNotMatch(JSON.stringify(trace), /private|Not Now|Turn On/i);
+    assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+  });
+}
+
 // Every fixture below looks like a notification prompt at snapshot zero.
 // The decision may change when the adapter checks the actual controls.
 const privateDetail = "private @reader https://private.invalid/account";
@@ -604,7 +665,9 @@ for (const [phase, reason, change, fields = {}] of [
   ["dialog", "not_rendered", f => { f.dialog.checkVisibility = () => false; }],
   ["dialog", "operation_failed", f => { f.dialog.checkVisibility = throwPrivate; }],
   ["prompt", "not_standalone", f => { f.heading.closest = () => f.enable; }],
-  ["prompt", "not_rendered", f => { f.heading.getClientRects = () => []; }],
+  ["prompt", "not_rendered", f => { f.heading.checkVisibility = () => false; }],
+  ["prompt", "hidden_style", f => { f.heading.checkVisibility = () => false; f.heading.opacity = "0"; }],
+  ["prompt", "no_box", f => { f.heading.getClientRects = () => []; }],
   ["prompt", "prompt_missing", f => { f.doc.createTreeWalker = () => ({ nextNode: () => null }); }],
   ["prompt", "multiple_prompts", f => {
     f.doc.createTreeWalker = () => ({ nextNode: () => f.heading.firstChild });

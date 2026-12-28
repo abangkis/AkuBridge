@@ -386,6 +386,49 @@
     }
   }
 
+  function rendered(el) {
+    return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  }
+
+  // A display:contents wrapper has no box of its own. Only this case may
+  // use the text range, which by itself also exists for invisible text.
+  function promptVisibilityFailure(node, dialog, trace) {
+    let box = node.parentElement;
+    if (rendered(box)) return box.getClientRects().length ? null : "no_box";
+    let style = getComputedStyle(box);
+    if (style.display !== "contents") {
+      if (style.visibility !== "visible" || !(Number(style.opacity) > 0)) return "hidden_style";
+      return box.getClientRects().length ? "not_rendered" : "no_box";
+    }
+    trace.promptLayout = "contents";
+    for (let depth = 0; style.display === "contents"; depth++) {
+      if (box === dialog || depth >= 8) return "wrapper_limit";
+      if (style.visibility !== "visible" || !(Number(style.opacity) > 0) ||
+          style.contentVisibility === "hidden") return "hidden_wrapper";
+      box = box.parentElement;
+      if (!box) return "detached";
+      style = getComputedStyle(box);
+    }
+    if (!rendered(box) || !box.getClientRects().length) return "hidden_ancestor";
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = range.getClientRects();
+    if (!rects.length) return "no_text_bounds";
+    const bounds = dialog.getBoundingClientRect();
+    for (const rect of rects) {
+      if (!(rect.width > 0 && rect.height > 0)) return "no_text_bounds";
+      if (!(rect.left >= Math.max(0, bounds.left) && rect.right <= Math.min(window.innerWidth, bounds.right) &&
+          rect.top >= Math.max(0, bounds.top) && rect.bottom <= Math.min(window.innerHeight, bounds.bottom))) {
+        return "text_outside";
+      }
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      // Chrome targets the text's immediate wrapper even when it has no
+      // box. Hitting the ancestor alone can mean the text was clipped.
+      if (hit !== node.parentElement) return "text_obscured";
+    }
+    return null;
+  }
+
   // A diagnostic match alone never authorizes a click. Require a visible,
   // standalone prompt and both native controls, in the same language.
   // The target stays local. Only fixed codes from the existing checks reach
@@ -417,7 +460,6 @@
       }
       return reject("protected_content");
     }
-    const rendered = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     if (!rendered(dialog)) return reject("not_rendered");
     trace.phase = "prompt";
     const walker = document.createTreeWalker(dialog);
@@ -430,7 +472,8 @@
       const parent = node.parentElement;
       if (language) return reject("multiple_prompts");
       if (parent.closest('button,[role="button"],[aria-hidden="true"],[hidden],[inert]')) return reject("not_standalone");
-      if (!rendered(parent) || !parent.getClientRects().length) return reject("not_rendered");
+      const failure = promptVisibilityFailure(node, dialog, trace);
+      if (failure) return reject(failure);
       language = /^(turn|get)\s/i.test(node.data.trim()) ? "en" : "id";
     }
     if (!language) return reject("prompt_missing");
