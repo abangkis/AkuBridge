@@ -1465,13 +1465,18 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
   const captureSurface = await inspectCaptureSurface(chrome, prepared.tab.id);
   const tabLifecycle = normalizeSourceTabLifecycle(command.payload.tabLifecycle);
   const request = command.payload;
-  const observeNotification = request.source === "instagram" && request.mode === "catch_up" &&
+  const managedInstagram = request.source === "instagram" && request.mode === "catch_up" &&
     request.acquisitionRound === 1 && request.adapterDelivery?.seq === 1 && request.captureLeaseId &&
     request.sameTabMutationAllowed === true && !request.targetUrl && !request.foregroundAuthorized &&
     prepared.opened === true && prepared.ownership === "managed" &&
     prepared.captureVisibilityMode === "managed_window_adaptive" &&
     (prepared.openedTabDisposition ?? tabLifecycle.openedTabDisposition) === "close_after_session" &&
-    captureSurface?.available && captureSurface.windowFocused === false && captureSurface.windowState === "minimized";
+    captureSurface?.available && captureSurface.windowFocused === false;
+  const observeNotification = managedInstagram && captureSurface.windowState === "minimized";
+  // A normal background window can provide timing evidence only. Leave the
+  // minimized-only freshness sampler, click guard and mutation policy intact.
+  const observeStart = managedInstagram && sourceTabRecoveryCount === 0 &&
+    (observeNotification || captureSurface.windowState === "normal");
   let sampleIndex = 0;
   const sourceFreshness = await recoverSourceFreshness({
     managedFeedReady: prepared.ownership === "managed" && prepared.readiness?.state === "feed_ready",
@@ -1516,11 +1521,13 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
       captureVisibilityPolicy: prepared.captureVisibilityPolicy,
       captureVisibilityMode: prepared.captureVisibilityMode,
       captureSurface,
+      ...(observeStart && { notificationTiming: "unavailable" }),
     },
   };
+  const collect = () => collectFromTabWithDeadline(prepared.tab.id, payload, observeStart ? prepared : null);
   const response = structuredCollector
     ? (await captureWithParallelStructuredMedia({
-        capture: () => collectFromTabWithDeadline(prepared.tab.id, payload),
+        capture: collect,
         collect: () => collectStructuredMediaWithinBudget({
           collector: xRecaptureTarget
             ? tabId => structuredCollector(tabId, xRecaptureTarget)
@@ -1534,7 +1541,7 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
           evidence,
         ),
       })).response
-    : await collectFromTabWithDeadline(prepared.tab.id, payload);
+    : await collect();
   if (response?.pageSample) {
     prepared.pageContext = { start: prepared.pageContext?.start ?? null, end: response.pageSample };
   }
@@ -1948,6 +1955,9 @@ async function findOrOpenSourceTab(
           !stalled || source !== "linkedin" || !isolatedFeed || !opened || acquisitionRound !== 1 ||
           !captureLeaseId || error?.code !== "source_readiness_failed") throw error;
       prepared = await replaceHiddenLinkedIn(stalled, captureLeaseId, options, error);
+    }
+    if (source === "instagram" && isolatedFeed && opened && acquisitionRound === 1) {
+      prepared.instagramWindowTiming = managed.instagramWindowTiming;
     }
     prepared.closeOnExit = false;
     return prepared;
@@ -3290,7 +3300,7 @@ async function collectFromTab(tabId, payload) {
   }
 }
 
-async function collectFromTabWithDeadline(tabId, payload) {
+async function collectFromTabWithDeadline(tabId, payload, instagram = null) {
   const timeoutMs = Math.max(
     5_000,
     Math.min(60_000, Number(payload.captureTimeoutMs ?? 45_000) + 5_000),
@@ -3318,8 +3328,25 @@ async function collectFromTabWithDeadline(tabId, payload) {
       reloadCoordinator.run(async () => {
         if (progress) {
           try {
-            const frames = await chrome.scripting.executeScript({ target: { tabId }, func: () => true });
-            progress.bind(frames?.[0]?.documentId);
+            // Piggyback on the existing document binding. The isolated world
+            // keeps the clock readings. Only a status enters the capture payload.
+            let marks;
+            try {
+              if (instagram?.lease?.tabId === tabId) marks = instagram.instagramWindowTiming?.(instagram.lease);
+            } catch { /* The base progress channel remains independent. */ }
+            const frames = await chrome.scripting.executeScript({
+              target: { tabId },
+              ...(marks ? {
+                func: (id, timing) => globalThis.AkuInstagramNotificationStart?.bind(id, timing) === true,
+                args: [capturePayload.diagnosticAttempt, marks],
+              } : { func: () => true }),
+            });
+            const frame = frames?.[0];
+            const bound = progress.bind(frame?.documentId);
+            if (marks && bound && frames.length === 1 && frame.frameId === 0 && frame.result === true &&
+                (!instagram.lease.feedDocumentId || instagram.lease.feedDocumentId === frame.documentId)) {
+              capturePayload.tabAcquisition.notificationTiming = "bound";
+            }
           } catch { /* Unproved document identity leaves diagnostics unavailable. */ }
         }
         return collectFromTab(tabId, capturePayload);

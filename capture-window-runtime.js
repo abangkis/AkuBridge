@@ -6,6 +6,7 @@ import {
 import { sourceDefinition, sourceIds } from "./source-catalog.js";
 import { focusPolicyEvidence } from "./capture-surface-telemetry.js";
 import { createSurfaceCleanupJournal } from "./surface-cleanup-journal.js";
+import { instagramWindowTiming } from "./diagnostics/instagram-window-timing.js";
 
 export const CAPTURE_WINDOW_STORAGE_KEY = "akuBridgeManagedCaptureWindowV1";
 export const CAPTURE_SURFACE_LEDGER_STORAGE_KEY = "akuBridgeManagedCaptureSurfaceLedgerV2";
@@ -227,7 +228,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
           source,
           reason: "managed_window_took_focus",
           phase: "prepare",
-        });
+        }, binding.instagramTiming);
       } catch (error) {
         if (opened) {
           try {
@@ -270,6 +271,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
         reset,
         focusSnapshot,
         lifecycleEvents,
+        ...(binding.instagramTiming && { instagramWindowTiming: binding.instagramTiming.read }),
         recoverHiddenFeed: opened && isolation === "per_source" &&
           sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once" ? async (cleanup, pinDocument, observePaint) => {
           const decline = (reason, state) => {
@@ -300,7 +302,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
           }));
           await requirePreservedFocus(chromeApi, focusSnapshot, binding.windowId, {
             source, phase: "hidden_feed_window_moved", reason: "managed_window_took_focus",
-          });
+          }, binding.instagramTiming);
           return moved.tab;
         } : null,
         openTargetTab: (url) => openManagedTargetTab(
@@ -327,6 +329,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
           chromeApi,
           focusSnapshot,
           binding.windowId,
+          binding.instagramTiming,
         ),
         requireFocus: async (phase) => {
           const outcome = await requirePreservedFocus(
@@ -334,6 +337,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
             focusSnapshot,
             binding.windowId,
             { source, reason: "managed_window_took_focus", phase },
+            binding.instagramTiming,
           );
           return outcome;
         },
@@ -1376,6 +1380,7 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
   // Chrome may initially return a normal window. Allow a bounded paint, then
   // verify ownership again before minimizing only the isolated feed.
   const paintWaitRequestedMs = created.state === "normal" && !created.focused ? 300 : 0;
+  binding.instagramTiming?.move(created.id, diagnosticWindowState(created.state), paintWaitRequestedMs);
   if (paintWaitRequestedMs) {
     const wait = new Promise(resolve => setTimeout(resolve, paintWaitRequestedMs));
     // The original timer owns minimization. Never wait for diagnostic messages.
@@ -1404,7 +1409,10 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
     });
   }
   const minimizeRequested = current.state !== "minimized";
-  if (minimizeRequested) await chromeApi.windows.update(created.id, { state: "minimized" });
+  if (minimizeRequested) {
+    binding.instagramTiming?.request(created.id);
+    await chromeApi.windows.update(created.id, { state: "minimized" });
+  }
   return { tab: current.tab, previousState: before.state, state: created.state, focused: created.focused,
     paintWaitRequestedMs, stateAfterWait: current.state, minimizeRequested };
 }
@@ -1419,6 +1427,7 @@ async function createBinding(chromeApi, state, source, isolation, focusSnapshot)
   let windowId = isolation === "per_source" ? null : state.windowId;
   let tab;
   let creationEvidence;
+  let instagramTiming;
   let createdUnfocusedNormal = false;
   if (!windowId) {
     const started = Date.now();
@@ -1426,6 +1435,11 @@ async function createBinding(chromeApi, state, source, isolation, focusSnapshot)
     windowId = created.id;
     tab = created.tabs?.[0] ?? null;
     createdUnfocusedNormal = created.state === "normal" && created.focused === false;
+    if (source === "instagram" && isolation === "per_source") {
+      instagramTiming = instagramWindowTiming({
+        startedAt: started, tabId: tab?.id, windowId, initialState: diagnosticWindowState(created.state),
+      });
+    }
     creationEvidence = {
       requestedWindowState: "minimized",
       requestedWindowFocused: false,
@@ -1440,6 +1454,7 @@ async function createBinding(chromeApi, state, source, isolation, focusSnapshot)
     // Diagnostic read failure must not change capture behavior.
     try {
       const observed = await chromeApi.windows.get(windowId);
+      instagramTiming?.confirm(observed.id, observed.state, observed.focused);
       creationEvidence.windowReadbackAvailable = true;
       creationEvidence.readbackWindowState = diagnosticWindowState(observed.state);
       creationEvidence.readbackWindowFocused = typeof observed.focused === "boolean" ? observed.focused : null;
@@ -1471,6 +1486,7 @@ async function createBinding(chromeApi, state, source, isolation, focusSnapshot)
     tabId: tab.id,
     state: next,
     creationEvidence,
+    instagramTiming,
     createdUnfocusedNormal,
     windowReused: isolation === "shared" && Number.isInteger(state.windowId),
   };
@@ -1646,7 +1662,7 @@ async function captureWorkingFocus(chromeApi) {
   }
 }
 
-async function preserveWorkingFocus(chromeApi, snapshot, managedWindowId) {
+async function preserveWorkingFocus(chromeApi, snapshot, managedWindowId, timing) {
   let changed = false;
   let contained = false;
   let focusKnown = false;
@@ -1662,8 +1678,12 @@ async function preserveWorkingFocus(chromeApi, snapshot, managedWindowId) {
     // Retain the existing unfocused rendering surface until containment is
     // necessary; minimizing can affect hydration and is recorded in receipts.
     changed = needsContainment && (window.state !== "minimized" || window.focused === true);
-    if (changed) await chromeApi.windows.update(managedWindowId, { state: "minimized" });
+    if (changed) {
+      timing?.request(managedWindowId);
+      await chromeApi.windows.update(managedWindowId, { state: "minimized" });
+    }
     const verified = await chromeApi.windows.get(managedWindowId);
+    timing?.confirm(verified.id, verified.state, verified.focused);
     const verifiedFocus = await chromeApi.windows.getLastFocused();
     focusKnown = typeof verifiedFocus.focused === "boolean";
     const managedFocused = verified.focused === true ||
@@ -1714,13 +1734,13 @@ function revokeFocusAuthority(snapshot, kind, reason) {
   }));
 }
 
-async function requirePreservedFocus(chromeApi, snapshot, managedWindowId, details) {
-  let focusOutcome = await preserveWorkingFocus(chromeApi, snapshot, managedWindowId);
+async function requirePreservedFocus(chromeApi, snapshot, managedWindowId, details, timing) {
+  let focusOutcome = await preserveWorkingFocus(chromeApi, snapshot, managedWindowId, timing);
   // Chrome can resolve activation before the OS focus transition is visible.
   // Bound the guard to 100 ms; ordinary snapshot inspection remains immediate.
   for (let check = 0; check < FOCUS_SETTLE_CHECKS && focusOutcome.preserved === true; check += 1) {
     await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_INTERVAL_MS));
-    const verified = await preserveWorkingFocus(chromeApi, snapshot, managedWindowId);
+    const verified = await preserveWorkingFocus(chromeApi, snapshot, managedWindowId, timing);
     focusOutcome = {
       ...verified,
       changed: focusOutcome.changed || verified.changed,

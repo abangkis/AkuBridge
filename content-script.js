@@ -675,6 +675,15 @@
         CAPTURE_DEADLINE_RESERVE_MS, delivery.deadline - CAPTURE_DEADLINE_RESERVE_MS) : 0;
     const scrollSelection = eligibility
       ? { version: 1, before: {}, after: { reason: "not_requested" } } : null;
+    function readNotificationTiming() {
+      const state = payload.tabAcquisition?.notificationTiming;
+      if (source !== "instagram" || !firstInstagram || !state || scrollSelection.notificationTiming) return;
+      let summary;
+      try {
+        if (state === "bound") summary = strategy.notificationTiming?.(payload.diagnosticAttempt);
+      } catch { /* A failed diagnostic cannot change the action or the capture. */ }
+      scrollSelection.notificationTiming = summary ?? { version: 1, status: "unavailable" };
+    }
     const markProbe = probe => { probe.atMs = Math.round(performance.now() - startedAt); };
     let initialFeed;
     function selectInternalFeed(probe) {
@@ -851,6 +860,7 @@
           const { before, after } = scrollSelection;
           const notification = firstInstagram && before.reason === "dialog" &&
             before.dialogDiagnostic?.category === "notifications";
+          if (notification) readNotificationTiming();
           if (firstInstagram) {
             const visibility = strategy.finishNotificationObservation?.(
               payload.instagramCommandStartMs, sourceFreshness.probeCount, notification);
@@ -1156,6 +1166,9 @@
         blockIdentity, recovery?.history);
     }
     const finalScrollY = Math.round(readScrollPosition(scrollContext).y);
+    // Also cover a dialog detected only by the final scroll guard, including
+    // the normal, unfocused case where initial selection rejected the surface.
+    readNotificationTiming();
     reportProgress("capture_completed", { source, observedBlockCount });
     return {
       source,

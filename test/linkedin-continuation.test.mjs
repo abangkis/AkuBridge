@@ -630,6 +630,42 @@ test("IG8 reaches Instagram coverage without authorizing a click or a scroll", a
   }
 });
 
+test("IG9 reuses the final notification identity and leaves every click and scroll guard in control", async () => {
+  for (const mode of ["defer", "transparent", "normal", "failed", "unavailable", "disabled"]) {
+    const f = notificationFixture();
+    const state = f.payload.tabAcquisition;
+    if (mode !== "disabled") state.notificationTiming = mode === "unavailable" ? "unavailable" : "bound";
+    if (mode === "normal") state.captureSurface.windowState = "normal";
+    if (mode !== "defer") f.heading.checkVisibility = () => false;
+    f.payload.diagnosticAttempt = "private-attempt";
+    const reads = [];
+    f.context.AkuInstagramNotificationStart = { take(id, locate) {
+      if (mode === "failed") throw Error("Diagnostic unavailable");
+      const result = locate();
+      reads.push([id, result?.dialog === f.dialog, result?.text === f.heading.firstChild]);
+      return { version: 1, status: "observed", promptMs: 76, first: { phase: "after" } };
+    } };
+    const { coverage } = await f.run();
+    const selection = JSON.parse(JSON.stringify(coverage.instagramScrollSelection));
+    if (mode === "disabled") assert.equal(selection.notificationTiming, undefined);
+    else if (mode === "failed" || mode === "unavailable") {
+      assert.deepEqual(selection.notificationTiming, { version: 1, status: "unavailable" });
+    } else {
+      assert.deepEqual(reads, [["private-attempt", true, true]], mode);
+      assert.equal(selection.notificationTiming.first.phase, "after");
+    }
+    assert.doesNotMatch(JSON.stringify(selection), /private-attempt|Not Now|Turn On|https:/);
+    if (mode === "defer") {
+      assert.deepEqual(f.clicks, ["Not Now"]);
+      assert.equal(selection.notificationPrompt, "deferred");
+    } else {
+      assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []], mode);
+      if (mode === "normal") assert.equal(selection.before.reason, "unsafe_surface");
+      else assert.equal(selection.notificationDiagnostic.reason, "not_rendered");
+    }
+  }
+});
+
 test("Instagram never uses earlier visibility to authorize a later click", async () => {
   const f = notificationFixture();
   const adapter = f.context.sourceAdapters.get("instagram");

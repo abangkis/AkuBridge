@@ -148,6 +148,13 @@ const SOURCE_ACCESS = Object.freeze({
     ]),
     scripts: Object.freeze([
       Object.freeze({
+        id: "aku-source-instagram-notification-start",
+        matches: ["https://www.instagram.com/"],
+        js: ["diagnostics/instagram-notification-start.js"],
+        runAt: "document_start",
+        world: "ISOLATED",
+      }),
+      Object.freeze({
         id: "aku-source-instagram-feed",
         matches: ["https://www.instagram.com/*", "https://instagram.com/*"],
         js: [

@@ -53,6 +53,9 @@
     internalFeedScroll,
     deferNotificationPrompt,
     observeNotification(cursor) { notificationSampler?.observe(cursor); },
+    notificationTiming(attempt) {
+      return globalThis.AkuInstagramNotificationStart?.take(attempt, () => identifyNotification(false));
+    },
     finishNotificationObservation(start, probes, notification) {
       return notificationSampler?.finish(start, probes, notification);
     },
@@ -277,12 +280,12 @@
 
   // Shared by blocker diagnostics and read-only freshness sampling. Do not
   // read input values or serialize DOM strings. This never authorizes action.
-  function instagramDialogDiagnostic(dialog, containsMain, onNotificationText, onButton) {
+  function instagramDialogDiagnostic(dialog, containsMain, onNotificationText, onButton, measureBox = true) {
     const unknown = { version: 1, category: "unknown" };
     try {
       const role = dialog.getAttribute("role");
       const active = document.activeElement;
-      const rect = dialog.getBoundingClientRect?.();
+      const rect = measureBox ? dialog.getBoundingClientRect?.() : null;
       const info = {
         ...unknown,
         role: role === "dialog" || role === "alertdialog" ? role : dialog.localName === "dialog" ? "native" : "other",
@@ -349,6 +352,10 @@
   function locateNotification() {
     if (window.location.href !== "https://www.instagram.com/" ||
         document.visibilityState !== "hidden" || document.hasFocus()) return null;
+    return identifyNotification();
+  }
+
+  function identifyNotification(measureBox = true) {
     const dialogs = document.querySelectorAll(dialogSelector);
     if (dialogs.length !== 1) return null;
     const dialog = dialogs[0];
@@ -359,7 +366,7 @@
     const probe = instagramDialogDiagnostic(dialog, false, node => {
       if (text) duplicate = true;
       text = node;
-    }, node => controls.push(node));
+    }, node => controls.push(node), measureBox);
     if (probe.category !== "notifications" || probe.role !== "dialog" || !probe.ariaModal ||
         probe.limited || !text || duplicate || text.parentElement.closest('button,[role="button"]')) return null;
     return { dialog, text, controls };

@@ -2301,6 +2301,31 @@ function instagramRound(chrome, probe, documentId = () => "stable", policy = "ad
   }, policy);
 }
 
+test("Instagram times only the existing minimize request and confirmed readback on a fresh managed Home", async () => {
+  for (const owner of ["external", "chrome", "already_minimized"]) {
+    const chrome = fakeChrome();
+    if (owner !== "already_minimized") normalFeedWindow(chrome, owner === "chrome");
+    const prepared = await instagramRound(chrome, () => ({ state: "feed_ready", visualHydrationReady: true }));
+    const marks = prepared.instagramWindowTiming(prepared.lease);
+    assert.equal(marks.first.initialState, owner === "already_minimized" ? "unknown" : "normal");
+    assert.equal(!!marks.first.foundMinimizedAt, owner === "already_minimized");
+    assert.equal(marks.moved, undefined);
+    if (owner === "external") {
+      assert.ok(marks.first.requestAt >= marks.startedAt);
+      assert.ok(marks.first.confirmedAt >= marks.first.requestAt);
+    } else {
+      assert.equal(marks.first.requestAt, undefined);
+      assert.equal(marks.first.confirmedAt, undefined);
+    }
+    assert.equal(chrome.windowUpdates.length, Number(owner === "external"));
+    assert.equal(chrome.focusedWindowId, 1);
+    assert.doesNotMatch(JSON.stringify([prepared.lifecycleEvents, await chrome.storage.local.get(CAPTURE_WINDOW_STORAGE_KEY),
+      await chrome.storage.local.get(CAPTURE_SURFACE_LEDGER_STORAGE_KEY)]),
+      /instagramTiming|requestAt|confirmedAt|paintStart/);
+    await createManagedCaptureWindowRuntime(chrome).release("batch");
+  }
+});
+
 test("Instagram observes transient cards only during the pinned paint interval", async () => {
   const chrome = fakeChrome();
   let calls = 0;
@@ -2391,6 +2416,12 @@ for (const initial of ["normal", "minimized"]) {
     assert.equal(diagnostic.recovery.outcome, "moved");
     assert.equal(diagnostic.timeoutMs, 13_500);
     assert.equal(prepared.lease.feedDocumentId, "stable");
+    const { first, moved } = prepared.instagramWindowTiming(prepared.lease);
+    if (initial === "minimized") assert.ok(first.foundMinimizedAt);
+    else assert.equal(first.initialState, "normal");
+    assert.equal(moved.paintEnd - moved.paintStart, 300);
+    assert.ok(moved.requestAt >= moved.paintStart);
+    assert.ok(moved.confirmedAt >= moved.requestAt);
     assert.equal(prepared.structuredFeedFallback, null);
     assert.equal(chrome.createdWindowOptionsList.length, 2);
     assert.equal(chrome.createdWindowOptionsList[1].tabId, prepared.tab.id);

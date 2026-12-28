@@ -395,7 +395,8 @@ test("late or missing popup, stale commands and gaps do not produce a comparison
 
 // Use the real worker -> content message route and recovery clock. Only the
 // browser surface and feed are synthetic. No extra probe or wait is allowed.
-async function recovery({ request = {}, tab = {}, surface = {}, retry = false } = {}) {
+async function recovery({ request = {}, tab = {}, surface = {}, retry = false, recoveryCount = 0 } = {}) {
+  let timing;
   const worker = read("service-worker.js");
   let now = 0, handler, attempts = 0;
   const waits = [], cursors = [];
@@ -427,7 +428,10 @@ async function recovery({ request = {}, tab = {}, surface = {}, retry = false } 
     normalizeSourceTabLifecycle: () => ({}), structuredMediaCollectors: new Map(),
     inspectCaptureSurface: () => ({ available: true, windowState: "minimized", windowFocused: false, ...surface }),
     sourceDefinition: () => ({}),
-    collectFromTabWithDeadline: (id, payload) => ({ ok: true, observation: payload.sourceFreshness }),
+    collectFromTabWithDeadline: (id, payload, prepared) => {
+      timing = [payload.tabAcquisition.notificationTiming, !!prepared];
+      return { ok: true, observation: payload.sourceFreshness };
+    },
     recoverSourceFreshness: options => recoverSourceFreshness({
       ...options, now: () => now, delay: async ms => { waits.push(ms); now += ms; },
     }),
@@ -444,9 +448,20 @@ async function recovery({ request = {}, tab = {}, surface = {}, retry = false } 
     tab: { id: 7 }, ownership: "managed", opened: true, openedTabDisposition: "close_after_session",
     captureVisibilityMode: "managed_window_adaptive", readiness: { state: "feed_ready" },
     activateForRetry: () => false, ...tab,
-  }, 0);
-  return { result, waits, attempts, cursors: JSON.parse(JSON.stringify(cursors)) };
+  }, recoveryCount);
+  return { result, waits, attempts, timing, cursors: JSON.parse(JSON.stringify(cursors)) };
 }
+
+test("IG9 includes normal background Home without enabling the minimized sampler or adding a wait", async () => {
+  const base = await recovery();
+  const normal = await recovery({ surface: { windowState: "normal" } });
+  assert.deepEqual(base.timing, ["unavailable", true]);
+  assert.deepEqual(normal.timing, base.timing);
+  assert.deepEqual(normal.cursors, []);
+  assert.deepEqual(normal.waits, base.waits);
+  assert.deepEqual(normal.result, base.result);
+  assert.deepEqual((await recovery({ recoveryCount: 1 })).timing, [undefined, false]);
+});
 
 test("sampling rides existing freshness messages and preserves the recovery result and deadline", async () => {
   const base = await recovery({ request: { sameTabMutationAllowed: false } });
@@ -468,5 +483,9 @@ test("freshness diagnostics skip readers, other sources, continuations and unsaf
     { request: { sameTabMutationAllowed: false } }, { request: { foregroundAuthorized: true } },
     { tab: { ownership: "shared" } }, { tab: { opened: false } }, { tab: { openedTabDisposition: "preserve" } },
     { surface: { windowFocused: true } }, { surface: { windowState: "normal" } },
-  ]) assert.deepEqual((await recovery(config)).cursors, [], JSON.stringify(config));
+  ]) {
+    const run = await recovery(config);
+    assert.deepEqual(run.cursors, [], JSON.stringify(config));
+    if (config.surface?.windowState !== "normal") assert.deepEqual(run.timing, [undefined, false]);
+  }
 });

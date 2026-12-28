@@ -247,6 +247,57 @@ within a duration band, button labels, hit targets, painted pixels or a
 working scroll. No DOM content, CSS names, raw keyframes or exact effect
 times are exported. No profile authorizes an action.
 
+#### Instagram notification timing (IG9)
+
+Use `coverage.instagramScrollSelection.notificationTiming` to answer whether
+the notification prompt was present in the DOM before, during or after
+minimization. This field is optional. Compare only the first delivery in the
+first adaptive round on a newly opened, managed, unfocused Home tab. An
+unfocused normal window is eligible for timing even if the scroll guard
+rejects it. The IG7 sampler and existing click rules stay unchanged.
+
+The optional Instagram grant registers a top-frame, isolated-world script
+for the exact `https://www.instagram.com/` Home URL at `document_start`.
+Ownership is unknown this early. The observer sees structural changes on a
+background Home navigation and records no text, layout, CSS or animation
+data. It has a 15 s deadline, 256 mutation deliveries, a shared budget of
+4,096 records and changed nodes, and at most 16,384 element checks. Focus,
+navigation or a conflicting modal invalidates the measurement. An idle
+injection cannot reconstruct a missing start.
+
+The worker uses the existing capture progress binding to supply transient
+clock readings only for a matching tab and window lease. The document must
+have started between window creation and lease binding. A moved feed must
+also retain its pinned document ID. The adapter confirms one exact
+notification prompt in the original dialog on the same attempt. It checks
+the insertion times of the surviving text node and its ancestors so a
+late prompt does not inherit the timestamp of an empty shell. The probe
+adds no tab messages, window actions, rendering requests or waits to capture.
+
+| Field when `status=observed` | Interpretation |
+| --- | --- |
+| `startMs`, `dialogMs`, `promptMs` | Observer start, first matching dialog and first observation of the surviving prompt, relative to the original window creation call. |
+| `documentHidden` | Document visibility at the prompt sample. A hidden document alone cannot establish a minimized window. |
+| `first`, optional `moved` | Original and reparented windows are compared separately against the same prompt. |
+| `phase` | `before` precedes the explicit minimize request. `during` includes either millisecond boundary through the first verified minimized, unfocused readback. `after` follows that readback. |
+| `requestMs`, `confirmedMs` | Offsets for the existing window update and verified readback. The actual transition lies somewhere within the interval. |
+| `fromRequestMs`, `fromConfirmationMs` | Signed prompt offsets. Negative values mean the prompt was observed earlier. |
+| `already_minimized`, `not_requested`, `unverified` | No dated transition. Creation asked for a minimized window. It was already minimized, there was no separate update, or the request lacked reliable confirmation. Optional `seenMinimizedMs` dates a readback only. |
+| `moved.paint` | Position of the prompt relative to the nominal 300 ms paint allowance when requested. This does not prove rendering occurred. |
+
+Other statuses carry no timings. Keep missing or inconclusive observations
+separate from confirmed ones. `not_observed` means no matching modal was
+observed by the cutoff. `unconfirmed`, `ambiguous`, `dialog_changed` and
+`text_changed` indicate uncertain identity. Document, clock, lifecycle,
+resource and delivery failures also produce status-only results.
+
+For a live comparison with v224, group by initial window state, explicit
+minimize and move. Compare the IG7 obstruction and IG8 animation fields
+alongside timing. A mutation callback dates detection. It cannot establish
+the exact insertion time, visibility to a user or a safe click. Do not infer
+the transition from a later lifecycle event or change the capture allowance
+from this evidence alone.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1

@@ -18,7 +18,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function fixture(diagnostics = () => new Promise(() => {}), coordinator = { run: operation => operation() }) {
+function fixture(diagnostics = () => new Promise(() => {}), coordinator = { run: operation => operation() }, timing) {
   const capture = deferred(), timers = new Map(), requests = [];
   let now = 0, nextId = 0;
   const context = vm.createContext({
@@ -48,12 +48,19 @@ function fixture(diagnostics = () => new Promise(() => {}), coordinator = { run:
   });
   vm.runInContext(deadline, context);
   const result = { state: "pending" };
-  context.collectFromTabWithDeadline(42, { captureTimeoutMs: 10_000, source: "instagram" }).then(
+  if (timing) {
+    context.AkuInstagramNotificationStart = timing.observer;
+    context.chrome.scripting.executeScript = timing.inject;
+  }
+  context.collectFromTabWithDeadline(42, { captureTimeoutMs: 10_000, source: "instagram",
+    ...(timing && { tabAcquisition: { notificationTiming: "unavailable" } }),
+  }, timing?.prepared).then(
     value => Object.assign(result, { state: "fulfilled", value }),
     error => Object.assign(result, { state: "rejected", error }),
   );
   return {
     capture, requests, result, timers,
+    payload: () => context.capturePayload,
     push(stage, sequence = 1) {
       return context.captureDiagnostics.receive({ schemaVersion: 1, attemptId: context.capturePayload.diagnosticAttempt,
         sequence, progress: { stage, source: "instagram" } },
@@ -77,6 +84,46 @@ function fixture(diagnostics = () => new Promise(() => {}), coordinator = { run:
     },
   };
 }
+
+test("IG9 uses only the existing top-frame binding and never sends clock marks in the capture payload", async () => {
+  for (const scenario of ["direct", "pinned", "changed", "no_ack", "no_start", "no_marks", "bad_tab", "bad_frame", "bad_id"]) {
+    const marks = { startedAt: Date.now(), first: { initialState: "normal" } };
+    let injections = 0, bound;
+    const prepared = {
+      lease: { tabId: scenario === "bad_tab" ? 43 : 42, ...(scenario !== "direct" && { feedDocumentId: "doc-fixture" }) },
+      instagramWindowTiming(lease) {
+        if (scenario === "no_marks") throw Error("No timing");
+        return lease === this.lease ? marks : null;
+      },
+    };
+    const f = fixture(undefined, undefined, {
+      prepared,
+      observer: scenario === "no_start" ? null : { bind(id, data) {
+        bound = [id, data];
+        return scenario !== "no_ack";
+      } },
+      inject: async ({ target, func, args = [] }) => {
+        injections++;
+        if (target.tabId !== 42) throw Error("Wrong target");
+        return [{ result: func(...args), frameId: scenario === "bad_frame" ? 5 : 0,
+          documentId: scenario === "bad_id" ? "" : scenario === "changed" ? "different" : "doc-fixture" }];
+      },
+    });
+    await f.advance(1);
+    assert.equal(injections, 1);
+    assert.equal(f.payload().tabAcquisition.notificationTiming,
+      ["direct", "pinned"].includes(scenario) ? "bound" : "unavailable", scenario);
+    assert.doesNotMatch(JSON.stringify(f.payload()), /startedAt|initialState|documentId|doc-fixture/);
+    if (scenario === "direct") assert.deepEqual(bound, [f.payload().diagnosticAttempt, marks]);
+    if (scenario === "bad_tab") assert.equal(bound, undefined);
+    if (scenario === "no_marks") assert.equal(f.push("extracting_block"), true);
+    assert.equal(f.requests.length, 0);
+    f.capture.resolve({ ok: true });
+    await f.advance(0);
+    assert.equal(f.result.state, "fulfilled");
+    assert.equal(f.timers.size, 0);
+  }
+});
 
 test("silent capture and diagnostics still fail at the capture response deadline", async () => {
   const f = fixture();

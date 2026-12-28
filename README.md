@@ -57,6 +57,13 @@ For a notification blocker, inspect the optional
 to distinguish a skipped action, a failed control check and an unsuccessful
 click. Older `unverified` records cannot establish which check failed.
 
+For the first capture of a newly opened adaptive Instagram Home feed,
+[`notificationTiming`](docs/discovery-pilot.md#instagram-notification-timing-ig9)
+compares the first observed dialog and prompt with existing minimize calls
+and readbacks. The passive probe runs in the isolated world and exports
+only relative timing and categories. It cannot establish a painted frame
+or authorize dismissal.
+
 ### Instagram article matching in v214
 
 Partial Home recovery checks that the byline and post media belong to the
