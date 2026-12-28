@@ -103,6 +103,35 @@ was observed later. It cannot identify the original rejection.
   `verifyReason` or `errorPhase`, and `restored`. Attribute fresh identities
   and selections to the earliest snapshot containing their evidence keys.
 
+### Instagram notification diagnostics
+
+For the first managed Home snapshot, inspect
+`coverage.instagramScrollSelection.notificationDiagnostic`. In a multi-round
+run use the first round's coverage. The existing `notificationPrompt` outcome
+is unchanged. An absent diagnostic means unknown. v219 and earlier cannot
+distinguish the causes of `unverified`.
+
+Version 1 records one terminal `phase`, a `reason` and `clickAttempted`.
+An attempt means the adapter reached the click call. It does not prove
+dispatch, dismissal or scrolling. The report contains only fixed codes
+and a boolean. It never includes DOM text, accessible names, identifiers,
+URLs, coordinates or exception messages.
+
+| Phase | What to check |
+| --- | --- |
+| `eligibility` | No action ran. Check quota, time, focus and permission to mutate this capture tab. |
+| `context`, `before_click` | Inspect `context` for a lost tab, route, surface, focus, feed or cancelled operation. The button may also be detached or the time remaining insufficient. |
+| `dialog` | Compare the original `before.dialogDiagnostic` with the current dialog count, ownership and prompt checks. For `protected_content`, `protectedKind` identifies a link, form, frame, feed or another interactive element. |
+| `prompt` | Check for missing, duplicate, hidden or nested text, or a traversal limit. |
+| `controls` | Two controls can include a role-only button. `non_native_button` means a control was not an HTML button. Form ownership, disabled or bound controls and rendering have separate reasons. |
+| `labels` | For `pair_unverified`, inspect `deferLabel` and `enableLabel`. Only failed matches are reported. Values are `unrecognized`, `text_mismatch`, `aria_mismatch` or `indirect_label`. |
+| `hit_test` | Distinguish empty bounds, no target and an occluded center point. |
+| `click`, `settle` | An operation failed, the context changed, a dialog still blocks the feed, or the guard cleared. Check `after.reason`, verified steps and restoration separately. |
+
+`operation_failed` identifies an exception in the recorded phase. Never
+retry a click from this evidence. A later capture must independently
+verify its own window, document, prompt, controls and budget.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1

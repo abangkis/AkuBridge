@@ -388,76 +388,141 @@
 
   // A diagnostic match alone never authorizes a click. Require a visible,
   // standalone prompt and both native controls, in the same language.
-  function notificationDeferralButton(dialog) {
+  // The target stays local. Only fixed codes from the existing checks reach
+  // coverage, including when a DOM read throws partway through verification.
+  function notificationDeferralButton(dialog, trace) {
+    const reject = reason => {
+      trace.reason = reason;
+      return null;
+    };
     const probe = instagramDialogDiagnostic(dialog, false);
     const label = dialog.getAttribute("aria-label");
-    if (probe.category !== "notifications" || probe.limited || probe.buttons !== 2 ||
-        (label && instagramDialogCategory(label, true) !== "notifications") ||
-        probe.role !== "dialog" || !probe.ariaModal || probe.box !== "in_view" ||
-        dialog.querySelector('form,input,textarea,select,a,iframe,article,main,[contenteditable],[role="textbox"],[role="link"]')) return null;
+    if (probe.basis === "unavailable") return reject("probe_failed");
+    if (probe.limited) return reject("probe_limit");
+    if (probe.category !== "notifications") return reject("category_changed");
+    if (probe.buttons !== 2) return reject("button_count");
+    if (label && instagramDialogCategory(label, true) !== "notifications") return reject("dialog_label");
+    if (probe.role !== "dialog") return reject("dialog_role");
+    if (!probe.ariaModal) return reject("not_modal");
+    if (probe.box !== "in_view") return reject("outside_viewport");
+    const protectedNode = dialog.querySelector('form,input,textarea,select,a,iframe,article,main,[contenteditable],[role="textbox"],[role="link"]');
+    if (protectedNode) {
+      // Report only a coarse category. Never save a DOM attribute or href.
+      switch (protectedNode.localName) {
+        case "a": trace.protectedKind = "link"; break;
+        case "form": trace.protectedKind = "form"; break;
+        case "iframe": trace.protectedKind = "frame"; break;
+        case "article": case "main": trace.protectedKind = "feed"; break;
+        default: trace.protectedKind = "interactive";
+      }
+      return reject("protected_content");
+    }
     const rendered = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-    if (!rendered(dialog)) return null;
+    if (!rendered(dialog)) return reject("not_rendered");
+    trace.phase = "prompt";
     const walker = document.createTreeWalker(dialog);
     let language;
     let visited = 0;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (++visited > 160) return null;
+      if (++visited > 160) return reject("walk_limit");
       if (node.nodeType !== 3) continue;
       if (instagramDialogCategory(node.data) !== "notifications") continue;
       const parent = node.parentElement;
-      if (language || parent.closest('button,[role="button"],[aria-hidden="true"],[hidden],[inert]') ||
-          !rendered(parent) || !parent.getClientRects().length) return null;
+      if (language) return reject("multiple_prompts");
+      if (parent.closest('button,[role="button"],[aria-hidden="true"],[hidden],[inert]')) return reject("not_standalone");
+      if (!rendered(parent) || !parent.getClientRects().length) return reject("not_rendered");
       language = /^(turn|get)\s/i.test(node.data.trim()) ? "en" : "id";
     }
-    if (!language) return null;
+    if (!language) return reject("prompt_missing");
+    trace.phase = "controls";
     const buttons = [...dialog.querySelectorAll('button,[role="button"]')];
-    if (buttons.length !== 2 || buttons.some(b => b.localName !== "button" || b.form ||
-        b.matches(':disabled,[form],[formaction],[popovertarget],[commandfor]') ||
-        b.closest('[inert],[hidden],[aria-disabled="true"],[aria-hidden="true"]') || !rendered(b))) return null;
+    if (buttons.length !== 2) return reject("button_count");
+    for (const b of buttons) {
+      if (b.localName !== "button") return reject("non_native_button");
+      if (b.form) return reject("form_owner");
+      if (b.matches(':disabled,[form],[formaction],[popovertarget],[commandfor]')) return reject("disabled_or_bound");
+      if (b.closest('[inert],[hidden],[aria-disabled="true"],[aria-hidden="true"]')) return reject("inactive");
+      if (!rendered(b)) return reject("not_rendered");
+    }
+    trace.phase = "labels";
     const normalize = text => text.trim().replace(/\s+/g, " ").toLowerCase();
     const actions = language === "en"
       ? [/^not now$/, /^turn on(?: notifications)?$/]
       : [/^(?:lain kali|nanti saja|jangan sekarang)$/, /^(?:aktifkan|nyalakan)(?: notifikasi)?$/];
-    const [later, enable] = actions.map(pattern => buttons.find(b =>
-      pattern.test(normalize(b.innerText)) && normalize(b.textContent) === normalize(b.innerText) &&
-      (!b.hasAttribute("aria-label") || normalize(b.getAttribute("aria-label")) === normalize(b.innerText)) &&
-      !b.hasAttribute("aria-labelledby")));
-    if (!later || !enable) return null;
+    const [later, enable] = actions.map((pattern, index) => {
+      let mismatch = "unrecognized";
+      const match = buttons.find(b => {
+        if (!pattern.test(normalize(b.innerText))) return false;
+        if (normalize(b.textContent) !== normalize(b.innerText)) mismatch = "text_mismatch";
+        else if (b.hasAttribute("aria-label") && normalize(b.getAttribute("aria-label")) !== normalize(b.innerText)) {
+          mismatch = "aria_mismatch";
+        } else if (b.hasAttribute("aria-labelledby")) mismatch = "indirect_label";
+        else return true;
+        return false;
+      });
+      if (!match) trace[index === 0 ? "deferLabel" : "enableLabel"] = mismatch;
+      return match;
+    });
+    if (!later || !enable) return reject("pair_unverified");
+    trace.phase = "hit_test";
     const rect = later.getBoundingClientRect();
     const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return rect.width > 0 && rect.height > 0 && later.contains(hit) ? later : null;
+    if (!(rect.width > 0 && rect.height > 0)) return reject("empty_bounds");
+    if (!later.contains(hit)) return reject(hit ? "occluded" : "no_target");
+    return later;
   }
 
-  async function deferNotificationPrompt({ tab, initialFeed, deadline, settleMs, sleep, signal }) {
+  async function deferNotificationPrompt({ tab, initialFeed, deadline, settleMs, sleep, signal, trace = {} }) {
+    Object.assign(trace, { version: 1, phase: "context", clickAttempted: false });
+    function finish(status, reason) {
+      trace.reason = reason;
+      return status;
+    }
     const surface = tab?.captureSurface;
-    const safe = () => !signal?.aborted && window.location.href === "https://www.instagram.com/" &&
-      tab?.captureVisibilityMode === "managed_window_adaptive" && tab.ownership === "managed" &&
-      tab.opened === true && tab.openedTabDisposition === "close_after_session" &&
-      surface?.available === true && surface.windowFocused === false && surface.windowState === "minimized" &&
-      document.visibilityState === "hidden" && !document.hasFocus() &&
-      initialFeed.doc === document.scrollingElement && initialFeed.main.isConnected &&
-      initialFeed.main === document.querySelector("main");
+    function safe() {
+      if (signal?.aborted) trace.context = "aborted";
+      else if (window.location.href !== "https://www.instagram.com/") trace.context = "route_changed";
+      else if (tab?.captureVisibilityMode !== "managed_window_adaptive" || tab.ownership !== "managed" ||
+          tab.opened !== true || tab.openedTabDisposition !== "close_after_session") trace.context = "unmanaged_tab";
+      else if (surface?.available !== true || surface.windowFocused !== false || surface.windowState !== "minimized") {
+        trace.context = "unsafe_surface";
+      } else if (document.visibilityState !== "hidden" || document.hasFocus()) trace.context = "visible_or_focused";
+      else if (initialFeed.doc !== document.scrollingElement || !initialFeed.main.isConnected ||
+          initialFeed.main !== document.querySelector("main")) trace.context = "feed_replaced";
+      else return true;
+      return false;
+    }
     try {
-      if (!safe()) return "context_changed";
+      if (!safe()) return finish("context_changed", "unsafe_context");
+      trace.phase = "dialog";
       const dialogs = document.querySelectorAll(dialogSelector);
       const dialog = dialogs[0];
-      if (dialogs.length !== 1 || !dialog.isConnected || !dialog.contains(document.activeElement) ||
-          dialog.contains(initialFeed.main)) return "unverified";
-      const later = notificationDeferralButton(dialog);
-      if (!later || !later.isConnected || !safe()) return "unverified";
+      if (dialogs.length !== 1) return finish("unverified", dialogs.length ? "multiple_dialogs" : "dialog_missing");
+      if (!dialog.isConnected) return finish("unverified", "detached");
+      if (!dialog.contains(document.activeElement)) return finish("unverified", "focus_outside");
+      if (dialog.contains(initialFeed.main)) return finish("unverified", "encloses_feed");
+      const later = notificationDeferralButton(dialog, trace);
+      if (!later) return "unverified";
+      trace.phase = "before_click";
+      if (!later.isConnected) return finish("unverified", "detached");
+      if (!safe()) return finish("unverified", "unsafe_context");
       const until = Date.now() + 350;
-      if (!(until + settleMs < deadline)) return "budget";
+      if (!(until + settleMs < deadline)) return finish("budget", "insufficient_time");
+      trace.phase = "click";
+      trace.clickAttempted = true;
       later.click();
+      trace.phase = "settle";
       for (let i = 0; i < 7; i++) {
-        if (!safe()) return "context_changed";
-        if (!blocksFeedScroll()) return "deferred";
+        if (!safe()) return finish("context_changed", "unsafe_context");
+        if (!blocksFeedScroll()) return finish("deferred", "cleared");
         const wait = Math.min(50, until - Date.now());
         if (wait <= 0) break;
         await sleep(wait);
       }
-      return safe() && !blocksFeedScroll() ? "deferred" : "still_blocked";
+      if (!safe()) return finish("still_blocked", "unsafe_context");
+      return blocksFeedScroll() ? finish("still_blocked", "dialog_present") : finish("deferred", "cleared");
     } catch {
-      return "unverified";
+      return finish("unverified", "operation_failed");
     }
   }
 

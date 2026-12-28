@@ -52,6 +52,10 @@ scroll root with a matching captured post can advance. A blocked or changed
 context cannot fall back to window scrolling. Inspect
 `instagramScrollSelection.notificationPrompt` alongside the before/after
 probes and verified steps. A deferred prompt alone does not prove feed gain.
+For a notification blocker, inspect the optional
+[`notificationDiagnostic` fields](docs/discovery-pilot.md#instagram-notification-diagnostics)
+to distinguish a skipped action, a failed control check and an unsuccessful
+click. Older `unverified` records cannot establish which check failed.
 
 ### Instagram article matching in v214
 

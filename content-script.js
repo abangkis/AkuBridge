@@ -845,8 +845,9 @@
 
         if (index === 0 && scrollSelection) {
           const { before, after } = scrollSelection;
-          const canDeferPrompt = firstInstagram && before.reason === "dialog" &&
-            before.dialogDiagnostic?.category === "notifications" && before.dialogOwnsFocus &&
+          const notification = firstInstagram && before.reason === "dialog" &&
+            before.dialogDiagnostic?.category === "notifications";
+          const canDeferPrompt = notification && before.dialogOwnsFocus &&
             payload.mode === "catch_up" && payload.acquisitionRound === 1 &&
             payload.captureLeaseId && plan.sameTabMutationAllowed && !payload.foregroundAuthorized &&
             snapshot.blocks.some(block => block.platformId || block.permalink);
@@ -856,10 +857,12 @@
             // Keep snapshot zero even if the prompt cannot be deferred. Never
             // use a successful dismissal as permission to scroll the window.
             if (canDeferPrompt) {
+              const trace = {};
               scrollSelection.notificationPrompt = await strategy.deferNotificationPrompt({
-                tab: payload.tabAcquisition, initialFeed, deadline: instagramDeadline,
+                tab: payload.tabAcquisition, initialFeed, deadline: instagramDeadline, trace,
                 settleMs: plan.scrollSettleMs, sleep: delay, signal: payload.signal,
               });
+              scrollSelection.notificationDiagnostic = trace;
               if (scrollSelection.notificationPrompt !== "deferred") {
                 after.reason = scrollSelection.notificationPrompt === "budget" ? "budget" : "dialog";
                 scrollStopReason = after.reason === "budget" ? "deadline" : "context_changed";
@@ -883,6 +886,13 @@
               scrollSelection.switchedAfterSnapshot = true;
             }
           } else if (!internalFeed) after.reason = "not_retryable";
+          if (notification && !scrollSelection.notificationDiagnostic) {
+            scrollSelection.notificationDiagnostic = {
+              version: 1, phase: "eligibility", clickAttempted: false,
+              reason: after.reason === "quota" || after.reason === "budget" ? after.reason
+                : !before.dialogOwnsFocus ? "focus_outside" : "not_eligible",
+            };
+          }
         }
         if (delivery?.full() || (delivery && Date.now() + plan.scrollSettleMs >= delivery.deadline)) {
           scrollStopReason = "adapter_exhausted";

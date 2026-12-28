@@ -526,6 +526,9 @@ for (const labels of [
     const probe = coverage.instagramScrollSelection;
     assert.equal(probe.before.reason, "dialog");
     assert.equal(probe.notificationPrompt, "deferred");
+    assert.deepEqual({ ...probe.notificationDiagnostic }, {
+      version: 1, phase: "settle", reason: "cleared", clickAttempted: true,
+    });
     assert.equal(probe.after.reason, "selected");
     assert.deepEqual(f.internalWrites, [498.5, 957, 40]);
     assert.equal(coverage.restored, true);
@@ -540,10 +543,130 @@ test("Instagram does not act on unrelated or ambiguous dialogs", async () => {
     { enable: "Delete" }, { enable: "Not Now" }, { later: "Lain kali" },
   ]) {
     const f = notificationFixture(opts);
-    await f.run();
+    const { coverage } = await f.run();
+    if (opts.title) assert.equal(coverage.instagramScrollSelection.notificationDiagnostic, undefined);
     assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
   }
 });
+
+// Every fixture below looks like a notification prompt at snapshot zero.
+// The decision may change when the adapter checks the actual controls.
+const privateDetail = "private @reader https://private.invalid/account";
+const throwPrivate = () => { throw new Error(privateDetail); };
+function afterFirstSnapshot(change) {
+  return f => {
+    const capture = f.context.captureVisibleSnapshot;
+    f.context.captureVisibleSnapshot = async (...args) => {
+      const result = await capture(...args);
+      change(f);
+      return result;
+    };
+  };
+}
+
+for (const [phase, reason, change, fields = {}] of [
+  ["eligibility", "quota", f => { f.payload.adapterDelivery.remainingKeys = 1; }],
+  ["eligibility", "not_eligible", f => { f.payload.sameTabMutationAllowed = false; }],
+  ["eligibility", "focus_outside", f => { f.doc.activeElement = null; }],
+  ["context", "unsafe_context", f => { f.payload.tabAcquisition.captureVisibilityMode = "same_window"; },
+    { context: "unmanaged_tab" }],
+  ["context", "unsafe_context", afterFirstSnapshot(f => { f.payload.tabAcquisition.captureSurface.windowFocused = true; }),
+    { context: "unsafe_surface" }],
+  ["context", "unsafe_context", afterFirstSnapshot(f => { f.main.isConnected = false; }), { context: "feed_replaced" }],
+  ["dialog", "dialog_missing", afterFirstSnapshot(f => mountInstagramDialogs(f))],
+  ["dialog", "multiple_dialogs", f => mountInstagramDialogs(f, f.dialog, instagramDialog())],
+  ["dialog", "focus_outside", afterFirstSnapshot(f => { f.doc.activeElement = f.main; })],
+  ["dialog", "detached", afterFirstSnapshot(f => { f.dialog.isConnected = false; })],
+  ["dialog", "encloses_feed", afterFirstSnapshot(f => { f.dialog.contains = () => true; })],
+  ["dialog", "probe_failed", afterFirstSnapshot(f => { f.dialog.getBoundingClientRect = throwPrivate; })],
+  ["dialog", "probe_limit", afterFirstSnapshot(f => {
+    f.later.nextSibling = dialogNode("p", {}, ...Array.from({ length: 161 }, () => dialogNode("span")));
+  })],
+  ["dialog", "category_changed", afterFirstSnapshot(f => { f.heading.firstChild.data = "Confirm your identity"; })],
+  ["dialog", "button_count", afterFirstSnapshot(f => { f.enable.nextSibling = null; })],
+  ["dialog", "dialog_label", f => {
+    const attr = f.dialog.getAttribute;
+    f.dialog.getAttribute = name => name === "aria-label" ? privateDetail : attr(name);
+  }],
+  ["dialog", "dialog_role", f => {
+    const attr = f.dialog.getAttribute;
+    f.dialog.getAttribute = name => name === "role" ? "alertdialog" : attr(name);
+  }],
+  ["dialog", "not_modal", f => {
+    const attr = f.dialog.getAttribute;
+    f.dialog.getAttribute = name => name === "aria-modal" ? "false" : attr(name);
+  }],
+  ["dialog", "outside_viewport", f => { f.dialog.getBoundingClientRect = () => ({ width: 0, height: 0 }); }],
+  ["dialog", "protected_content", f => { f.dialog.querySelector = () => ({ localName: "a", href: privateDetail }); },
+    { protectedKind: "link" }],
+  ["dialog", "protected_content", f => { f.dialog.querySelector = () => ({ localName: privateDetail }); },
+    { protectedKind: "interactive" }],
+  ["dialog", "not_rendered", f => { f.dialog.checkVisibility = () => false; }],
+  ["dialog", "operation_failed", f => { f.dialog.checkVisibility = throwPrivate; }],
+  ["prompt", "not_standalone", f => { f.heading.closest = () => f.enable; }],
+  ["prompt", "not_rendered", f => { f.heading.getClientRects = () => []; }],
+  ["prompt", "prompt_missing", f => { f.doc.createTreeWalker = () => ({ nextNode: () => null }); }],
+  ["prompt", "multiple_prompts", f => {
+    f.doc.createTreeWalker = () => ({ nextNode: () => f.heading.firstChild });
+  }],
+  ["prompt", "walk_limit", f => {
+    let reads = 0;
+    f.doc.createTreeWalker = () => ({ nextNode: () => ++reads <= 161 ? f.heading : throwPrivate() });
+  }],
+  ["controls", "button_count", f => { f.dialog.querySelectorAll = () => [f.later]; }],
+  ["controls", "non_native_button", f => {
+    f.later.localName = "div";
+    f.later.getAttribute = name => name === "role" ? "button" : null;
+  }],
+  ["controls", "form_owner", f => { f.enable.form = {}; }],
+  ["controls", "disabled_or_bound", f => { f.later.matches = () => true; }],
+  ["controls", "inactive", f => { f.enable.closest = () => ({}); }],
+  ["controls", "not_rendered", f => { f.later.checkVisibility = () => false; }],
+  ["labels", "operation_failed", f => { Object.defineProperty(f.later, "innerText", { get: throwPrivate }); }],
+  ["labels", "pair_unverified", f => { f.later.innerText = privateDetail; }, { deferLabel: "unrecognized" }],
+  ["labels", "pair_unverified", f => { f.enable.textContent = privateDetail; }, { enableLabel: "text_mismatch" }],
+  ["labels", "pair_unverified", f => {
+    f.later.hasAttribute = key => key === "aria-label";
+    f.later.getAttribute = key => key === "aria-label" ? privateDetail : null;
+    f.enable.hasAttribute = key => key === "aria-labelledby";
+  }, { deferLabel: "aria_mismatch", enableLabel: "indirect_label" }],
+  ["hit_test", "empty_bounds", f => { f.later.getBoundingClientRect = () => ({ width: 0, height: 0 }); }],
+  ["hit_test", "no_target", f => { f.doc.elementFromPoint = () => null; }],
+  ["hit_test", "occluded", f => { f.doc.elementFromPoint = () => f.enable; }],
+  ["hit_test", "operation_failed", f => { f.doc.elementFromPoint = throwPrivate; }],
+  ["before_click", "detached", f => { f.later.isConnected = false; }],
+  ["before_click", "unsafe_context", f => {
+    f.doc.elementFromPoint = () => { f.doc.hasFocus = () => true; return f.later; };
+  }, { context: "visible_or_focused" }],
+  ["before_click", "insufficient_time", f => { f.payload.adapterDelivery.expiresAtMs = 1450; }],
+  ["click", "operation_failed", f => { f.later.onClick = throwPrivate; }],
+  ["settle", "operation_failed", f => { f.later.onClick = () => {}; f.context.delay = throwPrivate; }],
+  ["settle", "unsafe_context", f => { f.later.onClick = () => { f.doc.hasFocus = () => true; }; },
+    { context: "visible_or_focused" }],
+  ["settle", "unsafe_context", f => { f.later.onClick = () => f.setURL("https://www.instagram.com/direct/"); },
+    { context: "route_changed" }],
+  ["settle", "dialog_present", f => { f.later.onClick = () => {}; }],
+]) {
+  test("Instagram reports " + [phase, reason, ...Object.values(fields)].join("/") + " without page data", async () => {
+    const f = notificationFixture();
+    change(f);
+    const { coverage, snapshots } = await f.run();
+    const selection = coverage.instagramScrollSelection;
+    const clickAttempted = phase === "click" || phase === "settle";
+    const wire = JSON.parse(JSON.stringify(selection));
+    assert.deepEqual(wire.notificationDiagnostic, { version: 1, phase, reason, clickAttempted, ...fields });
+    assert.ok(JSON.stringify(wire.notificationDiagnostic).length <= 160);
+    assert.doesNotMatch(JSON.stringify(selection), /private|reader|https:|Not Now|Turn On|Aktifkan/i);
+    assert.deepEqual(f.clicks, clickAttempted ? ["Not Now"] : []);
+    assert.deepEqual([f.internalWrites, f.writes], [[], []]);
+    assert.ok(snapshots[0].blocks.length);
+    if (phase === "eligibility") assert.equal(selection.notificationPrompt, undefined);
+    else if (reason === "insufficient_time") assert.equal(selection.notificationPrompt, "budget");
+    else if (reason === "dialog_present") assert.equal(selection.notificationPrompt, "still_blocked");
+    else if (reason === "unsafe_context" && phase !== "before_click") assert.equal(selection.notificationPrompt, "context_changed");
+    else assert.equal(selection.notificationPrompt, "unverified");
+  });
+}
 
 for (const [name, change] of [
   ["shared tab", f => { f.payload.tabAcquisition.ownership = "shared"; }],
