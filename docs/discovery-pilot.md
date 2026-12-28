@@ -180,6 +180,36 @@ a moving clock warrants checking which property was animated. A change from
 transparent to rendered provides evidence of a visibility transition. Only
 the existing live checks can authorize deferral. Never retry using this report.
 
+#### Transparent ancestor clocks (IG7 passive)
+
+Look under `notificationVisibility.rendering` for a complete comparison with
+the same transparent blocker at every matched observation. This field is
+absent on older builds, missing or interrupted comparisons, and when the
+blocker clears or changes depth. Check the probe count, sample count, span
+and final `notificationDiagnostic.obstruction` before comparing runs.
+
+- `depth` uses the same zero-based wrapper path as the obstruction.
+- `documentClock` compares finite `document.timeline.currentTime` values.
+  A missing reading makes the result `unknown` for the entire series.
+- `opacityAnimation=running` requires one direct effect with differing
+  explicit opacity keyframes on that element, the document timeline, a
+  nonzero finite playback rate, and the same running animation and effect
+  objects throughout. Pseudo-elements and effects on other wrappers do not
+  count. A constant or implicit endpoint is `indeterminate`. More than one
+  opacity effect is `multiple`. Other outcomes are `none`, `pending`, `paused`,
+  `inactive`, `zero_rate`, `other_timeline`, `unavailable` and `changed`.
+  Each effect is checked for at most 64 keyframes. Longer lists yield
+  `unavailable`. No keyframe values or animation identifiers are reported.
+- `animationClock` compares that running animation's time independently of
+  the path-wide `clock`. Other states return `unknown`. Both clocks report
+  `moved` for any observed difference and `unchanged` for equal readings.
+
+For a hidden document, a sustained transparent blocker with a running
+opacity effect and both clocks unchanged over a nonzero span matches the
+IG5/IG6 stalled fixture signature. This does not identify a pending frame
+callback, prove causation, or establish that the animation cannot resume.
+The sampler adds no callbacks, timers, probes, focus changes or actions.
+
 `operation_failed` identifies an exception in the recorded phase. Never
 retry a click from this evidence. A later capture must independently
 verify its own window, document, prompt, controls and budget.

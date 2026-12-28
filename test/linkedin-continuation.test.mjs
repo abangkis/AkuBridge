@@ -556,7 +556,12 @@ test("Instagram diagnoses the blocking ancestor and the same popup across freshn
   let now = 0;
   f.context.performance = { now: () => now };
   const box = { opacity: "0", parentElement: f.dialog };
-  const animation = { effect: { target: box }, playState: "running", currentTime: 0 };
+  const timeline = { currentTime: 0 };
+  f.context.document.timeline = timeline;
+  const animation = {
+    effect: { target: box, getKeyframes: () => [{ opacity: "0" }, { opacity: "1" }] },
+    playState: "running", currentTime: 0, timeline, playbackRate: 1,
+  };
   f.heading.parentElement = box;
   f.heading.checkVisibility = () => box.opacity !== "0";
   f.dialog.getAnimations = f.heading.getAnimations = () => [];
@@ -564,7 +569,7 @@ test("Instagram diagnoses the blocking ancestor and the same popup across freshn
   const adapter = f.context.sourceAdapters.get("instagram");
   for (let index = 1; index <= 6; index++) {
     now = (index - 1) * 250;
-    animation.currentTime = now;
+    timeline.currentTime = animation.currentTime = now;
     adapter.observeNotification({ start: 1000, index });
   }
   f.payload.sourceFreshness.probeCount = 6;
@@ -577,6 +582,7 @@ test("Instagram diagnoses the blocking ancestor and the same popup across freshn
   assert.deepEqual(selection.notificationVisibility, {
     version: 1, probes: 6, samples: 7, spanMs: 1250, first: "transparent", last: "transparent",
     comparison: "unchanged", opacity: "unchanged", firstAnimation: "running", lastAnimation: "running", clock: "moved",
+    rendering: { depth: 1, documentClock: "moved", opacityAnimation: "running", animationClock: "moved" },
   });
   assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
   assert.equal(adapter.finishNotificationObservation(1000, 6, true), undefined);

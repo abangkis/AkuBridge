@@ -36,14 +36,87 @@
     }
   }
 
+  // Only classify an explicit opacity change on the transparent element.
+  // Keep keyframe values local to this call. Do not request a rendering frame:
+  // a pending callback can itself affect the clock of a hidden document.
+  function opacitySample(animations, element, timeline) {
+    if (!animations) return { state: "unavailable" };
+    let candidate;
+    for (const animation of animations) {
+      const effect = animation.effect;
+      if (effect?.target !== element || effect.pseudoElement) continue;
+      const frames = effect.getKeyframes();
+      if (frames.length > 64) return { state: "unavailable" };
+      const alpha = frames.filter(frame => Object.hasOwn(frame, "opacity"));
+      if (!alpha.length) continue;
+      if (candidate) return { state: "multiple" };
+      candidate = { animation, effect, varying: alpha.some(frame => frame.opacity !== alpha[0].opacity) };
+    }
+    if (!candidate) return { state: "none" };
+    if (!candidate.varying) return { state: "indeterminate" };
+    const { animation, effect } = candidate;
+    if (!timeline) return { state: "unavailable" };
+    if (animation.timeline !== timeline) return { state: "other_timeline" };
+    if (animation.pending) return { state: "pending" };
+    if (animation.playState !== "running") {
+      return { state: animation.playState === "paused" ? "paused" : "inactive" };
+    }
+    const { playbackRate, currentTime } = animation;
+    if (!Number.isFinite(playbackRate) || !Number.isFinite(currentTime)) return { state: "unavailable" };
+    if (playbackRate === 0) return { state: "zero_rate" };
+    return { state: "running", animation, effect, time: currentTime };
+  }
+
+  // Narrower than the path-wide clock. Require the same obstruction for
+  // the full series and never infer a stall across an observation gap.
+  function observeRendering(run, blocker, element, animations) {
+    if (!run.count && blocker?.reason === "transparent") {
+      run.rendering = { depth: blocker.depth };
+    }
+    const record = run.rendering;
+    if (!record) return;
+    if (blocker?.reason !== "transparent" || blocker.depth !== record.depth) {
+      run.rendering = undefined;
+      return;
+    }
+    let timeline, time;
+    try {
+      timeline = document.timeline;
+      time = timeline.currentTime;
+    } catch { /* Missing document time is not evidence of a stopped clock. */ }
+    if (!Number.isFinite(time)) record.documentClock = "unknown";
+    else if (!run.count) record.documentClock = "unchanged";
+    else if (record.documentClock === "unchanged" && record.time !== time) record.documentClock = "moved";
+    record.time = time;
+
+    let sample;
+    try { sample = opacitySample(animations, element, timeline); }
+    catch { sample = { state: "unavailable" }; }
+    if (!run.count) {
+      record.state = sample.state;
+      if (sample.state === "running") {
+        record.identity = new WeakSet([sample.animation, sample.effect]);
+        record.animationTime = sample.time;
+        record.animationClock = "unchanged";
+      }
+    } else if (record.state !== sample.state || (record.state === "running" &&
+        (!record.identity.has(sample.animation) || !record.identity.has(sample.effect)))) {
+      record.state = "changed";
+    } else if (record.state === "running" && record.animationTime !== sample.time) {
+      record.animationClock = "moved";
+    }
+  }
+
   // Compare only the same animation on the same wrapper, never a spinner
   // elsewhere in the modal. A moving clock does not prove an opacity change.
-  function animationSample(path, previous) {
+  function animationSample(path, previous, blocker) {
     const clocks = new WeakMap();
+    let blockerAnimations;
     let state = "none", progress = false, comparable = false;
     for (const [depth, el] of path.entries()) {
       const animations = el.getAnimations?.();
       if (!animations || animations.length > 8) return { state: "unavailable" };
+      if (depth === blocker?.depth) blockerAnimations = animations;
       for (const animation of animations) {
         if (animation.effect?.target !== el || animation.effect.pseudoElement) continue;
         const time = animation.currentTime;
@@ -60,7 +133,7 @@
         state = state === "none" || state === next ? next : "mixed";
       }
     }
-    return { clocks, state, progress, comparable };
+    return { clocks, state, progress, comparable, blockerAnimations };
   }
 
   function createSampler(locate, visibilityFailure) {
@@ -87,8 +160,9 @@
       }
       const time = performance.now();
       let motion;
-      try { motion = animationSample(path, run.clocks); }
+      try { motion = animationSample(path, run.clocks, blocker); }
       catch { motion = { state: "unavailable" }; }
+      observeRendering(run, blocker, path[blocker?.depth], motion.blockerAnimations);
       run.clocks = motion.clocks;
       run.progress ||= motion.progress;
       run.comparable ||= motion.comparable;
@@ -130,6 +204,13 @@
       if (run.incomplete || run.probes !== probes) return { ...summary, comparison: "incomplete" };
       if (run.interrupted) return { ...summary, comparison: "interrupted" };
       if (run.count < 2) return { ...summary, comparison: "insufficient" };
+      const recording = run.rendering;
+      if (recording) {
+        summary.rendering = {
+          depth: recording.depth, documentClock: recording.documentClock, opacityAnimation: recording.state,
+          animationClock: recording.state === "running" ? recording.animationClock : "unknown",
+        };
+      }
       return {
         ...summary, spanMs: run.spanMs, first: run.first, last: run.last,
         comparison: run.changed || run.increased || run.decreased ? "changed" : "unchanged",

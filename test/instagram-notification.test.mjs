@@ -10,7 +10,9 @@ const privateText = "private @example https://example.invalid/";
 
 function fixture() {
   let time = 0;
+  const timeline = { currentTime: 12345 };
   const context = vm.createContext({
+    document: { timeline },
     performance: { now: () => time },
     getComputedStyle(el) {
       if (el.fail) throw Error(privateText);
@@ -27,17 +29,113 @@ function fixture() {
   const sampler = api.createSampler(() => target.missing ? null : target, () => null);
   let index = 0;
   return {
-    target, outer, inner, effect, wrap, sampler,
+    target, outer, inner, effect, wrap, sampler, timeline,
     obstruction: () => api.obstruction(target.text, dialog),
     sample() { sampler.observe({ start: 1, index: ++index }); time += 250; },
     finish() {
       const json = JSON.stringify(sampler.finish(1, index, true));
       assert.doesNotMatch(json, /private|example|https|currentTime|parentElement|target/);
-      assert.ok(json.length < 300);
+      assert.ok(json.length < 430);
       return JSON.parse(json);
     },
   };
 }
+
+function transparent() {
+  const f = fixture();
+  f.outer.style.opacity = "0";
+  f.effect.timeline = f.timeline;
+  f.effect.playbackRate = 1;
+  f.effect.effect.getKeyframes = () => [{ opacity: "0", transform: privateText }, { opacity: "1" }];
+  return f;
+}
+
+test("IG7 separates a stalled opacity effect from moving animations on the path", () => {
+  const f = transparent();
+  let reads = 0;
+  const spinner = { effect: { target: f.outer, getKeyframes: () => [{ transform: privateText }] },
+    currentTime: 0, playState: "running" };
+  f.outer.getAnimations = () => { reads++; return [spinner, f.effect]; };
+  for (let i = 0; i < 6; i++) {
+    spinner.currentTime += 250;
+    f.sample();
+  }
+  const report = f.finish();
+  assert.equal(reads, 7);
+  assert.equal(report.clock, "moved");
+  assert.deepEqual(report.rendering, {
+    depth: 1, documentClock: "unchanged", opacityAnimation: "running", animationClock: "unchanged",
+  });
+});
+
+test("IG7 compares every interval and never converts a missing document clock to unchanged", () => {
+  for (const [doc, animation, docClock, animationClock] of [
+    [12346, 0, "moved", "unchanged"], [12345, 9, "unchanged", "moved"], [null, 0, "unknown", "unchanged"],
+  ]) {
+    const f = transparent();
+    f.sample();
+    f.timeline.currentTime = doc;
+    f.effect.currentTime = animation;
+    f.sample();
+    f.timeline.currentTime = 12345;
+    f.effect.currentTime = 0;
+    assert.deepEqual(f.finish().rendering, {
+      depth: 1, documentClock: docClock, opacityAnimation: "running", animationClock,
+    });
+  }
+});
+
+for (const [name, configure, status] of [
+  ["other property", f => { f.effect.effect.getKeyframes = () => [{ transform: privateText }]; }, "none"],
+  ["another wrapper", f => {
+    f.outer.getAnimations = () => [];
+    f.effect.effect.target = f.inner;
+    f.inner.getAnimations = () => [f.effect];
+  }, "none"],
+  ["pseudo element", f => { f.effect.effect.pseudoElement = "::before"; }, "none"],
+  ["ambiguous", f => { f.outer.getAnimations = () => [f.effect, { ...f.effect }]; }, "multiple"],
+  ["constant opacity", f => { f.effect.effect.getKeyframes = () => [{ opacity: "0" }, { opacity: "0" }]; }, "indeterminate"],
+  ["zero playback", f => { f.effect.playbackRate = 0; }, "zero_rate"],
+  ["unresolved time", f => { f.effect.currentTime = null; }, "unavailable"],
+  ["pending", f => { f.effect.pending = true; }, "pending"],
+  ["paused", f => { f.effect.playState = "paused"; }, "paused"],
+  ["finished", f => { f.effect.playState = "finished"; }, "inactive"],
+  ["different timeline", f => { f.effect.timeline = {}; }, "other_timeline"],
+  ["keyframe error", f => { f.effect.effect.getKeyframes = () => { throw Error(privateText); }; }, "unavailable"],
+  ["over limit", f => { f.effect.effect.getKeyframes = () => Array(65).fill({}); }, "unavailable"],
+]) {
+  test("IG7 avoids a false stall for " + name, () => {
+    const f = transparent();
+    configure(f);
+    f.sample();
+    const report = f.finish();
+    assert.equal(report.comparison, "unchanged");
+    assert.deepEqual(report.rendering, {
+      depth: 1, documentClock: "unchanged", opacityAnimation: status, animationClock: "unknown",
+    });
+  });
+}
+
+test("IG7 rejects replacement, temporary pauses and changes of the transparent ancestor", () => {
+  for (const change of [
+    f => { f.outer.getAnimations = () => [{ ...f.effect }]; },
+    f => { f.effect.effect = { ...f.effect.effect }; },
+    f => { f.effect.playbackRate = 0; f.sample(); f.effect.playbackRate = 1; },
+  ]) {
+    const f = transparent();
+    f.sample();
+    change(f);
+    assert.deepEqual(f.finish().rendering, {
+      depth: 1, documentClock: "unchanged", opacityAnimation: "changed", animationClock: "unknown",
+    });
+  }
+  const f = transparent();
+  f.sample();
+  f.inner.style.opacity = "0";
+  f.sample();
+  f.inner.style.opacity = "1";
+  assert.equal(f.finish().rendering, undefined);
+});
 
 test("diagnosis stays between prompt and dialog and stops at a bounded depth", () => {
   const f = fixture();
@@ -65,6 +163,7 @@ test("the same animation can move while opacity rises and falls", () => {
   assert.equal(report.first, "transparent");
   assert.equal(report.last, "rendered");
   assert.equal(report.opacity, "varied");
+  assert.equal(report.rendering, undefined);
   assert.equal(report.clock, "moved");
 });
 
