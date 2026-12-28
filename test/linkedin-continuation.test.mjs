@@ -588,6 +588,48 @@ test("Instagram diagnoses the blocking ancestor and the same popup across freshn
   assert.equal(adapter.finishNotificationObservation(1000, 6, true), undefined);
 });
 
+test("IG8 reaches Instagram coverage without authorizing a click or a scroll", async () => {
+  for (const replace of [false, true]) {
+    const f = notificationFixture();
+    let now = 0;
+    f.context.performance = { now: () => now };
+    const timeline = f.doc.timeline = { currentTime: 15 };
+    const box = { opacity: "0", parentElement: f.dialog, contains: b => b.localName === "button" };
+    f.context.CSSAnimation = class {};
+    const animation = Object.assign(new f.context.CSSAnimation(), {
+      timeline, playState: "running", playbackRate: 1, currentTime: 10,
+      effect: {
+        target: box,
+        getKeyframes: () => [{ opacity: "0", computedOffset: 0 }, { opacity: "1", computedOffset: 1 }],
+        getComputedTiming: () => ({ duration: 240, delay: 0, endDelay: 0, iterations: 1, iterationStart: 0,
+          direction: "normal", fill: "both" }),
+      },
+    });
+    f.heading.parentElement = box;
+    f.heading.checkVisibility = () => false;
+    f.dialog.getAnimations = f.heading.getAnimations = () => [];
+    box.getAnimations = () => [animation];
+    const adapter = f.context.sourceAdapters.get("instagram");
+    for (let index = 1; index <= 6; index++) {
+      if (index === 4 && replace) f.enable.nextSibling = { ...f.later };
+      now = (index - 1) * 250;
+      adapter.observeNotification({ start: 1000, index });
+    }
+    f.payload.sourceFreshness.probeCount = 6;
+    const { coverage } = await f.run();
+    const selection = JSON.parse(JSON.stringify(coverage.instagramScrollSelection));
+    const { profile } = selection.notificationVisibility.rendering;
+    assert.equal(profile.kind, "css_animation");
+    assert.equal(profile.shape, "match");
+    assert.equal(profile.controls, replace ? "changed" : "inside");
+    assert.deepEqual(selection.notificationDiagnostic, {
+      version: 1, phase: "prompt", reason: "not_rendered", clickAttempted: false,
+      obstruction: { reason: "transparent", depth: 1 },
+    });
+    assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+  }
+});
+
 test("Instagram never uses earlier visibility to authorize a later click", async () => {
   const f = notificationFixture();
   const adapter = f.context.sourceAdapters.get("instagram");

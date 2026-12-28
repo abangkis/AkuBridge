@@ -7,11 +7,15 @@ import { recoverSourceFreshness } from "../source-freshness-recovery.js";
 const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
 const script = read("diagnostics/instagram-notification.js");
 const privateText = "private @example https://example.invalid/";
+class Animation {}
+class CSSAnimation extends Animation {}
+class CSSTransition extends Animation {}
 
 function fixture() {
   let time = 0;
   const timeline = { currentTime: 12345 };
   const context = vm.createContext({
+    Animation, CSSAnimation, CSSTransition,
     document: { timeline },
     performance: { now: () => time },
     getComputedStyle(el) {
@@ -35,8 +39,14 @@ function fixture() {
     finish() {
       const json = JSON.stringify(sampler.finish(1, index, true));
       assert.doesNotMatch(json, /private|example|https|currentTime|parentElement|target/);
-      assert.ok(json.length < 430);
-      return JSON.parse(json);
+      const result = JSON.parse(json);
+      const legacy = JSON.parse(json);
+      if (legacy.rendering?.profile) {
+        assert.ok(JSON.stringify(legacy.rendering.profile).length <= 320);
+        delete legacy.rendering.profile;
+      }
+      assert.ok(JSON.stringify(legacy).length < 430);
+      return result;
     },
   };
 }
@@ -49,6 +59,151 @@ function transparent() {
   f.effect.effect.getKeyframes = () => [{ opacity: "0", transform: privateText }, { opacity: "1" }];
   return f;
 }
+
+function reveal() {
+  const f = transparent();
+  const timing = { duration: 240, delay: 0, endDelay: 0, direction: "normal", fill: "both",
+    iterations: 1, iterationStart: 0, easing: privateText };
+  const frames = ["0", "0", "1"].map((opacity, i) => ({
+    opacity, computedOffset: [0, 0.25, 1][i], offset: null, easing: privateText, composite: "auto",
+  }));
+  const controls = [{ localName: "button" }, { localName: "button" }];
+  f.target.controls = controls;
+  f.outer.contains = b => controls.includes(b);
+  Object.setPrototypeOf(f.effect, CSSAnimation.prototype);
+  f.effect.animationName = privateText;
+  const reads = { animations: 0, frames: 0, timing: 0 };
+  f.outer.getAnimations = () => { reads.animations++; return [f.effect]; };
+  f.effect.effect.getKeyframes = () => { reads.frames++; return frames; };
+  f.effect.effect.getComputedTiming = () => { reads.timing++; return timing; };
+  return Object.assign(f, { frames, timing, controls, reads });
+}
+
+function inspectReveal(f) {
+  for (let n = 0; n < 6; n++) f.sample();
+  const { rendering, probes, samples } = f.finish();
+  assert.deepEqual([probes, samples], [6, 7]);
+  assert.deepEqual([rendering.documentClock, rendering.opacityAnimation, rendering.animationClock],
+    ["unchanged", "running", "unchanged"]);
+  return rendering.profile;
+}
+
+test("IG8 reuses the same animation reads and never mutates the popup", () => {
+  const f = reveal();
+  let writes = 0;
+  for (const key of ["finish", "play", "pause", "cancel", "reverse"]) f.effect[key] = () => { writes++; };
+  for (const b of f.controls) {
+    b.click = b.focus = () => { writes++; };
+    Object.defineProperty(b, "innerText", { get() { writes++; return privateText; } });
+    Object.freeze(b);
+  }
+  f.frames.forEach(Object.freeze);
+  Object.freeze(f.frames);
+  Object.freeze(f.timing);
+  Object.freeze(f.effect.effect);
+  Object.freeze(f.effect);
+  assert.deepEqual(inspectReveal(f), {
+    shape: "match", kind: "css_animation", properties: "opacity_only", path: "rise", effects: "single",
+    duration: "up_to_500ms", delay: "none", direction: "normal", fill: "both",
+    iterations: "single", rate: "unit", controls: "inside",
+  });
+  assert.deepEqual(f.reads, { animations: 7, frames: 7, timing: 7 });
+  assert.equal(writes, 0);
+});
+
+for (const [name, change, field, expected] of [
+  ["transition", f => Object.setPrototypeOf(f.effect, CSSTransition.prototype), "kind", "css_transition"],
+  ["Web Animation", f => Object.setPrototypeOf(f.effect, Animation.prototype), "kind", "other_animation"],
+  ["mixed properties", f => { f.frames[1].transform = privateText; }, "properties", "mixed"],
+  ["implicit endpoint", f => { f.frames[0].computedOffset = 0.1; }, "path", "implicit"],
+  ["implicit opacity", f => { delete f.frames[1].opacity; }, "path", "implicit"],
+  ["partial fade", f => { f.frames[2].opacity = "0.8"; }, "path", "other_endpoints"],
+  ["non-monotonic fade", f => { f.frames.splice(1, 0, { opacity: "0.8" }); }, "path", "non_monotonic"],
+  ["too many frames", f => { f.frames.push(...Array(6).fill(f.frames.at(-1))); }, "path", "over_limit"],
+  ["reverse playback", f => { f.effect.playbackRate = -1; }, "rate", "reverse"],
+  ["faster playback", f => { f.effect.playbackRate = 2; }, "rate", "other"],
+  ["long duration", f => { f.timing.duration = 501; }, "duration", "longer"],
+  ["zero duration", f => { f.timing.duration = 0; }, "duration", "zero"],
+  ["reverse direction", f => { f.timing.direction = "reverse"; }, "direction", "reverse"],
+  ["delay", f => { f.timing.delay = 90; }, "delay", "present"],
+  ["end delay", f => { f.timing.endDelay = -1; }, "delay", "present"],
+  ["no fill", f => { f.timing.fill = "none"; }, "fill", "none"],
+  ["repetition", f => { f.timing.iterations = 2; }, "iterations", "other"],
+  ["infinite", f => { f.timing.iterations = Infinity; }, "iterations", "infinite"],
+  ["iteration offset", f => { f.timing.iterationStart = 0.5; }, "iterations", "other"],
+  ["second effect", f => {
+    f.outer.getAnimations = () => [f.effect, { effect: { target: f.outer, getKeyframes: () => [{ color: privateText }] } }];
+  }, "effects", "multiple"],
+]) {
+  test("IG8 distinguishes " + name + " despite identical stalled clocks", () => {
+    const f = reveal();
+    change(f);
+    const profile = inspectReveal(f);
+    assert.equal(profile.shape, "different");
+    assert.equal(profile[field], expected);
+  });
+}
+
+test("IG8 unknown animation data cannot escape the category allowlist or break IG7", () => {
+  for (const change of [
+    f => Object.setPrototypeOf(f.effect, { constructor: { name: "CSSAnimation" } }),
+    f => { f.frames[1].opacity = privateText; },
+    f => { f.timing.direction = privateText; },
+    f => { f.timing.fill = privateText; },
+    f => { f.timing.duration = NaN; },
+    f => { f.effect.effect.getComputedTiming = () => { throw Error(privateText); }; },
+    f => { Object.defineProperty(f.timing, "duration", { get() { throw Error(privateText); } }); },
+  ]) {
+    const f = reveal();
+    change(f);
+    assert.equal(inspectReveal(f).shape, "unknown");
+  }
+});
+
+test("IG8 compares the same pair in order without reading labels or treating it as click evidence", () => {
+  for (const [state, change] of [
+    ["not_native_pair", f => { f.controls.push({ localName: "button" }); }],
+    ["not_native_pair", f => { f.controls[0].localName = "div"; }],
+    ["outside", f => { f.outer.contains = b => b === f.controls[0]; }],
+    ["unknown", f => { f.outer.contains = () => { throw Error(privateText); }; }],
+    ["unknown", f => { delete f.target.controls; }],
+  ]) {
+    const f = reveal();
+    f.timing.duration = 500;
+    change(f);
+    const profile = inspectReveal(f);
+    assert.equal(profile.shape, "match");
+    assert.equal(profile.controls, state);
+  }
+});
+
+test("IG8 transient changes survive a return to the initial pair and animation properties", () => {
+  const f = reveal();
+  f.sample();
+  f.target.controls = [f.controls[0], { ...f.controls[1] }];
+  f.timing.delay = 5;
+  f.sample();
+  f.timing.delay = 0;
+  f.target.controls = f.controls;
+  assert.deepEqual(f.finish().rendering.profile, { shape: "changed", controls: "changed" });
+  const swapped = reveal();
+  swapped.sample();
+  swapped.controls.reverse();
+  assert.equal(swapped.finish().rendering.profile.controls, "changed");
+});
+
+test("IG8 does not publish a stalled profile after movement, replacement or a gap", () => {
+  for (const change of [
+    f => { f.timeline.currentTime++; }, f => { f.effect.currentTime++; },
+    f => { f.effect.effect = { ...f.effect.effect }; },
+    f => { f.target.missing = true; f.sample(); f.target.missing = false; },
+  ]) {
+    const f = reveal();
+    f.sample();
+    change(f);
+    assert.equal(f.finish().rendering?.profile, undefined);
+  }
+});
 
 test("IG7 separates a stalled opacity effect from moving animations on the path", () => {
   const f = transparent();
@@ -63,9 +218,13 @@ test("IG7 separates a stalled opacity effect from moving animations on the path"
   const report = f.finish();
   assert.equal(reads, 7);
   assert.equal(report.clock, "moved");
-  assert.deepEqual(report.rendering, {
+  const { profile, ...clocks } = report.rendering;
+  assert.deepEqual(clocks, {
     depth: 1, documentClock: "unchanged", opacityAnimation: "running", animationClock: "unchanged",
   });
+  assert.equal(profile.effects, "multiple");
+  assert.equal(profile.properties, "mixed");
+  assert.equal(profile.shape, "unknown");
 });
 
 test("IG7 compares every interval and never converts a missing document clock to unchanged", () => {

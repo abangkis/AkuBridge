@@ -277,7 +277,7 @@
 
   // Shared by blocker diagnostics and read-only freshness sampling. Do not
   // read input values or serialize DOM strings. This never authorizes action.
-  function instagramDialogDiagnostic(dialog, containsMain, onNotificationText) {
+  function instagramDialogDiagnostic(dialog, containsMain, onNotificationText, onButton) {
     const unknown = { version: 1, category: "unknown" };
     try {
       const role = dialog.getAttribute("role");
@@ -321,7 +321,10 @@
           "style", "script", "template", "svg"].includes(tag) ||
           ["feed", "article", "dialog", "alertdialog", "log", "navigation", "listitem"].includes(nodeRole) ||
           node.getAttribute("aria-modal") === "true")) continue;
-        if (tag === "button" || nodeRole === "button") info.buttons = Math.min(8, info.buttons + 1);
+        if (tag === "button" || nodeRole === "button") {
+          info.buttons = Math.min(8, info.buttons + 1);
+          if (info.buttons <= 3) onButton?.(node);
+        }
         if (node.firstChild) pending.push(node.firstChild);
       }
       info.limited = pending.length > 0;
@@ -351,13 +354,15 @@
     const dialog = dialogs[0];
     if (!dialog.isConnected || dialog.contains(document.querySelector("main"))) return null;
     let text, duplicate = false;
+    // Reuse the bounded walk. The third entry only signals an ambiguous pair.
+    const controls = [];
     const probe = instagramDialogDiagnostic(dialog, false, node => {
       if (text) duplicate = true;
       text = node;
-    });
+    }, node => controls.push(node));
     if (probe.category !== "notifications" || probe.role !== "dialog" || !probe.ariaModal ||
         probe.limited || !text || duplicate || text.parentElement.closest('button,[role="button"]')) return null;
-    return { dialog, text };
+    return { dialog, text, controls };
   }
 
   function blocksFeedScroll(probe) {

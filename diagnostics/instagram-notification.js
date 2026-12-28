@@ -50,7 +50,7 @@
       const alpha = frames.filter(frame => Object.hasOwn(frame, "opacity"));
       if (!alpha.length) continue;
       if (candidate) return { state: "multiple" };
-      candidate = { animation, effect, varying: alpha.some(frame => frame.opacity !== alpha[0].opacity) };
+      candidate = { animation, effect, frames, varying: alpha.some(frame => frame.opacity !== alpha[0].opacity) };
     }
     if (!candidate) return { state: "none" };
     if (!candidate.varying) return { state: "indeterminate" };
@@ -64,12 +64,89 @@
     const { playbackRate, currentTime } = animation;
     if (!Number.isFinite(playbackRate) || !Number.isFinite(currentTime)) return { state: "unavailable" };
     if (playbackRate === 0) return { state: "zero_rate" };
-    return { state: "running", animation, effect, time: currentTime };
+    return { state: "running", animation, effect, time: currentTime, playbackRate, frames: candidate.frames };
+  }
+
+  // Compare against the isolated IG7 reveal. These are structural categories,
+  // never a prediction of the next frame or permission to act on the dialog.
+  const frameFields = new Set(["offset", "computedOffset", "easing", "composite", "opacity"]);
+  function effectKind(animation) {
+    if (typeof CSSAnimation === "function" && animation instanceof CSSAnimation) return "css_animation";
+    if (typeof CSSTransition === "function" && animation instanceof CSSTransition) return "css_transition";
+    if (typeof Animation === "function" && animation instanceof Animation &&
+        typeof CSSAnimation === "function" && typeof CSSTransition === "function") return "other_animation";
+    return "unknown";
+  }
+
+  function opacityPath(frames) {
+    if (frames.length > 8) return "over_limit";
+    if (frames.length < 2 || frames.some(f => !Object.hasOwn(f, "opacity")) ||
+        frames[0].computedOffset !== 0 || frames.at(-1).computedOffset !== 1) return "implicit";
+    const values = frames.map(f => typeof f.opacity === "string" && f.opacity.trim() ? Number(f.opacity) : NaN);
+    if (!values.every(Number.isFinite)) return "unknown";
+    if (values[0] !== 0 || values.at(-1) !== 1) return "other_endpoints";
+    return values.some((v, i) => i && v < values[i - 1]) ? "non_monotonic" : "rise";
+  }
+
+  function effectProfile({ animation, effect, frames, playbackRate }, count) {
+    const kind = effectKind(animation);
+    const properties = frames.every(f => Object.keys(f).every(k => frameFields.has(k))) ? "opacity_only" : "mixed";
+    const path = opacityPath(frames);
+    let timing;
+    try { timing = effect.getComputedTiming(); } catch { /* Preserve the clock evidence. */ }
+    const { duration, delay, endDelay, direction, fill, iterations, iterationStart } = timing ?? {};
+    const profile = {
+      kind, properties, path,
+      effects: count === 1 ? "single" : "multiple",
+      duration: !Number.isFinite(duration) || duration < 0 ? "unknown" :
+        duration === 0 ? "zero" : duration <= 500 ? "up_to_500ms" : "longer",
+      delay: !Number.isFinite(delay) || !Number.isFinite(endDelay) ? "unknown" :
+        delay === 0 && endDelay === 0 ? "none" : "present",
+      direction: ["normal", "reverse", "alternate", "alternate-reverse"].includes(direction) ? direction : "unknown",
+      fill: ["none", "both", "forwards", "backwards", "auto"].includes(fill) ? fill : "unknown",
+      iterations: iterations === Infinity ? "infinite" :
+        !Number.isFinite(iterations) || !Number.isFinite(iterationStart) ? "unknown" :
+        iterations === 1 && iterationStart === 0 ? "single" : "other",
+      rate: playbackRate === 1 ? "unit" : playbackRate < 0 ? "reverse" : "other",
+    };
+    const matches = kind === "css_animation" && count === 1 && properties === "opacity_only" &&
+      path === "rise" && profile.duration === "up_to_500ms" && profile.delay === "none" &&
+      direction === "normal" && fill === "both" && profile.iterations === "single" && playbackRate === 1;
+    profile.shape = Object.values(profile).includes("unknown") ? "unknown" : matches ? "match" : "different";
+    return profile;
+  }
+
+  function observeControls(record, element, controls) {
+    if (!controls) return "unknown";
+    if (controls.length !== 2 || controls.some(b => b.localName !== "button")) return "not_native_pair";
+    if (!record.buttons) record.buttons = new WeakMap(controls.map((b, i) => [b, i]));
+    if (controls.some((b, i) => record.buttons.get(b) !== i)) return "changed";
+    return controls.every(b => element.contains(b)) ? "inside" : "outside";
+  }
+
+  function observeProfile(record, sample, animations, element, controls) {
+    // Keep only fixed categories and weak identities across the existing probes.
+    // A later return to the original shape or pair cannot erase a change.
+    if (record.profile?.shape !== "changed") {
+      let next;
+      try { next = effectProfile(sample, animations.length); }
+      catch { next = { shape: "unknown" }; }
+      const previous = record.profile;
+      const changed = previous && (Object.keys(previous).length !== Object.keys(next).length ||
+        Object.keys(previous).some(k => previous[k] !== next[k]));
+      record.profile = changed ? { shape: "changed" } : next;
+    }
+    if (record.controls !== "changed") {
+      let state;
+      try { state = observeControls(record, element, controls); }
+      catch { state = "unknown"; }
+      record.controls = record.controls && record.controls !== state ? "changed" : state;
+    }
   }
 
   // Narrower than the path-wide clock. Require the same obstruction for
   // the full series and never infer a stall across an observation gap.
-  function observeRendering(run, blocker, element, animations) {
+  function observeRendering(run, blocker, element, animations, controls) {
     if (!run.count && blocker?.reason === "transparent") {
       run.rendering = { depth: blocker.depth };
     }
@@ -104,6 +181,11 @@
       record.state = "changed";
     } else if (record.state === "running" && record.animationTime !== sample.time) {
       record.animationClock = "moved";
+    }
+    if (record.state === "running" && record.documentClock === "unchanged" && record.animationClock === "unchanged") {
+      observeProfile(record, sample, animations, element, controls);
+    } else {
+      record.profile = undefined;
     }
   }
 
@@ -162,7 +244,7 @@
       let motion;
       try { motion = animationSample(path, run.clocks, blocker); }
       catch { motion = { state: "unavailable" }; }
-      observeRendering(run, blocker, path[blocker?.depth], motion.blockerAnimations);
+      observeRendering(run, blocker, path[blocker?.depth], motion.blockerAnimations, match.controls);
       run.clocks = motion.clocks;
       run.progress ||= motion.progress;
       run.comparable ||= motion.comparable;
@@ -210,6 +292,9 @@
           depth: recording.depth, documentClock: recording.documentClock, opacityAnimation: recording.state,
           animationClock: recording.state === "running" ? recording.animationClock : "unknown",
         };
+        if (recording.profile) {
+          summary.rendering.profile = { ...recording.profile, controls: recording.controls };
+        }
       }
       return {
         ...summary, spanMs: run.spanMs, first: run.first, last: run.last,

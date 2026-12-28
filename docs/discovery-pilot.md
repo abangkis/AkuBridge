@@ -214,6 +214,39 @@ The sampler adds no callbacks, timers, probes, focus changes or actions.
 retry a click from this evidence. A later capture must independently
 verify its own window, document, prompt, controls and budget.
 
+#### Compare a stalled notification with the isolated reveal (IG8)
+
+Read `coverage.instagramScrollSelection.notificationVisibility.rendering.profile`
+on the same capture as the obstruction. The optional profile requires a
+running opacity animation and unchanged animation and document clocks
+throughout the comparison. A missing profile is inconclusive. Older traces,
+moving clocks, ambiguous opacity effects and interrupted samples cannot
+establish a match. Inspect the IG7 fields first.
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `css_animation`, `css_transition`, `other_animation` or `unknown` from browser object types. |
+| `effects`, `properties` | One or several effects on the blocking element. The opacity effect is `opacity_only` or `mixed`. |
+| `path` | `rise` requires 2–8 keyframes with explicit endpoints and nondecreasing opacity from zero to one. Other outcomes include `implicit`, `other_endpoints`, `non_monotonic`, `over_limit` and `unknown`. |
+| `duration`, `delay` | A positive duration up to 500 ms, longer, zero or unknown. Delay includes the start and end. |
+| `direction`, `fill`, `iterations`, `rate` | Fixed categories for direction, fill mode, repetition and playback rate. |
+| `shape` | `match` describes one opacity-only CSS animation with a rise, a positive duration up to 500 ms, no delays, normal direction, fill `both`, a single iteration from zero and rate one. Other outcomes are `different`, `unknown` and `changed`. A change in the observed categories drops the individual fields. |
+| `controls` | `inside` requires the same two native button nodes in order under the blocker at every observation. Other outcomes are `outside`, `not_native_pair`, `unknown` and `changed`. A transient replacement or reorder stays changed. |
+
+For a like-for-like comparison with the v223 incident, check the managed,
+minimized, unfocused Home window, hidden document, dialog focus, final
+`prompt/not_rendered` refusal, transparent depth 5, six probes and seven
+matching observations over at least 1,250 ms. Record `shape` and `controls`
+separately. An effect can match while the button pair changes. A different
+depth or sampling window needs separate review.
+
+The sampler reuses the bounded dialog walk and keyframes. It reads computed
+timing without requesting a frame, changing playback or extending the wait.
+The profile compares categories only. It cannot establish exact timing
+within a duration band, button labels, hit targets, painted pixels or a
+working scroll. No DOM content, CSS names, raw keyframes or exact effect
+times are exported. No profile authorizes an action.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1
