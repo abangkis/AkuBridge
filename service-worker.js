@@ -1,3 +1,4 @@
+import { createLinkedInCommentLookup } from "./linkedin-comment-lookup.js";
 import { createBridgeTiming } from "./diagnostics/bridge-timing.js";
 import { createBridgeCommandTransport } from "./bridge-command-transport.js";
 import { createReadinessScroll } from "./managed-readiness-scroll.js";
@@ -213,6 +214,7 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
   handlers: {
   ping: async () => ({ capabilities: await bridgeCapabilitiesWithSourceAccess(), extensionOrigin: chrome.runtime.getURL("").replace(/\/$/, "") }),
   capture_journal: captureJournalOperation,
+  linkedin_comment: createLinkedInCommentLookup({ chrome, access: () => sourceAccessReadiness(chrome) }),
   probe_source_sessions: async () => ({ sessions: await probeSourceSessions() }),
   open_source: async (action, context) => reloadCoordinator.run(async () => {
     const stage = requestedStage(action, BRIDGE_DEPLOYMENT);

@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-adapters-v216";
+  const runtimeRevision = "source-adapters-v217";
   const CAPTURE_DEADLINE_RESERVE_MS = 2_000;
   if (globalThis.__akuBrowserSourceBridgeRevision === runtimeRevision) return;
   if (globalThis.__akuBrowserSourceBridgeMessageHandler) {
@@ -44,6 +44,23 @@
       runDiagnosticStep(message).then(value => sendResponse({ ok: true, value }))
         .catch(() => sendResponse({ ok: false }));
       return true;
+    }
+    if (message?.type === "AKU_BROWSER_LINKEDIN_COMMENT_LOOKUP") {
+      const adapter = sourceAdapters.get("linkedin");
+      const expected = adapter.recapture.id(message.target);
+      if (window.top !== window || document.readyState !== "complete" || !expected ||
+          expected !== adapter.recapture.id(window.location.href)) return false;
+      if (adapter.loginRequired() || document.querySelector('iframe[src*="captcha"], form[action*="challenge"]')) {
+        sendResponse({ status: "verification" });
+        return false;
+      }
+      const { candidates } = discoverSourceCandidates("linkedin", message.target);
+      const { container } = adapter.recapture.select(adapter, candidates, expected, isVisibleInViewport);
+      const directContext = container && adapter.lookupActorComments(container, message.target,
+        message.actorUrl, { compactText, structuredText });
+      sendResponse(directContext?.length ? { status: "found", postUrl: message.target, directContext } :
+        { status: directContext ? "not_found" : "pending" });
+      return false;
     }
     if (message?.type === "AKU_BROWSER_LINKEDIN_SIDEBAR_PROBE" || message?.type === "AKU_BROWSER_LINKEDIN_IDENTITY_PROBE") {
       const owner = () => {

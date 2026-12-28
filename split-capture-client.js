@@ -135,6 +135,12 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
             if (!response.ok || config !== c) throw new Error("Source window tracking was rejected or expired.");
           },
         },
+      } : action.type === "linkedin_comment" ? {
+        ...c,
+        commentActive: async () => config === c && await isExactCaptureHost(c) &&
+          (await request(c.endpoint + "/api/bridge/split-capture/comment-active/" + encodeURIComponent(action.id), {
+            headers: bridgeHeaders(c), cache: "no-store", signal: AbortSignal.timeout(1500),
+          })).status === 204 && config === c,
       } : c;
       // Host-only retirement deliberately bypasses legacy cleanup handlers:
       // ordinary tabs can have become interactive since they were classified.

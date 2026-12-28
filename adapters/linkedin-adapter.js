@@ -235,6 +235,14 @@
       return structuredText ? structuredText(clean) : compactText(clean.innerText || clean.textContent);
     },
     extractDirectContext: extractLinkedInDirectContext,
+    lookupActorComments(container, target, actorUrl, helpers) {
+      const expected = detailId(target);
+      const identity = resolvePostIdentity(container);
+      if (!expected || detailId(window.location.href) !== expected || identity.status !== "identified" ||
+          identity.id !== expected || !actorUrl || profileIdentity(actorUrl) !== actorUrl) return null;
+      return extractActorComments(container, helpers, { actor: { url: actorUrl }, text: "" })
+        .filter(v => v.matchBasis === "actor_profile" && v.target.text?.trim());
+    },
     extractPresentation: (container, { compactText, normalizeHttpUrl }) => {
       const author = postAuthor(container, compactText);
       const lines = String(container.innerText ?? "")
@@ -1882,6 +1890,10 @@
   function extractLinkedInDirectContext(container, { compactText, structuredText }) {
     const banner = interactionBanner(container, compactText);
     if (!banner || /\breposted\b/i.test(banner.text)) return [];
+    return extractActorComments(container, { compactText, structuredText }, banner);
+  }
+
+  function extractActorComments(container, { compactText, structuredText }, banner) {
     const selector = linkedInCommentRootSelector;
     const roots = [...new Set(container.querySelectorAll(selector))];
     const nodes = [];

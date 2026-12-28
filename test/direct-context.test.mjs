@@ -376,3 +376,28 @@ test("LinkedIn reply requires actual nested parent; phrase in post body is not a
  assert.equal(a.extractSemantics(body,helpers).relationshipType,"original");
  const localized=a.extractDirectContext(linkedIn("Alice mengomentari",[]),helpers);assert.equal(localized[0].kind,"feed_comment");
 });
+
+test("detail requires verified post and profile even without a feed banner", () => {
+  const target = "https://www.linkedin.com/feed/update/urn:li:activity:123456/";
+  const profile = "https://www.linkedin.com/in/alice";
+  const identity = { status: "identified", id: "linkedin:activity:123456" };
+  const a = adapter("linkedin", {}, {
+    window: { location: { href: target } },
+    AkuLinkedInPermalinkPolicy: {
+      nativePostFromUrl: url => url === target ? { id: "linkedin:activity:123456" } : null,
+      resolvePostIdentity: () => identity,
+    },
+  });
+  const second = comment("alice", null, "Another comment");
+  second.getAttribute = () => "urn:li:comment:456";
+  const container = linkedIn("", [comment(), second]);
+  const rows = a.lookupActorComments(container, target, profile, helpers);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(v => v.observedText === "" && v.actorUrl === profile &&
+    v.matchBasis === "actor_profile" && v.target.text));
+  assert.equal(a.lookupActorComments(container, target, profile + "-other", helpers).length, 0);
+  identity.id = "linkedin:activity:234567";
+  assert.equal(a.lookupActorComments(container, target, profile, helpers), null);
+  identity.status = "missing";
+  assert.equal(a.lookupActorComments(container, target, profile, helpers), null);
+});
