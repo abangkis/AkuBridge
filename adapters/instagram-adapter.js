@@ -51,6 +51,7 @@
     },
     beginScrollCheck,
     internalFeedScroll,
+    deferNotificationPrompt,
     blocksFeedScroll,
     restoreAfterScrollRetry(position) {
       window.scrollTo({ left: position.x, top: position.y, behavior: "instant" });
@@ -334,17 +335,17 @@
   // A mounted portal can outlive its dialog. Only display:none on the dialog
   // or an ancestor proves the entire subtree has no layout. A native modal
   // can still make the rest of the document inert even without a painted box.
+  const dialogSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],:modal';
   function blocksFeedScroll(probe) {
     const sample = probe ?? {};
     function blocked(dialog) {
       if (probe) sample.dialogDiagnostic = instagramDialogDiagnostic(dialog, sample.dialogContainsMain);
       return true;
     }
-    const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],:modal';
     try {
-      if (!document.querySelector(selector)) return false;
+      if (!document.querySelector(dialogSelector)) return false;
       sample.dialogState = "unknown";
-      const dialogs = document.querySelectorAll(selector);
+      const dialogs = document.querySelectorAll(dialogSelector);
       if (!dialogs.length || dialogs.length > 8) return true;
       const main = document.querySelector("main");
       for (const dialog of dialogs) {
@@ -382,6 +383,81 @@
     } catch {
       sample.dialogState = "unknown";
       return true;
+    }
+  }
+
+  // A diagnostic match alone never authorizes a click. Require a visible,
+  // standalone prompt and both native controls, in the same language.
+  function notificationDeferralButton(dialog) {
+    const probe = instagramDialogDiagnostic(dialog, false);
+    const label = dialog.getAttribute("aria-label");
+    if (probe.category !== "notifications" || probe.limited || probe.buttons !== 2 ||
+        (label && instagramDialogCategory(label, true) !== "notifications") ||
+        probe.role !== "dialog" || !probe.ariaModal || probe.box !== "in_view" ||
+        dialog.querySelector('form,input,textarea,select,a,iframe,article,main,[contenteditable],[role="textbox"],[role="link"]')) return null;
+    const rendered = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    if (!rendered(dialog)) return null;
+    const walker = document.createTreeWalker(dialog);
+    let language;
+    let visited = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (++visited > 160) return null;
+      if (node.nodeType !== 3) continue;
+      if (instagramDialogCategory(node.data) !== "notifications") continue;
+      const parent = node.parentElement;
+      if (language || parent.closest('button,[role="button"],[aria-hidden="true"],[hidden],[inert]') ||
+          !rendered(parent) || !parent.getClientRects().length) return null;
+      language = /^(turn|get)\s/i.test(node.data.trim()) ? "en" : "id";
+    }
+    if (!language) return null;
+    const buttons = [...dialog.querySelectorAll('button,[role="button"]')];
+    if (buttons.length !== 2 || buttons.some(b => b.localName !== "button" || b.form ||
+        b.matches(':disabled,[form],[formaction],[popovertarget],[commandfor]') ||
+        b.closest('[inert],[hidden],[aria-disabled="true"],[aria-hidden="true"]') || !rendered(b))) return null;
+    const normalize = text => text.trim().replace(/\s+/g, " ").toLowerCase();
+    const actions = language === "en"
+      ? [/^not now$/, /^turn on(?: notifications)?$/]
+      : [/^(?:lain kali|nanti saja|jangan sekarang)$/, /^(?:aktifkan|nyalakan)(?: notifikasi)?$/];
+    const [later, enable] = actions.map(pattern => buttons.find(b =>
+      pattern.test(normalize(b.innerText)) && normalize(b.textContent) === normalize(b.innerText) &&
+      (!b.hasAttribute("aria-label") || normalize(b.getAttribute("aria-label")) === normalize(b.innerText)) &&
+      !b.hasAttribute("aria-labelledby")));
+    if (!later || !enable) return null;
+    const rect = later.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return rect.width > 0 && rect.height > 0 && later.contains(hit) ? later : null;
+  }
+
+  async function deferNotificationPrompt({ tab, initialFeed, deadline, settleMs, sleep, signal }) {
+    const surface = tab?.captureSurface;
+    const safe = () => !signal?.aborted && window.location.href === "https://www.instagram.com/" &&
+      tab?.captureVisibilityMode === "managed_window_adaptive" && tab.ownership === "managed" &&
+      tab.opened === true && tab.openedTabDisposition === "close_after_session" &&
+      surface?.available === true && surface.windowFocused === false && surface.windowState === "minimized" &&
+      document.visibilityState === "hidden" && !document.hasFocus() &&
+      initialFeed.doc === document.scrollingElement && initialFeed.main.isConnected &&
+      initialFeed.main === document.querySelector("main");
+    try {
+      if (!safe()) return "context_changed";
+      const dialogs = document.querySelectorAll(dialogSelector);
+      const dialog = dialogs[0];
+      if (dialogs.length !== 1 || !dialog.isConnected || !dialog.contains(document.activeElement) ||
+          dialog.contains(initialFeed.main)) return "unverified";
+      const later = notificationDeferralButton(dialog);
+      if (!later || !later.isConnected || !safe()) return "unverified";
+      const until = Date.now() + 350;
+      if (!(until + settleMs < deadline)) return "budget";
+      later.click();
+      for (let i = 0; i < 7; i++) {
+        if (!safe()) return "context_changed";
+        if (!blocksFeedScroll()) return "deferred";
+        const wait = Math.min(50, until - Date.now());
+        if (wait <= 0) break;
+        await sleep(wait);
+      }
+      return safe() && !blocksFeedScroll() ? "deferred" : "still_blocked";
+    } catch {
+      return "unverified";
     }
   }
 

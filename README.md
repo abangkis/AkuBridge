@@ -37,6 +37,22 @@ text, input value, identifier, URL or exception message is copied into the
 diagnostic. The guard decides whether to block before classification. The
 probe never clicks, dismisses or authorizes scrolling.
 
+### Instagram notification deferral during managed capture
+
+After the first Home snapshot, the adapter can choose **Not Now** once on
+a focused, unambiguous Instagram notification prompt. It requires a new,
+minimized, unfocused managed capture window, a leased first delivery with
+same-tab mutation enabled, and a verified pair of English or Indonesian
+buttons. Browser permission dialogs and reader tabs are outside this path.
+The adapter never chooses the enable action or changes browser permissions.
+
+The original budget must allow up to 350 ms for dismissal plus scroll
+settling. The first snapshot survives failure. Only a newly verified internal
+scroll root with a matching captured post can advance. A blocked or changed
+context cannot fall back to window scrolling. Inspect
+`instagramScrollSelection.notificationPrompt` alongside the before/after
+probes and verified steps. A deferred prompt alone does not prove feed gain.
+
 ### Instagram article matching in v214
 
 Partial Home recovery checks that the byline and post media belong to the

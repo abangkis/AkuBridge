@@ -489,6 +489,133 @@ function dialogCase(f, root, focus = root) {
   return dialog;
 }
 
+function notificationFixture({ title = "Turn on Notifications?", later = "Not Now", enable = "Turn On" } = {}) {
+  const f = internalInstagramFixture();
+  const doc = f.context.document;
+  Object.assign(f.payload, { mode: "catch_up", sameTabMutationAllowed: true, pendingContentPolicy: "reveal_if_present" });
+  f.payload.tabAcquisition.captureVisibilityMode = "managed_window_adaptive";
+  const clicks = [];
+  const rendered = { checkVisibility: () => true, closest: () => null, getClientRects: () => [{}] };
+  const heading = Object.assign(dialogNode("span", {}, title), rendered);
+  heading.firstChild.parentElement = heading;
+  const controls = [enable, later].map(label => Object.assign(dialogNode("button", {}, label), rendered, {
+    isConnected: true, innerText: label, textContent: label, hasAttribute: () => false,
+    matches: () => false, contains(node) { return node === this; },
+    getBoundingClientRect: () => ({ width: 100, height: 24, left: 30, top: 120 }),
+    click() { clicks.push(label); this.onClick?.(); },
+  }));
+  const dialog = dialogCase(f, dialogNode("div", { role: "dialog", "aria-modal": "true" }, heading, ...controls));
+  Object.assign(dialog, rendered, { querySelector: () => null, querySelectorAll: () => controls });
+  doc.createTreeWalker = () => {
+    const nodes = [heading, heading.firstChild, ...controls];
+    return { nextNode: () => nodes.shift() };
+  };
+  doc.elementFromPoint = () => controls[1];
+  controls[1].onClick = () => mountInstagramDialogs(f);
+  return { ...f, doc, clicks, dialog, heading, later: controls[1], enable: controls[0] };
+}
+
+for (const labels of [
+  { title: "Turn on Notifications?", later: "Not Now", enable: "Turn On" },
+  { title: "Aktifkan Notifikasi?", later: "Lain Kali", enable: "Aktifkan" },
+]) {
+  test("Instagram defers only " + labels.later + " once and restores the original feed", async () => {
+    const f = notificationFixture(labels);
+    const { coverage } = await f.run();
+    assert.deepEqual(f.clicks, [labels.later]);
+    const probe = coverage.instagramScrollSelection;
+    assert.equal(probe.before.reason, "dialog");
+    assert.equal(probe.notificationPrompt, "deferred");
+    assert.equal(probe.after.reason, "selected");
+    assert.deepEqual(f.internalWrites, [498.5, 957, 40]);
+    assert.equal(coverage.restored, true);
+    assert.doesNotMatch(JSON.stringify(probe), /Not Now|Turn On|Lain Kali|Aktifkan|https:/i);
+  });
+}
+
+test("Instagram does not act on unrelated or ambiguous dialogs", async () => {
+  for (const opts of [
+    { title: "Save your login info?" }, { title: "Confirm your identity" },
+    { title: "Allow all cookies" }, { later: "OK" }, { later: "Turn On" },
+    { enable: "Delete" }, { enable: "Not Now" }, { later: "Lain kali" },
+  ]) {
+    const f = notificationFixture(opts);
+    await f.run();
+    assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+  }
+});
+
+for (const [name, change] of [
+  ["shared tab", f => { f.payload.tabAcquisition.ownership = "shared"; }],
+  ["same window", f => { f.payload.tabAcquisition.captureVisibilityMode = "same_window"; }],
+  ["reused tab", f => { f.payload.tabAcquisition.opened = false; }],
+  ["foreground", f => { f.payload.foregroundAuthorized = true; }],
+  ["missing lease", f => { f.payload.captureLeaseId = ""; }],
+  ["missing mode", f => { f.payload.mode = ""; }],
+  ["read only", f => { f.payload.sameTabMutationAllowed = false; }],
+  ["detect only", f => { f.payload.pendingContentPolicy = "detect_only"; }],
+  ["follow-up", f => { f.payload.acquisitionRound = 2; }],
+  ["no time", f => { f.payload.adapterDelivery.expiresAtMs = 1450; }],
+  ["quota", f => { f.payload.adapterDelivery.remainingKeys = 1; }],
+  ["occluded", f => { f.doc.elementFromPoint = () => f.enable; }],
+  ["hidden prompt", f => { f.heading.checkVisibility = () => false; }],
+  ["extra dialog", f => mountInstagramDialogs(f, f.dialog, instagramDialog())],
+  ["form", f => { f.later.form = {}; }],
+  ["misleading label", f => { f.later.innerText = "Turn On"; }],
+  ["editable", f => { f.dialog.querySelector = () => ({}); }],
+  ["focused after snapshot", f => { f.doc.createTreeWalker = () => {
+    f.doc.hasFocus = () => true;
+    const nodes = [f.heading.firstChild];
+    return { nextNode: () => nodes.shift() };
+  }; }],
+]) {
+  test("Instagram leaves notification prompt alone on " + name, async () => {
+    const f = notificationFixture();
+    change(f);
+    const result = await f.run();
+    assert.ok(result.snapshots[0].blocks.length);
+    assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+  });
+}
+
+test("Instagram waits only inside the scroll budget for a delayed dismissal", async () => {
+  const f = notificationFixture();
+  const delay = f.context.delay;
+  let waited = 0;
+  f.later.onClick = () => {};
+  f.context.delay = async ms => {
+    await delay(ms);
+    if (!f.clicks.length) return;
+    waited += ms;
+    if (waited === 100) {
+      mountInstagramDialogs(f);
+      f.context.delay = delay;
+    }
+  };
+  const { coverage } = await f.run();
+  assert.equal(waited, 100);
+  assert.deepEqual(f.clicks, ["Not Now"]);
+  assert.equal(coverage.instagramScroll.verifiedSteps, 2);
+});
+
+test("Instagram refuses scroll after a stuck prompt, replacement or focus change", async () => {
+  for (const change of [
+    () => {}, f => mountInstagramDialogs(f, instagramDialog()),
+    f => { mountInstagramDialogs(f); f.main.isConnected = false; },
+    f => { mountInstagramDialogs(f); f.doc.hasFocus = () => true; },
+    f => { mountInstagramDialogs(f); f.setURL("https://www.instagram.com/direct/"); },
+    f => { mountInstagramDialogs(f); f.feed.scrollHeight = f.feed.clientHeight; },
+    f => { mountInstagramDialogs(f); f.cards[0].querySelectorAll = () => []; },
+  ]) {
+    const f = notificationFixture();
+    f.later.onClick = () => change(f);
+    const { snapshots } = await f.run();
+    assert.deepEqual(f.clicks, ["Not Now"]);
+    assert.ok(snapshots[0].blocks.length);
+    assert.deepEqual([f.internalWrites, f.writes], [[], []]);
+  }
+});
+
 test("Instagram classifies only bounded dialog evidence and does not expose page strings", async () => {
   for (const [prompt, category] of [
     ["Turn on Notifications?", "notifications"], ["Aktifkan Notifikasi", "notifications"],

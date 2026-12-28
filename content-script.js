@@ -845,13 +845,31 @@
 
         if (index === 0 && scrollSelection) {
           const { before, after } = scrollSelection;
+          const canDeferPrompt = firstInstagram && before.reason === "dialog" &&
+            before.dialogDiagnostic?.category === "notifications" && before.dialogOwnsFocus &&
+            payload.mode === "catch_up" && payload.acquisitionRound === 1 &&
+            payload.captureLeaseId && plan.sameTabMutationAllowed && !payload.foregroundAuthorized &&
+            snapshot.blocks.some(block => block.platformId || block.permalink);
           if (delivery.full()) after.reason = "quota";
           else if (Date.now() + plan.scrollSettleMs >= delivery.deadline) after.reason = "budget";
-          else if (before.retryable) {
-            // The first snapshot can outlast the initial layout. Reprobe once,
-            // without waiting, and require a captured anchor before any write.
+          else if (before.retryable || canDeferPrompt) {
+            // Keep snapshot zero even if the prompt cannot be deferred. Never
+            // use a successful dismissal as permission to scroll the window.
+            if (canDeferPrompt) {
+              scrollSelection.notificationPrompt = await strategy.deferNotificationPrompt({
+                tab: payload.tabAcquisition, initialFeed, deadline: instagramDeadline,
+                settleMs: plan.scrollSettleMs, sleep: delay, signal: payload.signal,
+              });
+              if (scrollSelection.notificationPrompt !== "deferred") {
+                after.reason = scrollSelection.notificationPrompt === "budget" ? "budget" : "dialog";
+                scrollStopReason = after.reason === "budget" ? "deadline" : "context_changed";
+                break;
+              }
+            }
+            // Reprobe once and require a captured anchor before any scroll.
             internalFeed = selectInternalFeed(after);
-            if (["feed_replaced", "not_home", "visible_or_focused", "dialog", "budget"].includes(after.reason)) {
+            if ((!internalFeed && canDeferPrompt) ||
+                ["feed_replaced", "not_home", "visible_or_focused", "dialog", "budget"].includes(after.reason)) {
               scrollStopReason = after.reason === "budget" ? "deadline" : "context_changed";
               break;
             }
