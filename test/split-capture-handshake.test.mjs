@@ -340,11 +340,42 @@ test("host requires an explicit positive split handshake", async () => {
 
 test("Store bootstrap removal selects a new registration entrypoint without duplicating worker logic", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "0.9.90.0");
-  assert.equal(manifest.version_name, "0.9.90");
+  assert.equal(manifest.version, "0.9.91.0");
+  assert.equal(manifest.version_name, "0.9.91");
   assert.notEqual(manifest.background.service_worker, "service-worker.js");
   assert.equal(manifest.background.service_worker, "service-worker-entry-v72.js");
   const entry = fs.readFileSync(new URL(`../${manifest.background.service_worker}`, import.meta.url), "utf8");
   assert.match(entry, /import "\.\/service-worker\.js";/);
   assert.doesNotMatch(entry, /onMessage\.addListener/);
+});
+test("LinkedIn observation separates passive progress, detachment, priority work and owner loss", async () => {
+  const key = "a".repeat(64), url = `http://localhost:11122/split-capture-host#${key}`;
+  const tab = { id: 4, url };
+  const results = [];
+  let next, status;
+  const client = createSplitCaptureClient({
+    chrome: { tabs: { get: async () => tab }, storage: { session: { set: async () => {}, remove: async () => {} } } },
+    handlers: {
+      configure_background: async () => {},
+      linkedin_comment: async (_, host) => ({ state: await host.commentActive() }),
+    },
+    fetch: async (path, options) => {
+      if (path.endsWith("/bootstrap")) return { ok: true, json: async () => ({ token: "t".repeat(40), instanceEpoch: "epoch" }) };
+      if (path.endsWith("/next")) return new Promise(resolve => { next = resolve; });
+      if (path.includes("/comment-active/")) return { status };
+      if (path.includes("/results/")) results.push(JSON.parse(options.body));
+      return { ok: true };
+    },
+    setInterval: () => 1, clearInterval() {}, diagnostic() {},
+  });
+  await client.connect({ key }, { url, tab });
+  for (const code of [204, 409, 423, 404, 503, 0]) {
+    status = code;
+    if (!code) tab.pendingUrl = "about:blank";
+    next({ ok: true, status: 200, json: async () => ({ instanceEpoch: "epoch", action: { type: "linkedin_comment", id: "split_" + code } }) });
+    await new Promise(setImmediate);
+  }
+  next({ status: 410 });
+  await new Promise(setImmediate);
+  assert.deepEqual(results.map(r => r.result.state), ["active", "reader_left", "other_work", "owner_changed", "host_unreachable", "host_changed"]);
 });

@@ -89,6 +89,7 @@ test("Adaptive cold start rebinds the original tab and uses the retained feed on
       return waits.length === 1 ? suppressedFeed() : { ...ready };
     },
     managedCaptureWindow: {
+      isObservationWindow: id => id === 40,
       windowIds: async () => [],
       prepare: async (source, options) => {
         assert.equal(options.windowIsolation, "per_source");
@@ -405,6 +406,7 @@ function scenario({ tabs = [feed], probe = () => ready, read = () => feed } = {}
     chrome: { tabs: { query: async () => tabs, get: async id => read(id) } },
     readerWindow: { currentWindowId: async () => 20 },
     managedCaptureWindow: {
+      isObservationWindow: id => id === 40,
       windowIds: async () => [30], isTrackedTab: async () => false,
       prepare: async () => { throw new Error("managed fallback"); },
     },
@@ -440,7 +442,7 @@ test("Adaptive LinkedIn keeps canonical precedence and excludes reader, managed 
   assert.equal((await primary.run()).tab.id, 2);
   assert.deepEqual(primary.probes, []);
   const excluded = scenario({ tabs: [
-    { ...feed, windowId: 20 }, { ...feed, windowId: 30 }, { ...feed, discarded: true },
+    { ...canonical, windowId: 40 }, { ...feed, windowId: 20 }, { ...feed, windowId: 30 }, { ...feed, discarded: true },
     { ...feed, pendingUrl: "https://www.linkedin.com/in/example/" },
     { ...feed, url: "https://www.linkedin.com/feed/update/urn:li:activity:123" },
     { ...feed, url: "https://www.linkedin.com/in/example/" },

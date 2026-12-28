@@ -214,7 +214,10 @@ const splitCaptureClient = createSplitCaptureClient({ chrome, measureBridge, cap
   handlers: {
   ping: async () => ({ capabilities: await bridgeCapabilitiesWithSourceAccess(), extensionOrigin: chrome.runtime.getURL("").replace(/\/$/, "") }),
   capture_journal: captureJournalOperation,
-  linkedin_comment: createLinkedInCommentLookup({ chrome, access: () => sourceAccessReadiness(chrome) }),
+  linkedin_comment: createLinkedInCommentLookup({
+    chrome, access: () => sourceAccessReadiness(chrome),
+    managed: managedCaptureWindow, pinFeedDocument, assertTabLease,
+  }),
   probe_source_sessions: async () => ({ sessions: await probeSourceSessions() }),
   open_source: async (action, context) => reloadCoordinator.run(async () => {
     const stage = requestedStage(action, BRIDGE_DEPLOYMENT);
@@ -1882,7 +1885,8 @@ async function findOrOpenSourceTab(
     excludedWindowIds: captureWindowIds,
   });
   const tabs = (await chrome.tabs.query({ url: patterns }))
-    .filter((candidate) => candidate.windowId !== readerWindowId);
+    .filter((candidate) => candidate.windowId !== readerWindowId)
+    .filter(candidate => !managedCaptureWindow.isObservationWindow(candidate.windowId));
   const ordinaryTabs = tabs.filter(tab => !captureWindowIds.includes(tab.windowId));
   const selected = chooseSourceTab(followUp ? ordinaryTabs : tabs, { source, mode });
   // A rendered feed may have redirected since the user opened it. Probe only
@@ -2045,6 +2049,7 @@ async function findReadyReusableSourceTab(source, adaptiveTabs = null) {
     globalThis.AkuSourceFeedRoutes.matchesManagedFeed(source, tab.url) &&
     !isCanonicalFeedUrl(tab.url, source);
   const candidates = tabs
+    .filter(tab => !managedCaptureWindow.isObservationWindow(tab.windowId))
     .filter(adaptiveTabs ? readyRedirect : tab => tab.active !== true && isCanonicalFeedUrl(tab.url, source))
     .sort((left, right) => Number(right.lastAccessed ?? 0) - Number(left.lastAccessed ?? 0))
     .slice(0, 3);
@@ -3089,7 +3094,7 @@ async function probeSourceSessions() {
   for (const source of sourceIds()) {
     const tabs = await chrome.tabs.query({ url: matchPatternsFor(source) }).catch(() => []);
     const candidates = tabs
-      .filter((tab) => Number.isInteger(tab?.id))
+      .filter(tab => Number.isInteger(tab?.id) && !managedCaptureWindow.isObservationWindow(tab.windowId))
       .sort((left, right) => Number(right.active) - Number(left.active) ||
         Number(right.lastAccessed ?? 0) - Number(left.lastAccessed ?? 0))
       .slice(0, SOURCE_SESSION_MAX_TABS);

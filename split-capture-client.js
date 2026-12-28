@@ -137,10 +137,17 @@ export function createSplitCaptureClient({ chrome, onHostTick, fetch: request = 
         },
       } : action.type === "linkedin_comment" ? {
         ...c,
-        commentActive: async () => config === c && await isExactCaptureHost(c) &&
-          (await request(c.endpoint + "/api/bridge/split-capture/comment-active/" + encodeURIComponent(action.id), {
+        commentActive: async () => {
+          if (config !== c || !await isExactCaptureHost(c)) return "host_changed";
+          const { status } = await request(c.endpoint + "/api/bridge/split-capture/comment-active/" + encodeURIComponent(action.id), {
             headers: bridgeHeaders(c), cache: "no-store", signal: AbortSignal.timeout(1500),
-          })).status === 204 && config === c,
+          });
+          if (config !== c) return "host_changed";
+          if (status === 204) return "active";
+          if (status === 423) return "other_work";
+          if (status === 409) return "reader_left";
+          return status === 404 || status === 403 ? "owner_changed" : "host_unreachable";
+        },
       } : c;
       // Host-only retirement deliberately bypasses legacy cleanup handlers:
       // ordinary tabs can have become interactive since they were classified.

@@ -1,11 +1,26 @@
 # AkuBridge
 
-Current source candidate identity: **`0.9.90`** / Chrome manifest
-**`0.9.90.0`** / runtime **`source-adapters-v217`**.
+Current source candidate identity: **`0.9.91`** / Chrome manifest
+**`0.9.91.0`** / runtime **`source-adapters-v218`**.
 
 The source candidate is pinned by AkuBrowser/contracts/source-candidate-identity.json.
 It does not qualify an installed or published release; historical release
 manifests and acceptance receipts keep their recorded identities.
+
+### LinkedIn comment observation in v218
+
+An eligible Context request uses a separate minimized window in the Browser
+capture session. It never borrows a feed, a reader tab or the app host. A
+selected tab in that window is expected. Focus, restoration, a move, another
+tab or a changed document ends observation and preserves the reader's tab.
+Only the verified top document receives the read request. No provider call,
+click, scrolling or automatic sign-in is involved.
+
+The split response reports phase, reason, elapsed milliseconds and cleanup.
+A preserved tab is intentionally left alone. Failed or pending cleanup needs
+a window check. After dev activation, verify both a normal lookup and a panel
+close on a post with a verified actor reference. Check the foreground window,
+the Context result and any remaining tab separately.
 
 ### Instagram dialog diagnostics in v215
 

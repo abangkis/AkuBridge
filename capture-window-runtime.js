@@ -22,6 +22,9 @@ export function captureWindowPolicyDescriptor() {
 export function createManagedCaptureWindowRuntime(chromeApi, run = operation => operation()) {
   const runtime = createUnserializedManagedCaptureWindowRuntime(chromeApi);
   const cleanup = createSurfaceCleanupJournal(chromeApi);
+  // One-shot observations must not displace retained feed bindings or be
+  // selected as reader windows. Their owner releases only the original tab.
+  const observations = new Set();
   let operationTail = Promise.resolve();
   const enqueue = (operation) => {
     const result = operationTail.then(operation, operation);
@@ -115,7 +118,16 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       return result;
     }),
     isTrackedTab: (...args) => serialize(() => runtime.isTrackedTab(...args)),
-    windowIds: (...args) => serialize(() => runtime.windowIds(...args)),
+    isObservationWindow: id => observations.has(id),
+    openObservation: (url, stopped) => serialize(async () => {
+      if (stopped()) return null;
+      const window = await createBackgroundWindow(chromeApi, url);
+      if (Number.isInteger(window?.id)) observations.add(window.id);
+      return { window, release: () => observations.delete(window?.id) };
+    }),
+    windowIds: (...args) => serialize(async () => [
+      ...await runtime.windowIds(...args), ...observations,
+    ]),
     closeBackgroundTabsForHandoff: (...args) => serialize(async () => {
       await cleanup.assertReady();
       const result = await runtime.closeBackgroundTabsForHandoff(...args);
@@ -1397,6 +1409,12 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
     paintWaitRequestedMs, stateAfterWait: current.state, minimizeRequested };
 }
 
+// Avoid painting a normal window above the reader. Foreground recapture
+// requires a separate one-use grant and is never used by observations.
+function createBackgroundWindow(chromeApi, url) {
+  return chromeApi.windows.create({ url, focused: false, type: "normal", state: "minimized" });
+}
+
 async function createBinding(chromeApi, state, source, isolation, focusSnapshot) {
   let windowId = isolation === "per_source" ? null : state.windowId;
   let tab;
@@ -1404,15 +1422,7 @@ async function createBinding(chromeApi, state, source, isolation, focusSnapshot)
   let createdUnfocusedNormal = false;
   if (!windowId) {
     const started = Date.now();
-    const created = await chromeApi.windows.create({
-      url: expectedFeedUrl(source),
-      focused: false,
-      type: "normal",
-      // Inactive normal windows can still paint above the user's work before
-      // native containment reacts. Explicit media recapture restores via its
-      // one-use showForeground grant after the target tab is prepared.
-      state: "minimized",
-    });
+    const created = await createBackgroundWindow(chromeApi, expectedFeedUrl(source));
     windowId = created.id;
     tab = created.tabs?.[0] ?? null;
     createdUnfocusedNormal = created.state === "normal" && created.focused === false;

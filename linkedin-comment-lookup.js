@@ -1,10 +1,21 @@
-// A read-only observation owned by the split capture host. No feed leases,
-// scrolling, expansion, persistent history of results or provider calls.
+import { commentWindow } from "./linkedin-comment-window.js";
+
 const targetPattern = /^https:\/\/www\.linkedin\.com\/feed\/update\/urn:li:(?:activity|ugcPost|share):\d{5,30}\/$/;
 const actorPattern = /^https:\/\/www\.linkedin\.com\/in\/[a-zA-Z0-9_-]{1,200}$/;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const stop = (status, reason = status) => ({ status, reason });
 
-export function createLinkedInCommentLookup({ chrome, access, now = Date.now, delay = wait, budget = 8000 }) {
+async function bounded(operation, ms, fallback) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise(resolve => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+export function createLinkedInCommentLookup(deps) {
+  const { chrome, access, now = Date.now, delay = wait, budget = 8000 } = deps;
   const cache = new Map();
   let generation = 0;
   let active;
@@ -13,83 +24,104 @@ export function createLinkedInCommentLookup({ chrome, access, now = Date.now, de
   async function observe(action, host, key) {
     const { url, actorUrl } = action;
     const started = now(), owner = generation;
-    let tab, windowId, adopted = false, expired = false, timer;
-    const onActive = info => { if (tab && info.tabId === tab.id) adopted = true; };
-    const allowed = async () => {
-      const sources = await access();
-      return owner === generation && sources.some(s => s.source === "linkedin" &&
+    const window = commentWindow(deps, url);
+    let phase = "access", ended = false, opening;
+    const stopped = () => ended || now() - started >= budget;
+    const denied = () => stop("local", "access_denied");
+    function interrupted() {
+      if (stopped()) return stop("timeout");
+      if (owner !== generation) return denied();
+      if (window.reason) return stop("cancelled", window.reason);
+    }
+    async function checkOwner() {
+      if (interrupted()) return interrupted();
+      let state;
+      try { state = await host.commentActive(); }
+      catch { return stop("unavailable", "host_unreachable"); }
+      if (state === "other_work") return stop("busy", state);
+      if (["host_changed", "owner_changed", "reader_left"].includes(state)) return stop("cancelled", state);
+      if (state !== "active") return stop("unavailable", "host_unreachable");
+      return interrupted();
+    }
+    async function allowed() {
+      return (await access()).some(s => s.source === "linkedin" &&
         s.ready && s.permissionGranted && s.scriptRegistered);
-    };
-    const live = async () => !expired && !adopted && await host.commentActive() &&
-      !expired && !adopted && owner === generation;
-    const cleanup = async () => {
-      if (!tab || adopted) return;
-      try {
-        const current = await chrome.tabs.get(tab.id);
-        if (!adopted && !current.active && current.windowId === windowId) {
-          await chrome.tabs.remove(tab.id);
-        }
-      } catch { /* Already closed or no longer accessible. */ }
-    };
+    }
     async function read() {
-      if (!await allowed()) return { status: "local" };
-      if (!await live()) return { status: "busy" };
+      if (!await allowed()) return denied();
+      phase = "host";
+      const blocked = await checkOwner();
+      if (blocked) return blocked;
       for (const [id, entry] of cache) if (entry.until <= now()) cache.delete(id);
-      if (cache.has(key)) return { ...cache.get(key).result, cached: true };
-      const anchor = await chrome.tabs.get(host.tabId);
-      windowId = anchor.windowId;
-      if (!Number.isInteger(windowId) || !await live()) return { status: "cancelled" };
-      tab = await chrome.tabs.create({ windowId, url, active: false });
-      if (expired) await cleanup();
-      while (!expired && now() - started < budget) {
-        if (!await live()) return { status: "cancelled" };
-        const current = await chrome.tabs.get(tab.id);
-        if (current.active || current.windowId !== windowId || adopted) return { status: "cancelled" };
-        const path = (current.pendingUrl || current.url || "").split(/[?#]/)[0];
-        if (/^https:\/\/www\.linkedin\.com\/(?:checkpoint|login|authwall|uas|challenge)\b/.test(path)) {
-          return { status: "verification" };
-        }
-        if (current.status === "complete" && !current.pendingUrl) {
-          if (path.replace(/\/?$/, "/") !== url) return { status: "unavailable" };
-          const result = await chrome.tabs.sendMessage(tab.id, {
+      if (cache.has(key)) {
+        phase = "cache";
+        return { ...cache.get(key).result, cached: true, reason: "cached" };
+      }
+      phase = "window";
+      opening = window.open(stopped);
+      await opening;
+      while (!stopped()) {
+        const cancel = await checkOwner();
+        if (cancel) return cancel;
+        phase = "navigation";
+        const tab = await window.inspect();
+        if (interrupted()) return interrupted();
+        if (window.isChallenge(tab)) return stop("verification");
+        if (window.ready(tab)) {
+          phase = "document";
+          const lease = await window.bind(tab);
+          if (interrupted()) return interrupted();
+          phase = "read";
+          const result = await chrome.tabs.sendMessage(lease.tabId, {
             type: "AKU_BROWSER_LINKEDIN_COMMENT_LOOKUP", target: url, actorUrl,
-          }, { frameId: 0 }).catch(() => null);
-          if (result?.status === "verification") return { status: "verification" };
+          }, { documentId: lease.feedDocumentId }).catch(() => null);
+          if (interrupted()) return interrupted();
+          const changed = await checkOwner();
+          if (changed) return changed;
+          if (!await allowed()) return denied();
+          await window.verify("after_capture");
+          if (interrupted()) return interrupted();
+          if (result?.status === "verification") return stop("verification");
           if (result?.status === "found" && result.postUrl === url && result.directContext?.length &&
               result.directContext.every(v => v.actorUrl === actorUrl && v.matchBasis === "actor_profile")) {
-            if (!await allowed() || !await live()) return { status: "cancelled" };
-            if (cache.size >= 8) cache.delete(cache.keys().next().value);
-            cache.set(key, { result, until: now() + 90000 });
-            return result;
+            return { status: "found", postUrl: url, directContext: result.directContext, reason: "matched" };
           }
-          if (result?.status === "not_found" && now() - started >= 4500) return { status: "not_found" };
+          if (result?.status === "not_found" && now() - started >= 4500) return stop("not_found");
         }
         await delay(500);
       }
-      return { status: "timeout" };
+      return stop("timeout");
     }
-    chrome.tabs.onActivated?.addListener(onActive);
+
+    let outcome;
     try {
-      return await Promise.race([read(), new Promise(resolve => {
-        timer = setTimeout(() => resolve({ status: "timeout" }), budget);
-      })]);
+      outcome = await bounded(read(), budget, stop("timeout"));
     } catch {
-      return { status: "unavailable" };
-    } finally {
-      expired = true;
-      clearTimeout(timer);
-      await cleanup();
-      chrome.tabs.onActivated?.removeListener(onActive);
+      outcome = interrupted() || stop("unavailable", phase === "window" ? "window_unavailable" : "read_failed");
     }
+    ended = true;
+    // A late windows.create must still release its own tab. Leave headroom
+    // for the split transport's 12 s response deadline if Chrome stalls.
+    const cleanup = await bounded(Promise.resolve(opening).catch(() => {}).then(window.cleanup), 1500, "pending");
+    if (outcome.status === "found") {
+      if (owner !== generation) outcome = denied();
+      else if (cleanup === "preserved" || cleanup === "gone") outcome = stop("cancelled", window.reason || "tab_closed");
+    }
+    const { reason, ...result } = outcome;
+    if (reason === "matched" && cleanup === "closed") {
+      if (cache.size >= 8) cache.delete(cache.keys().next().value);
+      cache.set(key, { result, until: now() + 90000 });
+    }
+    return { ...result, diagnostics: { phase, reason, cleanup, elapsedMs: Math.min(60000, Math.max(0, now() - started)) } };
   }
 
   return function lookup(action, host) {
     if (action.source !== "linkedin" || !targetPattern.test(action.url) ||
         !actorPattern.test(action.actorUrl) || !host?.commentActive) return { status: "local" };
     const key = JSON.stringify([host.instanceEpoch, host.key, action.url, action.actorUrl]);
-    if (active) return key === active.key ? active.promise : { status: "busy" };
+    if (active) return key === active.key && active.id === action.id ? active.promise : { status: "busy" };
     const promise = observe(action, host, key).finally(() => { active = null; });
-    active = { key, promise };
+    active = { key, promise, id: action.id };
     return promise;
   };
 }
