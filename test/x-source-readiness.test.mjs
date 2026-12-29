@@ -142,6 +142,7 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
   probe.extract = (article) => context.extractFixtureBlock(article, "x", 4_000, context.window);
   probe.view = window;
   probe.freshness = () => context.AkuSourceFreshnessRuntime.probe("x");
+  probe.adapter = context.AkuSourceAdapters.get("x");
   probe.document = document;
   probe.reveal = (fields = {}, sender = { id: "fixture" }) => {
     let result;
@@ -290,6 +291,33 @@ test("Home article admits only a single primary status corroborated by its heade
   assert.equal(probe().state, "feed_hydrating");
   links.splice(0, links.length, link("/fixture/status/123456/photo/1"), link("/fixture/status/123456", true));
   assert.equal(probe().state, "feed_hydrating");
+});
+
+test("X2 rechecks the live Home header and refuses to skip an unresolved card", () => {
+  const anchor = homeArticle(), farther = homeArticle();
+  anchor.article.isConnected = farther.article.isConnected = true;
+  farther.links[0] = farther.link("/fixture/status/234567");
+  let top = 1300;
+  farther.article.getBoundingClientRect = () => ({ top, bottom: top + 100, left: 5, right: 205, width: 200, height: 100 });
+  const probe = createProbe([anchor.article, farther.article], { sharedDOM: true });
+  probe.view.innerHeight = 800;
+  const step = () => probe.adapter.firstWindowStep({
+    payload: { mode: "catch_up", captureLeaseId: "fixture", adapterDelivery: { seq: 2, stream: true },
+      tabAcquisition: { ownership: "managed", recoveryCount: 0, opened: false, captureSurface: {
+        available: true, windowFocused: false, tabActive: true, tabDiscarded: false, tabStatus: "complete",
+      } } },
+    plan: { restoreScroll: true, scrollFraction: 0.5, continuation: { anchorKeys: ["x:status:123456"] } },
+    snapshot: { blocks: [probe.extract(anchor.article)], newCandidateCount: 0 },
+    freshness: {}, allowContinuation: true, anchorMatched: true, step: 400, height: 800,
+    seen: key => key === "x:status:123456", discover: () => probe.discover().candidates,
+  });
+  assert.equal(step().step, 800);
+  top = 1100;
+  assert.equal(step().decision, "nearby");
+  top = 1300;
+  farther.links.push(farther.link("/fixture/status/987654"));
+  assert.equal(step().decision, "unverified");
+  assert.equal(step().step, 400);
 });
 
 test("X4 reads the primary Home header, ignoring a changed citation and changing engagement", () => {
@@ -902,6 +930,9 @@ test("X extends a single reveal for distant verified articles and still requires
 });
 
 test("X3 preserves the lead-in without expanding reach or authorizing another scroll", () => {
+  const adapter = createProbe([]).adapter;
+  assert.equal(adapter.readinessLeadIn({ target: 1000, distance: 976, height: 600 }), 0);
+  assert.equal(adapter.readinessLeadIn({ target: 1000, distance: 976, height: 640 }), 296);
   for (const [top, original, lead] of [[1686, 1662, 434], [3307, 3283, 434], [3709, 3668, 417]]) {
     const { probe, moves, tops } = offscreenFeed();
     tops.fill(5800, 3);

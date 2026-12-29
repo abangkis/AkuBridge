@@ -1607,6 +1607,23 @@ test("X2 respects the lease deadline even if the live layout check consumes the 
   assert.equal(f.y(), 0);
 });
 
+test("X3 keeps the original end position when hydration empties the first snapshot", async () => {
+  const f = xContinuationFixture();
+  f.context.window.innerHeight = 917;
+  f.context.viewportHeight = () => 917;
+  f.context.scrollToContext(null, { y: 755 });
+  const { coverage } = await f.run(undefined, {
+    acquisitionRound: 1, continuation: null, adapterDelivery: { ...f.payload.adapterDelivery, seq: 1, stream: false },
+    tabAcquisition: { ...f.payload.tabAcquisition, opened: true },
+    sourceReadiness: { candidateScroll: { reserved: true, outcome: "requested",
+      targetTopPx: 1213, viewportHeightPx: 917, distancePx: 755, leadInPx: 434 } },
+  }, y => y === 755 ? [] : [f.post(10002)]);
+  assert.equal(coverage.requestedScrolls, 1);
+  assert.deepEqual([...coverage.scrollDeltas], [893]);
+  assert.equal(coverage.discoveredKeys, 1);
+  assert.equal(f.y(), 755);
+});
+
 test("X3 spends the saved distance once and only from the confirmed landing point", async () => {
   const f = xContinuationFixture();
   const candidateScroll = { reserved: true, outcome: "requested", targetTopPx: 1400, viewportHeightPx: 800,

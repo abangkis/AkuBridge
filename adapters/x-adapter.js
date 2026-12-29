@@ -230,16 +230,17 @@
         payload.targetUrl || freshness.feedMutation || freshness.pendingContentDetected ||
         tab?.ownership !== "managed" || tab.recoveryCount !== 0 || surface?.available !== true ||
         surface.windowFocused !== false || surface.tabActive !== true || surface.tabDiscarded !== false ||
-        surface.tabStatus !== "complete" || !plan.restoreScroll || !snapshot.blocks.length ||
-        plan.scrollFraction !== 0.5) return;
+        surface.tabStatus !== "complete" || !plan.restoreScroll || plan.scrollFraction !== 0.5) return;
 
     const frame = payload.adapterDelivery;
+    // A card can disappear between readiness and capture. Keep the original
+    // endpoint if the landing is still verified, even for an empty snapshot.
     if (tab.opened === true && !plan.continuation && frame.seq === 1 && payload.sourceReadiness?.candidateScroll) {
       const reveal = payload.sourceReadiness.candidateScroll;
       return { step: afterReadinessStep({ reveal, position, height, step }) };
     }
     if (!allowContinuation || tab.opened !== false || frame.stream !== true || frame.seq !== 2 ||
-        !plan.continuation || !anchorMatched || snapshot.newCandidateCount !== 0) return;
+        !plan.continuation || !anchorMatched || !snapshot.blocks.length || snapshot.newCandidateCount !== 0) return;
     let decision;
     try {
       decision = continuationStep({ discover, seen, anchors: plan.continuation.anchorKeys, step, height });
