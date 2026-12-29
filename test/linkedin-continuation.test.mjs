@@ -630,6 +630,86 @@ test("IG8 reaches Instagram coverage without authorizing a click or a scroll", a
   }
 });
 
+test("IG10 never clicks a prompt already visible on the first snapshot", async () => {
+  const f = notificationFixture();
+  f.payload.tabAcquisition.renderPilot = true;
+  const { coverage } = await f.run();
+  assert.equal(coverage.instagramScrollSelection.notificationDiagnostic.reason, "pilot_read_only");
+  assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+});
+
+test("IG10 requires a stable stall, native completion, two frames and both hit targets", async () => {
+  const { stalledPrompt } = await import("../diagnostics/instagram-render-pilot.js");
+  for (const fault of ["none", "label", "clock", "missing_end", "focus", "obscured", "hidden", "new_text"]) {
+    const f = notificationFixture();
+    const ctx = f.context;
+    const handlers = {}, frames = [];
+    const listen = (name, fn) => { handlers[name] = fn; };
+    let now = 0, resolve;
+    Object.assign(ctx, { AbortController, performance: { now: () => now },
+      requestAnimationFrame: cb => frames.push(cb), cancelAnimationFrame() {}, CSSAnimation: class {} });
+    ctx.window.addEventListener = listen;
+    const timeline = f.doc.timeline = { currentTime: 15 };
+    const box = { opacity: "0", parentElement: f.dialog, contains: b => b.localName === "button", addEventListener: listen };
+    const animation = Object.assign(new ctx.CSSAnimation(), {
+      timeline, playState: "running", playbackRate: 1, currentTime: 10, animationName: "private",
+      addEventListener: listen, finished: new Promise(done => { resolve = done; }),
+      effect: { target: box,
+        getKeyframes: () => [{ opacity: "0", computedOffset: 0, transform: "scale(.5)" }, { opacity: "1", computedOffset: 1 }],
+        getComputedTiming: () => ({ duration: 260, delay: 0, endDelay: 0, iterations: 1, iterationStart: 0,
+          direction: "normal", fill: "none" }),
+      },
+    });
+    box.getAnimations = () => [animation];
+    f.dialog.getAnimations = f.heading.getAnimations = () => [];
+    f.heading.checkVisibility = () => box.opacity === "1";
+    let parent = box;
+    for (let i = 0; i < 4; i++) parent = { parentElement: parent, getAnimations: () => [] };
+    f.heading.parentElement = parent;
+    Object.assign(f.payload.tabAcquisition, { notificationTiming: "bound", renderPilot: true });
+    f.payload.diagnosticAttempt = "private";
+    ctx.AkuInstagramNotificationStart = { take: () => ({ status: "observed", documentHidden: true, first: { phase: "after" } }) };
+    for (let index = 1; index <= 6; index++) {
+      ctx.sourceAdapters.get("instagram").observeNotification({ start: 1000, index });
+      now += 250;
+    }
+    f.payload.sourceFreshness.probeCount = 6;
+    const { coverage } = await f.run();
+    const selection = coverage.instagramScrollSelection;
+    assert.ok(stalledPrompt(selection), JSON.stringify(selection));
+    assert.doesNotMatch(JSON.stringify(selection), /private|Not Now|Turn On/);
+    if (fault === "label") f.later.textContent = "changed";
+    if (fault === "clock") timeline.currentTime++;
+    const check = ctx.AkuInstagramRenderProbe;
+    assert.equal(check("wrong", "before"), "unverified");
+    if (["label", "clock"].includes(fault)) {
+      assert.equal(check("private", "before"), "unverified");
+    } else {
+      assert.equal(check("private", "before"), "ready", fault);
+      if (fault === "focus") handlers.focus();
+      if (fault === "new_text") f.heading.firstChild.data = "changed";
+      if (fault !== "hidden") {
+        box.opacity = "1";
+        box.getAnimations = () => [];
+        timeline.currentTime += 300;
+        if (fault !== "missing_end") handlers.animationend({ target: box, animationName: "private", isTrusted: true });
+        handlers.finish({ target: animation, isTrusted: true });
+        resolve();
+        await Promise.resolve();
+        frames.shift()?.(300);
+        frames.shift()?.(316);
+      }
+      f.enable.getBoundingClientRect = () => ({ left: 160, top: 120, width: 100, height: 24 });
+      f.doc.elementFromPoint = x => x > 150 && fault !== "obscured" ? f.enable : f.later;
+      assert.equal(check("private", "after"), ({
+        none: "eligible", obscured: "rendered_ineligible", hidden: "still_hidden",
+      })[fault] ?? "unverified", fault);
+    }
+    assert.equal(ctx.AkuInstagramRenderProbe, undefined);
+    assert.deepEqual([f.clicks, f.internalWrites, f.writes], [[], [], []]);
+  }
+});
+
 test("IG9 reuses the final notification identity and leaves every click and scroll guard in control", async () => {
   for (const mode of ["defer", "transparent", "normal", "failed", "unavailable", "disabled"]) {
     const f = notificationFixture();

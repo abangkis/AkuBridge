@@ -90,6 +90,7 @@ test("IG9 uses only the existing top-frame binding and never sends clock marks i
     const marks = { startedAt: Date.now(), first: { initialState: "normal" } };
     let injections = 0, bound;
     const prepared = {
+      renderTrial: { valid: () => scenario !== "direct" },
       lease: { tabId: scenario === "bad_tab" ? 43 : 42, ...(scenario !== "direct" && { feedDocumentId: "doc-fixture" }) },
       instagramWindowTiming(lease) {
         if (scenario === "no_marks") throw Error("No timing");
@@ -113,6 +114,10 @@ test("IG9 uses only the existing top-frame binding and never sends clock marks i
     assert.equal(injections, 1);
     assert.equal(f.payload().tabAcquisition.notificationTiming,
       ["direct", "pinned"].includes(scenario) ? "bound" : "unavailable", scenario);
+    if (scenario === "pinned") {
+      assert.equal(prepared.renderBinding.documentId, "doc-fixture");
+      assert.equal(prepared.renderBinding.attempt, f.payload().diagnosticAttempt);
+    } else assert.equal(prepared.renderBinding, undefined);
     assert.doesNotMatch(JSON.stringify(f.payload()), /startedAt|initialState|documentId|doc-fixture/);
     if (scenario === "direct") assert.deepEqual(bound, [f.payload().diagnosticAttempt, marks]);
     if (scenario === "bad_tab") assert.equal(bound, undefined);

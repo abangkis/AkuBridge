@@ -298,6 +298,53 @@ the exact insertion time, visibility to a user or a safe click. Do not infer
 the transition from a later lifecycle event or change the capture allowance
 from this evidence alone.
 
+#### Instagram rendering pilot (IG10)
+
+This experiment checks whether a single late move lets Chrome finish a
+stalled entrance animation. Run it only in a supervised, unpacked development
+capture profile. A background window may cover the desktop briefly. Check
+Windows foreground, keyboard focus and overlap independently of Chrome.
+
+1. With the capture host connected, open the extension popup and expand
+   **Instagram rendering test · Dev**. Select **Arm once**. No capture starts.
+   **Cancel test** revokes permission. A move already submitted to Chrome
+   must finish containment and cleanup.
+2. The grant expires after ten minutes or on loss of the host identity.
+   A worker wake can reuse the same extension session. The first qualifying
+   capture consumes the grant before collection, even if no popup matches.
+   There is no automatic rearm. A feed recovery earlier in that capture
+   excludes a second move.
+3. Use a fresh minimized, unfocused, isolated Adaptive Home tab on the first
+   delivery. Keep snapshot zero. The trial suppresses prompt dismissal even
+   if the button is already visible. A late move requires the IG9
+   `first.after` timing, stable hidden prompt, unchanged clocks for at least
+   one second, the depth-five mixed CSS reveal and both original buttons.
+   The existing move requests an unfocused minimized window for the same tab.
+   If Chrome returns a normal unfocused window, the existing 300 ms interval
+   allows rendering before minimization. No additional interval is requested.
+4. Inspect `coverage.instagramScrollSelection.notificationRenderPilot` and
+   the surface lifecycle. The pilot emits bounded results without page text,
+   account or browser identifiers. `moved` records a completed transfer.
+   `elapsedMs` covers the guarded attempt. `focusEvent` records an observed
+   Chrome focus change or mismatch. Chrome cannot prove desktop invisibility.
+
+| Status | Meaning |
+|---|---|
+| `not_matched` | Incomplete binding, prior scroll or unmatched stall. |
+| `cancelled`, `declined` | Timing, authority, identity or another precondition prevented the check. |
+| `no_paint_interval` | Chrome did not provide the normal background interval. |
+| `still_hidden` | The prompt still has a visibility blocker. |
+| `unverified` | The same document could not prove completion and eligibility. |
+| `rendered_ineligible` | The animation completed but control validation or hit testing failed. |
+| `eligible` | Same controls, trusted animation completion, two advancing frames, visible prompt and both hit targets verified. |
+| `focus_changed` | Focus changed during verification. Treat the run as unsafe. |
+
+Stop on any focus change, visible interruption, lost document or uncertain
+cleanup. Check release of the moved surface in the capture journal. A failed
+transfer can end the capture with a lifecycle error before there is a report.
+Keep the pilot off until review. No result proves dismissal, scrolling or
+additional Timeline items.
+
 ## LinkedIn
 
 Keep the initial scroll. It accounted for 32 of 39 selections in the F1

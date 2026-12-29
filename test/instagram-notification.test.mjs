@@ -395,8 +395,8 @@ test("late or missing popup, stale commands and gaps do not produce a comparison
 
 // Use the real worker -> content message route and recovery clock. Only the
 // browser surface and feed are synthetic. No extra probe or wait is allowed.
-async function recovery({ request = {}, tab = {}, surface = {}, retry = false, recoveryCount = 0 } = {}) {
-  let timing;
+async function recovery({ request = {}, tab = {}, surface = {}, retry = false, recoveryCount = 0, pilot = false } = {}) {
+  let timing, claims = 0, checked = 0, readOnly;
   const worker = read("service-worker.js");
   let now = 0, handler, attempts = 0;
   const waits = [], cursors = [];
@@ -426,10 +426,14 @@ async function recovery({ request = {}, tab = {}, surface = {}, retry = false, r
     AkuMediaPostProcessor: { createDeferredInbox: () => ({}) },
     SOURCE_SCRIPT_FILES: [], throwAccessChallenge() {}, assertTabLease() {},
     normalizeSourceTabLifecycle: () => ({}), structuredMediaCollectors: new Map(),
+    sourceAccessRevision: 1, managedCaptureWindow: {}, pinFeedDocument() {},
+    instagramPilot: { take() { claims++; return { valid: () => true }; } },
+    checkInstagramRendering() { checked++; },
     inspectCaptureSurface: () => ({ available: true, windowState: "minimized", windowFocused: false, ...surface }),
     sourceDefinition: () => ({}),
     collectFromTabWithDeadline: (id, payload, prepared) => {
       timing = [payload.tabAcquisition.notificationTiming, !!prepared];
+      readOnly = payload.tabAcquisition.renderPilot;
       return { ok: true, observation: payload.sourceFreshness };
     },
     recoverSourceFreshness: options => recoverSourceFreshness({
@@ -441,16 +445,34 @@ async function recovery({ request = {}, tab = {}, surface = {}, retry = false, r
     ["async function capturePreparedSource(", "async function collectXStructuredMediaEvidence("],
     ["async function probeSourceFreshness(", "async function revealPendingSourceContent("],
   ]) vm.runInContext(worker.slice(worker.indexOf(start), worker.indexOf(end)), context);
-  const result = await context.capturePreparedSource({ id: "private", payload: {
+  const result = await context.capturePreparedSource({ id: "private", type: "collect_visible",
+    instagramOwner: pilot ? "owner" : undefined, payload: {
+    adapterGrant: { version: 2, source: "instagram" },
     source: "instagram", mode: "catch_up", adapterDelivery: { seq: 1 }, acquisitionRound: 1,
     captureLeaseId: "private", instagramCommandStartMs: 100, sameTabMutationAllowed: true, ...request,
   } }, {
     tab: { id: 7 }, ownership: "managed", opened: true, openedTabDisposition: "close_after_session",
     captureVisibilityMode: "managed_window_adaptive", readiness: { state: "feed_ready" },
+    recoverInstagramPrompt: pilot ? () => {} : null,
     activateForRetry: () => false, ...tab,
   }, recoveryCount);
-  return { result, waits, attempts, timing, cursors: JSON.parse(JSON.stringify(cursors)) };
+  return { result, waits, attempts, timing, claims, checked, readOnly, cursors: JSON.parse(JSON.stringify(cursors)) };
 }
+
+test("IG10 worker reserves only a fresh managed first delivery and marks it read-only", async () => {
+  const run = await recovery({ pilot: true });
+  assert.deepEqual([run.claims, run.checked, run.readOnly], [1, 1, true]);
+  for (const config of [
+    { pilot: false }, { recoveryCount: 1 }, { request: { source: "x" } }, { request: { targetUrl: privateText } },
+    { request: { acquisitionRound: 2 } }, { tab: { recoverInstagramPrompt: null } },
+    { request: { adapterGrant: null } }, { request: { sameTabMutationAllowed: false } },
+    { surface: { windowState: "normal" } }, { surface: { windowFocused: true } },
+    { tab: { opened: false } }, { tab: { ownership: "shared" } },
+  ]) {
+    const other = await recovery({ pilot: true, ...config });
+    assert.deepEqual([other.claims, other.checked, other.readOnly], [0, 0, undefined]);
+  }
+});
 
 test("IG9 includes normal background Home without enabling the minimized sampler or adding a wait", async () => {
   const base = await recovery();

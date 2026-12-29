@@ -104,8 +104,8 @@ export function createManagedCaptureWindowRuntime(chromeApi, run = operation => 
       await cleanup.capture();
       if (result.recoverHiddenFeed) {
         const recover = result.recoverHiddenFeed;
-        result.recoverHiddenFeed = (pinDocument, observePaint) =>
-          serialize(() => recover(cleanup, pinDocument, observePaint));
+        result.recoverHiddenFeed = (pinDocument, observePaint, canMove) =>
+          serialize(() => recover(cleanup, pinDocument, observePaint, canMove));
       }
       return result;
     }),
@@ -273,7 +273,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
         lifecycleEvents,
         ...(binding.instagramTiming && { instagramWindowTiming: binding.instagramTiming.read }),
         recoverHiddenFeed: opened && isolation === "per_source" &&
-          sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once" ? async (cleanup, pinDocument, observePaint) => {
+          sourceDefinition(source)?.captureRecovery?.hiddenFeed === "move_isolated_once" ? async (cleanup, pinDocument, observePaint, canMove) => {
           const decline = (reason, state) => {
             lifecycleEvents.push(lifecycleEvent("reconciled", source, {
               outcome: "hidden_feed_window_declined", reason, previousWindowState: diagnosticWindowState(state),
@@ -290,7 +290,7 @@ function createUnserializedManagedCaptureWindowRuntime(chromeApi) {
               throw error;
             }
           });
-          const moved = await moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, verify, observePaint);
+          const moved = await moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal && !canMove, verify, observePaint, canMove);
           if (moved.reason) return decline(moved.reason, moved.state);
           lifecycleEvents.push(lifecycleEvent("reused", source, {
             outcome: "hidden_feed_window_moved", isolation, previousWindowState: moved.previousState, requestedWindowState: "minimized",
@@ -1334,7 +1334,7 @@ async function isolatedFeedTab(chromeApi, source, binding) {
   return result.reason ? null : result;
 }
 
-async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, pinDocument, observePaint) {
+async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allowNormal, pinDocument, observePaint, canMove) {
   const { windowId, tabId } = binding;
   const state = await loadState(chromeApi);
   const owned = state.sourceWindows[source];
@@ -1368,6 +1368,7 @@ async function moveHiddenFeed(chromeApi, cleanup, source, leaseId, binding, allo
   }
   // Reparent the loaded tab, never navigate it. Restoring a minimized Chrome
   // window directly can activate it even when focused:false is requested.
+  if (canMove && !canMove()) return refuse("pilot_cancelled");
   const created = await chromeApi.windows.create({ tabId, type: "normal", focused: false, state: "minimized" });
   if (!Number.isInteger(created?.id) || created.id === windowId ||
       (await chromeApi.tabs.get(tabId)).windowId !== created.id) {

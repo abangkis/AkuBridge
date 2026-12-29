@@ -274,7 +274,7 @@
       try { sample(active); } catch { active.incomplete = true; }
     }
 
-    function finish(start, probes, notification) {
+    function finish(start, probes, notification, pilot) {
       if (!active || active.start !== start) return;
       const run = active;
       active = undefined;
@@ -294,6 +294,10 @@
         };
         if (recording.profile) {
           summary.rendering.profile = { ...recording.profile, controls: recording.controls };
+          if (pilot && notification && recording.controls === "inside") {
+            try { bindRenderProbe(run, recording, locate, pilot); }
+            catch { /* A missing probe never authorizes a move. */ }
+          }
         }
       }
       return {
@@ -306,6 +310,97 @@
       };
     }
     return Object.freeze({ observe, finish });
+  }
+
+  // Keep identities in this isolated document for one short-lived readback.
+  // Neither the capture nor the service worker receives any page data here.
+  function bindRenderProbe(run, record, locate, { attempt, initialFeed, deadline, verify, pair }) {
+    const until = Math.min(deadline, Date.now() + 5_000);
+    if (!attempt || !initialFeed?.main || !Number.isFinite(until) || Date.now() >= until) return;
+    const { dialog, text, controls } = locate();
+    const original = text.data;
+    const language = /^(turn|get)\s/i.test(original.trim()) ? "en" : "id";
+    const labels = controls.map(b => b.textContent);
+    const box = inspect(text, dialog).path[record.depth];
+    const [animation] = box.getAnimations();
+    if (!record.identity?.has(animation) || !record.identity.has(animation.effect)) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    let started = false, cancelled = false, ended = false, finished = false, resolved = false;
+    let frames = false, scheduled = false, frame;
+    const timer = setTimeout(cleanup, until - Date.now());
+    function cleanup() {
+      clearTimeout(timer);
+      controller.abort();
+      if (frame != null) cancelAnimationFrame(frame);
+      if (globalThis.AkuInstagramRenderProbe === probe) delete globalThis.AkuInstagramRenderProbe;
+    }
+    function check() {
+      if (scheduled || controller.signal.aborted || !ended || !finished || !resolved) return;
+      scheduled = true;
+      frame = requestAnimationFrame(first => {
+        frame = requestAnimationFrame(second => { frames = second > first; });
+      });
+    }
+    const cancel = () => { cancelled = true; };
+    window.addEventListener("focus", cancel, options);
+    window.addEventListener("pagehide", cancel, options);
+    animation.addEventListener("cancel", cancel, options);
+    box.addEventListener("animationend", e => {
+      if (started && e.isTrusted && e.target === box && e.animationName === animation.animationName) {
+        ended = true;
+        check();
+      }
+    }, options);
+    animation.addEventListener("finish", e => {
+      if (started && e.isTrusted && e.target === animation) {
+        finished = true;
+        check();
+      }
+    }, options);
+    animation.finished.then(() => { resolved = true; check(); }, cancel);
+
+    function probe(id, stage) {
+      if (id !== attempt) return "unverified";
+      let retain = false;
+      try {
+        const match = locate();
+        if (cancelled || Date.now() >= until || match?.dialog !== dialog || match.text !== text ||
+            original !== text.data || !run.identity.has(text) || !dialog.contains(document.activeElement) ||
+            initialFeed.doc !== document.scrollingElement || initialFeed.main !== document.querySelector("main") ||
+            !initialFeed.main.isConnected || match.controls.length !== 2 ||
+            match.controls.some((b, i) => record.buttons.get(b) !== i || labels[i] !== b.textContent ||
+              !box.contains(b))) return "unverified";
+        const layout = inspect(text, dialog);
+        if (!layout || layout.path.length !== run.length ||
+            layout.path.some((el, depth) => run.identity.get(el) !== depth)) return "unverified";
+        if (stage === "before" && !started) {
+          const list = box.getAnimations();
+          const sample = opacitySample(list, box, document.timeline);
+          const trace = {};
+          if (list.length !== 1 || sample.state !== "running" || sample.animation !== animation ||
+              !record.identity.has(sample.effect) || sample.time !== record.animationTime ||
+              document.timeline.currentTime !== record.time || layout.blocker?.depth !== record.depth ||
+              layout.blocker.reason !== "transparent" || verify(dialog, trace) ||
+              trace.phase !== "prompt" || trace.reason !== "not_rendered" || !pair(dialog, language, {}, false)) {
+            return "unverified";
+          }
+          retain = started = true;
+          return "ready";
+        }
+        if (!started || stage !== "after") return "unverified";
+        if (layout.blocker) return "still_hidden";
+        if (!frames || document.timeline.currentTime <= record.time || layout.opacity[record.depth] !== 1 ||
+            box.getAnimations().length) return "unverified";
+        return verify(dialog, {}) && controls.every(button => {
+          const r = button.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 &&
+            button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        }) ? "eligible" : "rendered_ineligible";
+      } catch { return "unverified"; }
+      finally { if (!retain) cleanup(); }
+    }
+    globalThis.AkuInstagramRenderProbe = probe;
   }
   globalThis.AkuInstagramNotification = Object.freeze({ obstruction, createSampler });
 })();

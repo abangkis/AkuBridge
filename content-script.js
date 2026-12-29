@@ -863,7 +863,9 @@
           if (notification) readNotificationTiming();
           if (firstInstagram) {
             const visibility = strategy.finishNotificationObservation?.(
-              payload.instagramCommandStartMs, sourceFreshness.probeCount, notification);
+              payload.instagramCommandStartMs, sourceFreshness.probeCount, notification,
+              payload.tabAcquisition?.renderPilot === true && notification
+                ? { attempt: payload.diagnosticAttempt, initialFeed, deadline: instagramDeadline } : null);
             if (visibility) scrollSelection.notificationVisibility = visibility;
           }
           const canDeferPrompt = notification && before.dialogOwnsFocus &&

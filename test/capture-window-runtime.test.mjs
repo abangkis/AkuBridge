@@ -4,6 +4,7 @@ import { createBackgroundDispatchStore } from "../background-dispatch-store.js";
 import { createReloadCoordinator } from "../reload-coordinator.js";
 import { createSplitCaptureClient } from "../split-capture-client.js";
 import { createBridgeTiming } from "../diagnostics/bridge-timing.js";
+import { checkInstagramRendering, stalledPrompt } from "../diagnostics/instagram-render-pilot.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -2430,6 +2431,98 @@ for (const initial of ["normal", "minimized"]) {
     const runtime = createManagedCaptureWindowRuntime(chrome);
     assert.equal((await runtime.retainedFeed("instagram", "batch")).id, prepared.tab.id);
     assert.equal((await runtime.releaseSource("instagram", "batch")).released, true);
+  });
+}
+
+function instagramStall() {
+  return {
+    before: { reason: "dialog", dialogDiagnostic: { category: "notifications" }, dialogOwnsFocus: true },
+    notificationPrompt: "unverified",
+    notificationDiagnostic: { phase: "prompt", clickAttempted: false, reason: "not_rendered",
+      obstruction: { depth: 5, reason: "transparent" } },
+    notificationTiming: { status: "observed", documentHidden: true, first: { phase: "after" } },
+    notificationVisibility: { probes: 6, samples: 7, spanMs: 1461, first: "transparent", last: "transparent",
+      comparison: "unchanged", opacity: "unchanged", clock: "unchanged",
+      rendering: { documentClock: "unchanged", animationClock: "unchanged", opacityAnimation: "running", depth: 5,
+        profile: { kind: "css_animation", properties: "mixed", path: "rise", effects: "single", duration: "up_to_500ms",
+          delay: "none", direction: "normal", fill: "none", iterations: "single", rate: "unit", controls: "inside" } } },
+  };
+}
+
+test("IG10 rejects partial, progressing, previously moved and unrelated prompts", () => {
+  for (const change of [
+    s => s.before.dialogOwnsFocus = false, s => s.before.dialogDiagnostic.category = "login",
+    s => s.notificationDiagnostic.clickAttempted = true, s => s.notificationTiming.first.phase = "before",
+    s => s.notificationTiming.moved = {}, s => s.notificationVisibility.samples--,
+    s => s.notificationVisibility.rendering.documentClock = "moved",
+    s => s.notificationVisibility.rendering.animationClock = "moved",
+    s => s.notificationVisibility.rendering.profile.controls = "changed",
+    s => s.notificationVisibility.rendering.profile.fill = "both",
+  ]) {
+    const s = instagramStall();
+    change(s);
+    assert.ok(!stalledPrompt(s));
+  }
+});
+
+for (const fault of ["none", "deadline", "focus", "cancel", "document", "new_document", "user_restore", "late_focus"]) {
+  test("IG10 one managed move, document pin and release · " + fault, async () => {
+    const chrome = fakeChrome();
+    normalFeedWindow(chrome, false);
+    const prepared = await instagramRound(chrome, () => ({ state: "feed_ready", visualHydrationReady: true }));
+    const managed = createManagedCaptureWindowRuntime(chrome);
+    const original = prepared.lease;
+    const selection = instagramStall();
+    let listener, valid = true;
+    const probes = [];
+    chrome.windows.onFocusChanged = {
+      addListener(fn) { listener = fn; },
+      removeListener(fn) { assert.equal(listener, fn); listener = undefined; },
+    };
+    chrome.scripting.executeScript = async ({ target, args }) => {
+      assert.deepEqual(target, { tabId: original.tabId, documentIds: ["private-doc"] });
+      assert.equal(args[0], "private-id");
+      probes.push(args[1]);
+      if (fault === "focus" || (fault === "late_focus" && args[1] === "after")) listener(99);
+      if (fault === "cancel") valid = false;
+      if (fault === "user_restore") chrome.windowsById.get(original.windowId).state = "normal";
+      return [{ frameId: 0, documentId: "private-doc", result: args[1] === "before" ? "ready" : "eligible" }];
+    };
+    prepared.renderBinding = { attempt: "private-id", documentId: "private-doc" };
+    prepared.renderTrial = { valid: () => valid };
+    const now = Date.now();
+    const run = () => checkInstagramRendering({
+      chrome, managed, prepared, allowed: () => true,
+      pin: async tab => ({ ...original, windowId: tab.windowId, feedDocumentId:
+        fault === "document" || (fault === "new_document" && tab.windowId !== original.windowId) ? "changed" : "private-doc" }),
+      request: { captureLeaseId: "batch", instagramCommandStartMs: now,
+        adapterGrant: { browserMs: 18000, deadlineMs: now + 18000 },
+        adapterDelivery: { usedMs: 0, expiresAtMs: now + (fault === "deadline" ? 2800 : 18000) } },
+      coverage: { instagramScrollSelection: selection, performedScrolls: 0 },
+    });
+    if (fault === "new_document") await assert.rejects(run(), { code: "visible_recovery_required" });
+    else await run();
+    const report = selection.notificationRenderPilot;
+    const moved = ["none", "new_document", "late_focus"].includes(fault);
+    assert.equal(report.moved, moved);
+    assert.equal(chrome.createdWindowOptionsList.length, moved ? 2 : 1);
+    assert.equal(listener, undefined);
+    if (moved) {
+      assert.deepEqual(chrome.createdWindowOptionsList[1], { tabId: original.tabId, type: "normal", focused: false, state: "minimized" });
+      assert.equal(chrome.windowUpdates.at(-1).state, "minimized");
+      assert.equal(await prepared.recoverInstagramPrompt(() => "private-doc"), null);
+      assert.equal(chrome.createdWindowOptionsList.length, 2);
+    }
+    if (fault === "none") {
+      assert.equal(report.status, "eligible");
+      assert.deepEqual(probes, ["before", "after"]);
+      assert.notEqual(prepared.lease.windowId, original.windowId);
+    } else assert.notEqual(report.status, "eligible");
+    if (fault.includes("focus")) assert.equal(report.status, "focus_changed");
+    assert.doesNotMatch(JSON.stringify(report), /private|windowId|tabId|https/);
+    assert.equal(chrome.windowUpdates.some(update => update.focused), false);
+    assert.equal((await managed.releaseSource("instagram", "batch")).released, true);
+    assert.equal((await chrome.tabs.get(11)).windowId, 1);
   });
 }
 

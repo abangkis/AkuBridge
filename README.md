@@ -64,6 +64,11 @@ and readbacks. The passive probe runs in the isolated world and exports
 only relative timing and categories. It cannot establish a painted frame
 or authorize dismissal.
 
+The [IG10 development pilot](docs/discovery-pilot.md#instagram-rendering-pilot-ig10)
+can move the same managed tab once after a verified stall. It starts off.
+The trial checks button eligibility without dismissing the prompt. A window
+may briefly appear even when Chrome keeps keyboard focus elsewhere.
+
 ### Instagram article matching in v214
 
 Partial Home recovery checks that the byline and post media belong to the

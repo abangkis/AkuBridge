@@ -56,8 +56,10 @@
     notificationTiming(attempt) {
       return globalThis.AkuInstagramNotificationStart?.take(attempt, () => identifyNotification(false));
     },
-    finishNotificationObservation(start, probes, notification) {
-      return notificationSampler?.finish(start, probes, notification);
+    finishNotificationObservation(start, probes, notification, pilot) {
+      return notificationSampler?.finish(start, probes, notification, pilot && {
+        ...pilot, verify: notificationDeferralButton, pair: inspectNotificationPair,
+      });
     },
     blocksFeedScroll,
     restoreAfterScrollRetry(position) {
@@ -519,6 +521,21 @@
       language = /^(turn|get)\s/i.test(node.data.trim()) ? "en" : "id";
     }
     if (!language) return reject("prompt_missing");
+    const later = inspectNotificationPair(dialog, language, trace, true);
+    if (!later) return null;
+    trace.phase = "hit_test";
+    const rect = later.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    if (!(rect.width > 0 && rect.height > 0)) return reject("empty_bounds");
+    if (!later.contains(hit)) return reject(hit ? "occluded" : "no_target");
+    return later;
+  }
+
+  function inspectNotificationPair(dialog, language, trace, requireVisible) {
+    const reject = reason => {
+      trace.reason = reason;
+      return null;
+    };
     trace.phase = "controls";
     const buttons = [...dialog.querySelectorAll('button,[role="button"]')];
     if (buttons.length !== 2) return reject("button_count");
@@ -527,7 +544,7 @@
       if (b.form) return reject("form_owner");
       if (b.matches(':disabled,[form],[formaction],[popovertarget],[commandfor]')) return reject("disabled_or_bound");
       if (b.closest('[inert],[hidden],[aria-disabled="true"],[aria-hidden="true"]')) return reject("inactive");
-      if (!rendered(b)) return reject("not_rendered");
+      if (requireVisible && !rendered(b)) return reject("not_rendered");
     }
     trace.phase = "labels";
     const normalize = text => text.trim().replace(/\s+/g, " ").toLowerCase();
@@ -549,11 +566,6 @@
       return match;
     });
     if (!later || !enable) return reject("pair_unverified");
-    trace.phase = "hit_test";
-    const rect = later.getBoundingClientRect();
-    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    if (!(rect.width > 0 && rect.height > 0)) return reject("empty_bounds");
-    if (!later.contains(hit)) return reject(hit ? "occluded" : "no_target");
     return later;
   }
 
@@ -588,6 +600,7 @@
       if (dialog.contains(initialFeed.main)) return finish("unverified", "encloses_feed");
       const later = notificationDeferralButton(dialog, trace);
       if (!later) return "unverified";
+      if (tab.renderPilot === true) return finish("unverified", "pilot_read_only");
       trace.phase = "before_click";
       if (!later.isConnected) return finish("unverified", "detached");
       if (!safe()) return finish("unverified", "unsafe_context");

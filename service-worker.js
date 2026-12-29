@@ -66,6 +66,7 @@ import {
 } from "./bridge-capabilities.js";
 import { AKU_BROWSER_LOOPBACK_ORIGIN } from "./loopback-origin.js";
 import { BRIDGE_DEPLOYMENT } from "./bridge-deployment.js";
+import { createInstagramRenderPilot, checkInstagramRendering } from "./diagnostics/instagram-render-pilot.js";
 import {
   AKU_BROWSER_INSTALL_RECOVERY_ALARM,
   AKU_BROWSER_INSTALL_RECOVERY_MAX_TABS,
@@ -166,6 +167,9 @@ let sourceAccessReconciliation = Promise.resolve();
 let sourceAccessRevision = 0;
 let installedTabRecoveryQueue = Promise.resolve();
 const commandGuard = createCommandGuard();
+const instagramPilot = createInstagramRenderPilot({
+  deployment: BRIDGE_DEPLOYMENT, chrome, owner: () => splitCaptureClient.recoveryOwner(),
+});
 const managedCaptureWindow = createManagedCaptureWindowRuntime(chrome, (operation, scope) => reloadCoordinator.run(operation, scope));
 const reloadCoordinator = createReloadCoordinator({
   storage: chrome.storage.session,
@@ -352,6 +356,11 @@ chrome.permissions.onRemoved.addListener(() => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "AKU_INSTAGRAM_RENDER_PILOT") {
+    if (!isTrustedExtensionPage(sender)) return false;
+    instagramPilot.control(sender, message.action).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
   if (message?.type === globalThis.AkuCaptureDecisionDiagnostics.messageType) {
     let operation;
     if (sender.id === chrome.runtime.id && sender.frameId === 0 && Number.isInteger(sender.tab?.id)) {
@@ -831,7 +840,7 @@ async function dispatchRun(message) {
     const captureStarted = Date.now();
     // Charge readiness and any tab recovery against the same browser allowance.
     const observation = await captureWithSourceTabRecovery(command.payload.source === "instagram"
-      ? { ...command, payload: { ...command.payload, instagramCommandStartMs: captureStarted } }
+      ? { ...command, instagramOwner: owner, payload: { ...command.payload, instagramCommandStartMs: captureStarted } }
       : command);
     if (command.payload.adapterGrant) {
       const now = Date.now();
@@ -1360,7 +1369,7 @@ async function captureWithSourceTabRecovery(command) {
       return observation;
     } catch (error) {
       const sourcePolicy = sourceDefinition(command.payload.source);
-      const retry = !error?.feedReloadAttempted && !prepared?.readiness?.managedFeedReload &&
+      const retry = !prepared?.renderTrial && !error?.feedReloadAttempted && !prepared?.readiness?.managedFeedReload &&
         !error?.linkedInReplacement && !prepared?.readiness?.linkedInReadiness?.replacement &&
         !(Date.now() >= command.payload.adapterDelivery?.expiresAtMs) && shouldRetrySourceTab({
         error,
@@ -1393,6 +1402,7 @@ async function captureWithSourceTabRecovery(command) {
       }
     } finally {
       if (prepared) {
+        prepared.renderTrial?.finish();
         await prepared.restoreFocus();
         if (prepared.closeOnExit && !prepared.closed) {
           await chrome.tabs.remove(prepared.tab.id).catch(() => undefined);
@@ -1524,6 +1534,15 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
       ...(observeStart && { notificationTiming: "unavailable" }),
     },
   };
+  if (observeStart && observeNotification && prepared.recoverInstagramPrompt && command.instagramOwner &&
+      command.type === "collect_visible" && request.adapterGrant?.source === "instagram" &&
+      request.adapterGrant.version === 2 && prepared.readiness?.state === "feed_ready") {
+    prepared.renderTrial = await instagramPilot.take();
+    if (prepared.renderTrial) {
+      prepared.renderAccessRevision = sourceAccessRevision;
+      payload.tabAcquisition.renderPilot = true;
+    }
+  }
   const collect = () => collectFromTabWithDeadline(prepared.tab.id, payload, observeStart ? prepared : null);
   const response = structuredCollector
     ? (await captureWithParallelStructuredMedia({
@@ -1563,6 +1582,15 @@ async function capturePreparedSource(command, prepared, sourceTabRecoveryCount) 
     throw new Error(response?.message || "Source content script failed.");
   }
   await assertTabLease(prepared.lease, "after_capture", response.linkedInActions);
+  if (prepared.renderTrial) {
+    await checkInstagramRendering({
+      chrome, managed: managedCaptureWindow, pin: pinFeedDocument, prepared, request,
+      coverage: response.observation.coverage,
+      allowed: () => prepared.renderAccessRevision === sourceAccessRevision && !commandGuard.isTerminal(command.id) &&
+        command.instagramOwner === splitCaptureClient.headers()["X-Aku-Capture-Instance"],
+    });
+    if (prepared.renderBinding && prepared.lease.feedDocumentId) await assertTabLease(prepared.lease, "after_capture");
+  }
   return response.observation;
 }
 
@@ -1958,6 +1986,9 @@ async function findOrOpenSourceTab(
     }
     if (source === "instagram" && isolatedFeed && opened && acquisitionRound === 1) {
       prepared.instagramWindowTiming = managed.instagramWindowTiming;
+      if (!managed.lifecycleEvents?.some(e => e.outcome?.startsWith("hidden_feed_window_"))) {
+        prepared.recoverInstagramPrompt = options.recoverHiddenFeed;
+      }
     }
     prepared.closeOnExit = false;
     return prepared;
@@ -3346,6 +3377,9 @@ async function collectFromTabWithDeadline(tabId, payload, instagram = null) {
             if (marks && bound && frames.length === 1 && frame.frameId === 0 && frame.result === true &&
                 (!instagram.lease.feedDocumentId || instagram.lease.feedDocumentId === frame.documentId)) {
               capturePayload.tabAcquisition.notificationTiming = "bound";
+              if (instagram.renderTrial?.valid()) {
+                instagram.renderBinding = { attempt: capturePayload.diagnosticAttempt, documentId: frame.documentId };
+              }
             }
           } catch { /* Unproved document identity leaves diagnostics unavailable. */ }
         }
