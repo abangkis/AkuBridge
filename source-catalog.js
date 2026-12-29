@@ -6,7 +6,7 @@ const SOURCE_DEFINITIONS = Object.freeze([
   Object.freeze({
     id: "x",
     displayName: "X",
-    adapterVersion: "x-dom-v25",
+    adapterVersion: "x-dom-v26",
     adapterScript: "adapters/x-adapter.js",
     supportScripts: Object.freeze([X_REPLY_DIAGNOSTIC_SCRIPT, "x-media-evidence-runtime.js", ...X_DOM_SHADOW_SCRIPTS]),
     ...feedRoutes.x,

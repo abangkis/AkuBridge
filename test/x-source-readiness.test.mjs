@@ -126,7 +126,7 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
   });
   for (const file of ["capture-primitives.js", "source-adapter-runtime.js", "adapters/x-adapter.js",
     ...(sharedDOM ? ["shared-dom-engine/browser-runtime.js", "adapters/x-dom-shadow.js"] : []),
-    "bounded-capture-policy.js", ...DIAGNOSTIC_SCRIPTS, "content-script.js"]) {
+    "bounded-capture-policy.js", "source-freshness-runtime.js", ...DIAGNOSTIC_SCRIPTS, "content-script.js"]) {
     const source = fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     const fixtureSource = file === "content-script.js"
       ? source.replace(/\}\)\(\);\s*$/, "  globalThis.extractFixtureBlock = extractBlock;\n})();")
@@ -141,6 +141,7 @@ function createProbe(articles, { entries = [], url = "https://x.com/home", subfr
   };
   probe.extract = (article) => context.extractFixtureBlock(article, "x", 4_000, context.window);
   probe.view = window;
+  probe.freshness = () => context.AkuSourceFreshnessRuntime.probe("x");
   probe.document = document;
   probe.reveal = (fields = {}, sender = { id: "fixture" }) => {
     let result;
@@ -289,6 +290,25 @@ test("Home article admits only a single primary status corroborated by its heade
   assert.equal(probe().state, "feed_hydrating");
   links.splice(0, links.length, link("/fixture/status/123456/photo/1"), link("/fixture/status/123456", true));
   assert.equal(probe().state, "feed_hydrating");
+});
+
+test("X4 reads the primary Home header, ignoring a changed citation and changing engagement", () => {
+  const { article, links, link } = homeArticle();
+  article.isConnected = true;
+  const probe = createProbe([article], { sharedDOM: true });
+  assert.equal(probe.freshness().feedFingerprint, "123456");
+  links[1] = link("/quoted/status/777777", true);
+  article.innerText = "Owned text 4321 views";
+  assert.equal(probe.freshness().feedFingerprint, "123456");
+  links.push(link("/fixture/status/999999"));
+  assert.equal(probe.freshness().feedFingerprint, "");
+  links.shift();
+  assert.equal(probe.freshness().feedFingerprint, "999999");
+  const copy = homeArticle();
+  copy.article.isConnected = true;
+  const dup = homeArticle();
+  dup.article.isConnected = true;
+  assert.equal(createProbe([copy.article, dup.article], { sharedDOM: true }).freshness().feedFingerprint, "");
 });
 
 function offscreenFeed() {
@@ -878,6 +898,21 @@ test("X extends a single reveal for distant verified articles and still requires
       targetTopPx: top, viewportHeightPx: 917, distancePx: step });
     assert.deepEqual(moves, [step]);
     assert.equal(probe().state, "feed_ready");
+  }
+});
+
+test("X3 preserves the lead-in without expanding reach or authorizing another scroll", () => {
+  for (const [top, original, lead] of [[1686, 1662, 434], [3307, 3283, 434], [3709, 3668, 417]]) {
+    const { probe, moves, tops } = offscreenFeed();
+    tops.fill(5800, 3);
+    tops[5] = top;
+    assert.equal(probe().state, "feed_hydrating");
+    assert.deepEqual({ ...probe.reveal({ preserveLeadIn: true }) }, { ok: true, moved: true, reason: "requested",
+      targetTopPx: top, viewportHeightPx: 917, distancePx: original - lead, leadInPx: lead });
+    assert.deepEqual(moves, [original - lead]);
+    assert.equal(probe().state, "feed_ready");
+    assert.equal(probe.reveal({ preserveLeadIn: true }).moved, false);
+    assert.equal(moves.length, 1);
   }
 });
 

@@ -2323,6 +2323,7 @@ async function prepareLoadedSourceTab(tab, source, opened, options, trace) {
         reserve();
         return chrome.tabs.sendMessage(tab.id, {
           type: "AKU_BROWSER_REVEAL_READY_CANDIDATE", source, feedUrl: pinned.boundUrl, deadline,
+          ...(opened && options.readinessScroll.preserveLeadIn && { preserveLeadIn: true }),
         }, { documentId: pinned.feedDocumentId });
       })) : null;
   const recaptureTarget = options.recaptureTarget;
@@ -3243,6 +3244,7 @@ async function openNativePostInReaderWindow(source, value, readerIntent = null) 
 let latestReaderObservation;
 
 async function probeSourceFreshness(tabId, source, notificationSample) {
+  const expectedRevision = "source-freshness-runtime-v2";
   const message = {
     type: "AKU_BROWSER_PROBE_SOURCE_FRESHNESS",
     source,
@@ -3255,7 +3257,7 @@ async function probeSourceFreshness(tabId, source, notificationSample) {
     response = null;
   }
   throwAccessChallenge(response, source, "freshness");
-  if (response?.ok && response.freshness?.runtimeRevision === "source-freshness-runtime-v1") {
+  if (response?.ok && response.freshness?.runtimeRevision === expectedRevision) {
     return response.freshness;
   }
   await chrome.scripting.executeScript({
@@ -3264,7 +3266,9 @@ async function probeSourceFreshness(tabId, source, notificationSample) {
   });
   response = await chrome.tabs.sendMessage(tabId, message);
   throwAccessChallenge(response, source, "freshness");
-  if (!response?.ok) throw new Error(response?.message || "Source freshness probe failed.");
+  if (!response?.ok || response.freshness?.runtimeRevision !== expectedRevision) {
+    throw new Error(response?.message || "Source freshness probe failed.");
+  }
   return response.freshness;
 }
 

@@ -216,6 +216,62 @@ function fakeClock() {
   };
 }
 
+function checkXFeed(changes, options = {}) {
+  const sample = probe("x", { visibility: "hidden", fingerprint: "12345|67890" });
+  const feed = { ...sample, visibleCandidateCount: 2, fingerprintByID: true,
+    strategy: { ...sample.strategy, version: "x-freshness-v2", stableNewFeedMs: 2750,
+      wakeObservationMs: 3500, probeIntervalMs: 250 } };
+  return checkNewFeed(changes.map(change => ({ ...feed, ...change })), { source: "x", ...options });
+}
+
+test("X4 shortens a stable managed Home only, without persisting primary IDs", async () => {
+  const result = await checkXFeed([{}]);
+  assert.equal(result.evidence, "stable_new_feed");
+  assert.equal(result.waitMs, 2750);
+  assert.equal(result.probeCount, 12);
+  assert.equal(result.feedMutation, false);
+  assert.equal(JSON.stringify(result).includes("12345"), false);
+  for (const options of [{ managedFeedReady: false }, { opened: false, backgroundAtDispatch: true }]) {
+    assert.equal((await checkXFeed([{}], options)).waitMs, 3500);
+  }
+  const followUp = await checkXFeed([{ pendingContentDetected: true }], {
+    acquisitionRound: 2, activate: () => assert.fail("wake"), reveal: () => assert.fail("reveal"),
+  });
+  assert.equal(followUp.outcome, "follow_up_preserved");
+  assert.equal(followUp.waitMs, 0);
+});
+
+test("X4 does not count reordering, disappearance or incomplete identities as new posts", async () => {
+  for (const change of [
+    { feedFingerprint: "67890|12345" }, { feedFingerprint: "67890", visibleCandidateCount: 1 },
+    { feedFingerprint: "" }, { fingerprintByID: undefined, feedFingerprint: "new text" },
+    { scrollY: 40 }, { documentVisibility: "visible" },
+  ]) {
+    const result = await checkXFeed([{}, change, {}]);
+    assert.equal(result.waitMs, 3500);
+    assert.equal(result.feedChanged, false);
+  }
+  assert.equal((await checkXFeed([{ feedFingerprint: "" }, {}])).waitMs, 3500);
+});
+
+test("X4 handles changes and pending controls at 2750ms and later when evidence was uncertain", async () => {
+  const boundary = Array(11).fill({});
+  const changed = { feedFingerprint: "11111|12345" };
+  assert.equal((await checkXFeed([...boundary, changed])).outcome, "feed_changed_after_wake");
+  const late = await checkXFeed([{}, { feedFingerprint: "" }, ...boundary, changed]);
+  assert.equal(late.waitMs, 3250);
+  assert.equal(late.outcome, "feed_changed_after_wake");
+  const pending = { pendingContentDetected: true, pendingContentLabel: "Show 3 posts" };
+  await assert.rejects(checkXFeed([...boundary, pending]), { code: "freshness_unavailable" });
+  let reveals = 0;
+  const result = await checkXFeed([...boundary, pending], {
+    sameTabMutationAllowed: true, pendingContentPolicy: "reveal_if_present",
+    reveal: async () => { reveals++; return { evidence: "feed_fingerprint_changed" }; },
+  });
+  assert.equal(reveals, 1);
+  assert.equal(result.outcome, "pending_content_revealed");
+});
+
 test("LinkedIn shortens only a stable newly opened managed feed", async () => {
   const sample = probe("linkedin", { visibility: "hidden" });
   const feed = { ...sample, visibleCandidateCount: 2, strategy: { ...sample.strategy,

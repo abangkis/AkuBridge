@@ -229,10 +229,28 @@ the same adapter assets. The owner must separately permit each action.
 
 | Adapter | Browser strategy | Worker verification | Pending-content reveal |
 | --- | --- | --- | --- |
-| X | `x-freshness-v1` | `x-worker-freshness-v1` | Yes |
+| X | `x-freshness-v2` | `x-worker-freshness-v1` | Yes |
 | LinkedIn | `linkedin-freshness-v2` | `linkedin-worker-freshness-v1` | Yes |
 | Instagram | `instagram-freshness-v2` | `instagram-worker-current-v1` | No. Uses `settled_current` |
 | Facebook | `facebook-freshness-v1` | Disabled | No |
+
+On X Home, the Windowed adapter checks up to three visible primary post IDs.
+Engagement edits, reordered cards and removals do not prove that another post
+arrived. A newly opened, managed feed can finish after 2.75 seconds of stable
+observations. Missing or conflicting IDs, ads and unstable samples keep the
+3.5-second window. A pending control still requires explicit same-tab permission
+and a new post ID that remains visible after settling. Follow-ups keep their
+frontier without another wake or reveal. Worker verification is unchanged.
+
+Two adjustments use the existing half-viewport scroll plan on managed X Home.
+The readiness scroll can leave more of the preceding feed visible by moving a
+verified card to the middle of the viewport. Only a confirmed landing can add
+the saved distance to the next scheduled step. On the first continuation,
+the adapter can advance one viewport when a live anchor matches, the snapshot
+is entirely repeated and a verified unseen post lies beyond the normal step.
+Nearby or uncertain candidates keep the normal distance. Inspect
+`readinessCandidateScroll.leadInPx`, `xContinuationStep` and `scrollDeltas`
+together. Neither adjustment adds scrolls, refreshes or acquisition rounds.
 
 Instagram Bridge can finish freshness checks early on the first round of a
 new managed feed that passed readiness. The visible candidate count, nonempty
@@ -297,7 +315,7 @@ reference still listed `x-dom-v23`.
 ```mermaid
 flowchart LR
     V["Generic visibility orchestrator<br/>Quiet or Adaptive"] --> DOM["Rendered source DOM"]
-    DOM --> XA["X adapter<br/>x-dom-v25<br/>x-freshness-v1<br/>x-media-acquisition-v2"]
+    DOM --> XA["X adapter<br/>x-dom-v26<br/>x-freshness-v2<br/>x-media-acquisition-v2"]
     DOM --> LA["LinkedIn adapter<br/>linkedin-dom-v26<br/>linkedin-freshness-v2<br/>linkedin-media-acquisition-v3"]
     DOM --> FA["Facebook adapter<br/>facebook-dom-v19<br/>facebook-media-acquisition-v2"]
     DOM --> IA["Instagram adapter<br/>instagram-dom-v9<br/>instagram-media-acquisition-v2"]

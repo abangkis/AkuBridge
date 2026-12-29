@@ -1,5 +1,5 @@
 (() => {
-  const runtimeRevision = "source-freshness-runtime-v1";
+  const runtimeRevision = "source-freshness-runtime-v2";
   const sourceAdapters = globalThis.AkuSourceAdapters;
   if (!sourceAdapters) throw new Error("AkuBridge source-adapter runtime was not loaded.");
 
@@ -8,6 +8,7 @@
     const strategy = adapter.freshness;
     const candidates = adapter.discoverCandidates({ compactText, uniqueElements }).candidates ?? [];
     const visibleCandidates = candidates.filter(isVisibleInWindow).slice(0, 3);
+    const byID = !!strategy.visiblePostIDs && adapter.feedIdentity.matchesFeedURL(window.location.href);
     const pending = detectPendingControl(
       strategy.pendingContentPattern,
       strategy.rejectInsideFeedCandidate ? candidates : [],
@@ -20,7 +21,7 @@
         wakeWhenBackground: strategy.wakeWhenBackground,
         settledWakeIsCurrent: strategy.settledWakeIsCurrent,
         wakeObservationMs: strategy.wakeObservationMs,
-        stableNewFeedMs: strategy.stableNewFeedMs,
+        stableNewFeedMs: strategy.visiblePostIDs && !byID ? undefined : strategy.stableNewFeedMs,
         probeIntervalMs: strategy.probeIntervalMs,
         revealSupported: strategy.revealSupported,
         revealObservationMs: strategy.revealObservationMs,
@@ -29,7 +30,8 @@
       documentVisibility: document.visibilityState,
       pendingContentDetected: Boolean(pending),
       pendingContentLabel: pending?.label ?? "",
-      feedFingerprint: fingerprint(visibleCandidates),
+      ...(byID && { fingerprintByID: true }),
+      feedFingerprint: byID ? strategy.visiblePostIDs(visibleCandidates) : fingerprint(visibleCandidates),
       visibleCandidateCount: visibleCandidates.length,
       scrollY: Math.round(readScrollY(candidates)),
       checkedAt: new Date().toISOString(),
@@ -50,6 +52,10 @@
       throw new Error("The pending new-content control was no longer available.");
     }
     const before = probe(source);
+    if (adapter.freshness.visiblePostIDs && (!before.fingerprintByID || !before.feedFingerprint ||
+        !signal.element.isConnected || before.pendingContentLabel !== signal.label)) {
+      throw new Error("Cannot verify the visible feed before revealing pending posts.");
+    }
     signal.element.click();
     const observationMs = Math.max(
       clampInteger(timeoutMs, 500, 15_000, 5_000),
@@ -60,22 +66,26 @@
     while (Date.now() < deadline) {
       await delay(Math.min(100, deadline - Date.now()));
       after = probe(source);
-      if (changed(before.feedFingerprint, after.feedFingerprint)) break;
+      if (globalThis.AkuBoundedCapturePolicy.hasChangedFeedProbe(before, after)) break;
     }
-    if (!changed(before.feedFingerprint, after.feedFingerprint)) {
+    if (!globalThis.AkuBoundedCapturePolicy.hasChangedFeedProbe(before, after)) {
       throw new Error(
         `The ${source} pending-content control "${signal.label}" did not reveal a changed, visible feed within ${observationMs}ms.`,
       );
     }
     await delay(clampInteger(settleMs, 100, 2_000, 700));
-    if (!adapter.matchesPage()) {
+    if (!adapter.matchesPage() || (before.fingerprintByID && !adapter.feedIdentity.matchesFeedURL(window.location.href))) {
       throw new Error(`The ${source} pending-content action left the approved source page.`);
+    }
+    const settled = probe(source);
+    if (before.fingerprintByID && !globalThis.AkuBoundedCapturePolicy.hasChangedFeedProbe(before, settled)) {
+      throw new Error("The changed post was no longer visible after settling.");
     }
     return {
       evidence: "feed_fingerprint_changed",
       label: signal.label,
       preActionScrollY: before.scrollY,
-      postActionScrollY: probe(source).scrollY,
+      postActionScrollY: settled.scrollY,
     };
   }
 
@@ -127,10 +137,6 @@
       .map((element) => compactText(element.innerText).slice(0, 400))
       .filter(Boolean)
       .join("|");
-  }
-
-  function changed(before, after) {
-    return Boolean(before && after && before !== after);
   }
 
   function readScrollY(candidates) {

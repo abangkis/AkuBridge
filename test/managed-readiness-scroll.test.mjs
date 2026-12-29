@@ -156,6 +156,22 @@ test("readiness evidence only retains allowlisted reasons and bounded geometry",
   assert.equal(scroll.evidence.distancePx, undefined);
 });
 
+test("X3 keeps one readiness reservation and requires a remaining half-screen step", async () => {
+  const input = { ...payload, scrollFraction: 0.5, adapterGrant: { version: 2, source: "x" }, adapterDelivery: { seq: 1 } };
+  for (const change of [{ scrolls: 1 }, { scrollFraction: 0.8 }, { source: "linkedin" }, { adapterGrant: null }]) {
+    assert.equal(createReadinessScroll({ ...input, ...change }, config).preserveLeadIn, false);
+  }
+  const scroll = createReadinessScroll(input, config);
+  assert.equal(scroll.preserveLeadIn, true);
+  await scroll.attempt(sample, 2000, Date.now() + 5000, async (_, reserve) => {
+    reserve();
+    return { ok: true, moved: true, reason: "requested", leadInPx: 434, private: "ignored" };
+  });
+  assert.equal(scroll.evidence.leadInPx, 434);
+  assert.equal(scroll.evidence.private, undefined);
+  assert.equal(normalizeCapturePlan({ ...input, sourceReadiness: { candidateScroll: scroll.evidence } }).scrolls, 1);
+});
+
 test("extended reach is opt-in and bounded even with an invalid adapter limit", () => {
   const viewport = { top: 0, bottom: 917, left: 0, right: 929 };
   const rect = { top: 3709, height: 96, width: 566, left: 210, right: 776 };

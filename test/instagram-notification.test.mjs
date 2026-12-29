@@ -416,7 +416,7 @@ async function recovery({ request = {}, tab = {}, surface = {}, retry = false, r
     },
     AkuSourceAdapters: { get: () => ({ observeNotification(cursor) { cursors.push(cursor); } }) },
     AkuSourceFreshnessRuntime: { probe: source => ({
-      source, runtimeRevision: "source-freshness-runtime-v1", documentVisibility: "hidden",
+      source, runtimeRevision: "source-freshness-runtime-v2", documentVisibility: "hidden",
       pendingContentDetected: false, feedFingerprint: "stable", visibleCandidateCount: 1, scrollY: 0,
       strategy: { wakeWhenBackground: true, settledWakeIsCurrent: true, stableNewFeedMs: 1250,
         wakeObservationMs: 3500, probeIntervalMs: 250 },

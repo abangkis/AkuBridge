@@ -181,7 +181,7 @@
         reveal.reason = "state_changed";
         probeSourceReadiness(message.source, false, false, (adapter, context, candidates) => {
           reveal = Date.now() < message.deadline
-            ? revealVerifiedCandidate(adapter, context, candidates)
+            ? revealVerifiedCandidate(adapter, context, candidates, message.preserveLeadIn === true)
             : { moved: false, reason: "deadline" };
         });
       }
@@ -767,6 +767,7 @@
     const scrollDeltas = [];
     let performedScrolls = 0;
     let linkedInScrollDecision;
+    let xContinuationStep;
     // Window continuations cannot replay element-relative coordinates.
     let continuationReady = internalFeed ? false : undefined;
     let unseenAhead;
@@ -971,7 +972,23 @@
         const adapter = sourceAdapters.get(source);
         const captureTuning = adapter.captureTuning ?? {};
         const scrollStepMultiplier = captureTuning.scrollStepMultiplier ?? 1;
-        const step = Math.max(320, viewportHeight(scrollContext) * plan.scrollFraction * scrollStepMultiplier);
+        const height = viewportHeight(scrollContext);
+        let step = Math.max(320, height * plan.scrollFraction * scrollStepMultiplier);
+        if (delivery && index === 0 && scrollContext === window && adapter.firstWindowStep) {
+          const adjustment = adapter.firstWindowStep({
+            payload, plan, freshness: sourceFreshness, snapshot, anchorMatched: continuationAnchorMatched,
+            allowContinuation: capturePolicy.xUnseenAhead === true, step, position: beforeScrollY, height,
+            discover: () => discoverSourceCandidates(source).candidates, seen: delivery.seen,
+          });
+          if (adjustment && Date.now() + plan.scrollSettleMs >= operationDeadlineAtMs) {
+            scrollStopReason = "deadline";
+            break;
+          }
+          if (adjustment?.step >= step && adjustment.step <= height) {
+            step = adjustment.step;
+            xContinuationStep = adjustment.decision;
+          }
+        }
         if (canContinue && index > 0 && index === scrollLimit - 1 &&
             continuation.finalScroll && captureTuning.scrollStrategy !== "next_candidate") {
           const decision = continuation.finalScroll({
@@ -1266,6 +1283,7 @@
         ...(instagramScroll && { instagramScroll }),
         scrollStopReason,
         ...(linkedInScrollDecision ? { linkedInScrollDecision } : {}),
+        ...(xContinuationStep && { xContinuationStep }),
         originalScrollY: Math.round(restorePosition.y),
         finalScrollY,
         restoreAttempted,
@@ -2429,7 +2447,7 @@
     scrollContext.scrollTop += top;
   }
 
-  function revealVerifiedCandidate(adapter, scrollContext, verified) {
+  function revealVerifiedCandidate(adapter, scrollContext, verified, preserveLeadIn) {
     const viewport = scrollContext === window
       ? { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
       : scrollContext.getBoundingClientRect();
@@ -2461,6 +2479,13 @@
       viewportHeightPx: Math.round(height),
     };
     if (!Number.isFinite(distance)) return { moved: false, reason: "too_far", ...geometry };
+    if (preserveLeadIn && scrollContext === window && adapter.readinessLeadIn) {
+      const lead = adapter.readinessLeadIn({ target, distance, height });
+      if (Number.isInteger(lead) && lead > 0 && lead < distance && lead <= height / 2) {
+        distance -= lead;
+        geometry.leadInPx = lead;
+      }
+    }
     scrollByContext(scrollContext, distance);
     return { moved: true, reason: "requested", ...geometry, distancePx: Math.round(distance) };
   }

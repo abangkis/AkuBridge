@@ -18,7 +18,7 @@ test("source adapters register independently behind one contract", () => {
   assert.deepEqual(
     [...context.AkuSourceAdapters.capabilities()].map(({ source, version }) => ({ source, version })),
     [
-      { source: "x", version: "x-dom-v25" },
+      { source: "x", version: "x-dom-v26" },
       { source: "linkedin", version: "linkedin-dom-v26" },
       { source: "facebook", version: "facebook-dom-v19" },
       { source: "instagram", version: "instagram-dom-v9" },
@@ -348,7 +348,7 @@ test("the complete adapter bundle can replace its current registry generation", 
   assert.deepEqual(
     [...context.AkuSourceAdapters.capabilities()].map(({ source, version }) => ({ source, version })),
     [
-      { source: "x", version: "x-dom-v25" },
+      { source: "x", version: "x-dom-v26" },
       { source: "linkedin", version: "linkedin-dom-v26" },
       { source: "facebook", version: "facebook-dom-v19" },
       { source: "instagram", version: "instagram-dom-v9" },
@@ -360,7 +360,7 @@ test("Browser freshness capabilities stay independent of worker verification ide
   const context = createBrowserContext();
   runScript(context, "source-adapter-runtime.js");
   for (const [source, version, worker, reveal] of [
-    ["x", "x-freshness-v1", "x-worker-freshness-v1", true],
+    ["x", "x-freshness-v2", "x-worker-freshness-v1", true],
     ["linkedin", "linkedin-freshness-v3", "linkedin-worker-freshness-v1", true],
     ["instagram", "instagram-freshness-v2", "instagram-worker-current-v1", false],
     ["facebook", "facebook-freshness-v1", undefined, false],
@@ -369,7 +369,7 @@ test("Browser freshness capabilities stay independent of worker verification ide
     const registry = context.AkuSourceAdapters;
     const browser = registry.capabilities().find(row => row.source === source);
     const { verification, stableNewFeedMs } = registry.get(source).freshness;
-    assert.equal(stableNewFeedMs, ({ instagram: 1250, linkedin: 1500 })[source]);
+    assert.equal(stableNewFeedMs, ({ x: 2750, instagram: 1250, linkedin: 1500 })[source]);
     assert.equal(browser.freshnessVersion, version);
     assert.equal(browser.actions.includes("reveal_pending_content"), reveal, source);
     assert.equal(verification.enabled, Boolean(worker), source);

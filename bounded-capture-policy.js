@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.AkuBoundedCapturePolicy) return;
+  if (globalThis.AkuBoundedCapturePolicy?.hasChangedFeedProbe) return;
 
   // Independent build switches keep the Instagram trial running during LinkedIn rollback.
   const discoveryTrialSource = "instagram";
@@ -248,6 +248,15 @@
       afterFingerprint.length > 0 &&
       beforeFingerprint !== afterFingerprint
     );
+  }
+
+  function hasChangedFeedProbe(before, after) {
+    if (before.fingerprintByID !== after.fingerprintByID ||
+        !hasChangedVisibleFeed(before.feedFingerprint, after.feedFingerprint)) return false;
+    if (!before.fingerprintByID) return true;
+    // Reordering or losing a card does not establish that another post arrived.
+    const previous = new Set(before.feedFingerprint.split("|"));
+    return after.feedFingerprint.split("|").some(id => id && !previous.has(id));
   }
 
   function platformIdFromCandidates(source, values) {
@@ -737,6 +746,7 @@
     deliveryWindow,
     countNewCandidates,
     hasChangedVisibleFeed,
+    hasChangedFeedProbe,
     platformIdFromCandidates,
     normalizeMediaCandidates,
     xAssetIdentity,

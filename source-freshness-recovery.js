@@ -1,4 +1,5 @@
 import { AkuBridgeError } from "./bridge-runtime-policy.js";
+import "./bounded-capture-policy.js";
 
 const TERMINAL_READY = new Set([
   "active_feed_ready",
@@ -110,11 +111,12 @@ export async function recoverSourceFreshness({
     base.pendingContentAction = current.pendingContentDetected ? "not_activated" : "not_detected";
     base.documentVisibleObserved ||= current.documentVisibility === "visible";
     if (current.pendingContentDetected) break;
-    if (feedChanged(initial, current)) {
+    if (globalThis.AkuBoundedCapturePolicy.hasChangedFeedProbe(initial, current)) {
       base.feedChanged = true;
       break;
     }
     stable &&= current.pendingContentDetected === false &&
+      current.fingerprintByID === initial.fingerprintByID &&
       current.feedFingerprint === initial.feedFingerprint &&
       current.visibleCandidateCount === initial.visibleCandidateCount &&
       current.scrollY === initial.scrollY &&
@@ -226,12 +228,6 @@ function normalizeStrategy(value = {}) {
     wakeObservationMs: clampInteger(value.wakeObservationMs, 500, 8_000, 3_000),
     probeIntervalMs: clampInteger(value.probeIntervalMs, 100, 1_000, 250),
   };
-}
-
-function feedChanged(before, after) {
-  return before.feedFingerprint.length > 0 &&
-    after.feedFingerprint.length > 0 &&
-    before.feedFingerprint !== after.feedFingerprint;
 }
 
 function finish(base, startedAt, values, now) {

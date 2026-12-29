@@ -1506,6 +1506,126 @@ test("X stream verifies each overlap, carries time and stops on a repeated front
   }
 });
 
+function xContinuationFixture() {
+  const f = xFixture();
+  const { context } = f;
+  Object.assign(context.window, { innerHeight: 800, innerWidth: 1100 });
+  context.viewportHeight = () => 800;
+  f.setRoot(context.window);
+  vm.runInContext(read("capture-primitives.js"), context);
+  context.AkuCapturePrimitives = { ...context.AkuCapturePrimitives, xQuotedPostRoot: () => null };
+  context.AkuXDOMShadow = { resolveIdentity: node => ({ status: node.status ?? "identified", permalink: node.url }) };
+  let adapter;
+  context.AkuSourceAdapters = { register(a) { adapter = a; }, get: () => adapter };
+  vm.runInContext(read("adapters/x-adapter.js"), context);
+  context.sourceAdapters.get = () => adapter;
+  const post = id => ({ platformId: "x:status:" + id });
+  const node = (id, top, extra = {}) => ({
+    isConnected: true, url: "https://x.com/example/status/" + id, querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top, bottom: top + 160, height: 160, left: 0, right: 500, width: 500 }), ...extra,
+  });
+  const anchor = node(10001, 40);
+  const far = node(10002, 1350);
+  const payload = {
+    mode: "catch_up", scrolls: 2, scrollFraction: 0.5,
+    tabAcquisition: { ownership: "managed", opened: false, recoveryCount: 0, captureSurface: {
+      windowFocused: false, available: true, tabActive: true, tabDiscarded: false, tabStatus: "complete",
+    } },
+    continuation: { startScrollY: 800, anchorKeys: [post(10001).platformId], settleMs: 900 },
+    adapterDelivery: { ...f.payload.adapterDelivery, seq: 2, stream: true, usedKeys: 1,
+      remainingKeys: 7, usedMs: 1000, priorIdentities: [post(10001).platformId] },
+  };
+  function run(nodes = [anchor, far], overrides = {}, visible = y => y < 1600 ? [post(10001)] : [post(10002)]) {
+    context.discoverSourceCandidates = () => ({ candidates: nodes });
+    return f.follow(visible, { ...payload, ...overrides });
+  }
+  return { ...f, run, node, anchor, far, payload, post };
+}
+
+test("X2 advances one viewport only at the repeated first overlap and restores the original position", async () => {
+  const f = xContinuationFixture();
+  const { coverage: c } = await f.run();
+  assert.equal(c.xContinuationStep, "one_viewport");
+  assert.deepEqual([...c.scrollDeltas], [800, 400]);
+  assert.equal(c.continuationAnchorMatched, true);
+  assert.equal(c.discoveredKeys, 1);
+  assert.equal(c.frontier.scrollY, 2000);
+  assert.equal(f.y(), 0);
+  assert.equal(c.restored, true);
+  const one = await f.run(undefined, { adapterDelivery: { ...f.payload.adapterDelivery, remainingKeys: 1 } });
+  assert.deepEqual([...one.coverage.scrollDeltas], [800]);
+  assert.equal(one.coverage.scrollStopReason, "adapter_exhausted");
+  assert.equal(f.y(), 0);
+});
+
+test("X2 keeps the normal step for closer candidates, stale ownership and incomplete layout", async () => {
+  const f = xContinuationFixture();
+  const { anchor, node, far } = f;
+  const ad = node(10003, 1400, { querySelectorAll(selector) {
+    const link = { matches: () => true, getClientRects: () => [1], closest: () => this,
+      href: "https://x.com/example", innerText: "Ad" };
+    return selector.includes("caret") ? [{ closest: () => this, previousElementSibling: link }] : [];
+  } });
+  for (const nodes of [[anchor], [far], [anchor, far, node(10003, 1170)], [anchor, node(10003, 1600)],
+    [anchor, far, node(10003, 901, { status: "conflicting" })], [anchor, { ...far, isConnected: false }],
+    [anchor, ad], [anchor, far, far], [anchor, far, node(10004, NaN)],
+    [anchor, far, { ...anchor, getBoundingClientRect() { throw Error("stale"); } }],
+    [anchor, ...Array(64).fill(far)]]) {
+    const run = xContinuationFixture();
+    const { coverage } = await run.run(nodes);
+    assert.deepEqual([...coverage.scrollDeltas], [400, 400]);
+    assert.equal(run.y(), 0);
+  }
+  for (const override of [{ tabAcquisition: { ownership: "shared" } }, { sourceFreshness: { pendingContentDetected: true } },
+    { tabAcquisition: { ...f.payload.tabAcquisition, recoveryCount: 1 } },
+    { tabAcquisition: { ...f.payload.tabAcquisition, opened: undefined } },
+    ...[{ available: false }, { windowFocused: true }, { tabActive: false }, { tabDiscarded: true },
+      { tabStatus: "loading" }].map(change => ({ tabAcquisition: { ...f.payload.tabAcquisition,
+        captureSurface: { ...f.payload.tabAcquisition.captureSurface, ...change } } })),
+    { foregroundAuthorized: true }, { acquisitionRound: 3, adapterDelivery: { ...f.payload.adapterDelivery, seq: 3 } }]) {
+    const { coverage } = await xContinuationFixture().run(undefined, override);
+    assert.equal(coverage.xContinuationStep, undefined);
+    assert.deepEqual([...coverage.scrollDeltas], [400, 400]);
+  }
+  const fresh = await f.run(undefined, {}, () => [f.post(10001), f.post(10003)]);
+  assert.deepEqual([...fresh.coverage.scrollDeltas], [400, 400]);
+  await assert.rejects(f.run(undefined, {}, () => [f.post(10003)]), /frontier/);
+  assert.equal(f.y(), 0);
+  f.setURL("https://x.com/example/status/10001");
+  assert.deepEqual([...(await f.run()).coverage.scrollDeltas], [400, 400]);
+});
+
+test("X2 respects the lease deadline even if the live layout check consumes the remaining time", async () => {
+  const f = xContinuationFixture();
+  const slow = { ...f.far, getBoundingClientRect() {
+    f.context.delay(18000);
+    return f.far.getBoundingClientRect();
+  } };
+  const { coverage } = await f.run([f.anchor, slow]);
+  assert.equal(coverage.scrollStopReason, "deadline");
+  assert.equal(coverage.performedScrolls, 0);
+  assert.equal(f.y(), 0);
+});
+
+test("X3 spends the saved distance once and only from the confirmed landing point", async () => {
+  const f = xContinuationFixture();
+  const candidateScroll = { reserved: true, outcome: "requested", targetTopPx: 1400, viewportHeightPx: 800,
+    distancePx: 1000, leadInPx: 376 };
+  f.context.scrollToContext(null, { y: 1000 });
+  for (const [changes, expected] of [[{}, 776], [{ distancePx: 1001 }, 400], [{ targetTopPx: undefined }, 400],
+    [{ leadInPx: 401 }, 400], [{ outcome: "unconfirmed" }, 400], [{ viewportHeightPx: 900 }, 400]]) {
+    const { coverage } = await f.run(undefined, {
+      acquisitionRound: 1, continuation: null, adapterDelivery: { ...f.payload.adapterDelivery, seq: 1, stream: false },
+      tabAcquisition: { ...f.payload.tabAcquisition, opened: true },
+      sourceReadiness: { candidateScroll: { ...candidateScroll, ...changes } },
+    });
+    assert.equal(coverage.requestedScrolls, 1);
+    assert.deepEqual([...coverage.scrollDeltas], [expected]);
+    assert.equal(coverage.frontier.scrollY, 1000 + expected);
+    assert.equal(f.y(), 1000);
+  }
+});
+
 test("F4: X can continue beyond a repeated card only with a reachable new identity", async () => {
   const f = xFixture();
   const { context, payload } = f;

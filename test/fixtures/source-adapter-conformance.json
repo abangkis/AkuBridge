@@ -1,6 +1,6 @@
 {
   "x": {
-    "version": "x-dom-v25",
+    "version": "x-dom-v26",
     "selector": "article[data-testid=\"tweet\"]",
     "strategy": "tweet_testid",
     "contentKind": "post",

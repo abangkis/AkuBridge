@@ -153,9 +153,105 @@
     return { id, permalink };
   }
 
+  // Only the primary post can establish progress. Nested status links and
+  // ambiguous ownership cannot justify a longer step or a freshness claim.
+  function homePostID(node) {
+    const identity = resolveIdentity(node);
+    return identity?.status === "identified" ? xRecaptureStatusID(identity.permalink) : null;
+  }
+
+  // Never mix engagement text with IDs or treat a partial hydration as proof.
+  function visiblePostIDs(nodes) {
+    try {
+      const ids = nodes.map(node => node.isConnected &&
+        node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false &&
+        !extractXAdEvidence(node) && homePostID(node));
+      if (ids.some(id => !id) || new Set(ids).size !== ids.length) return "";
+      return ids.join("|");
+    } catch {
+      return "";
+    }
+  }
+
+  // Keep the verified card in the upper half. Preserve the original reach by
+  // transferring only the saved distance to an already-budgeted first step.
+  function readinessLeadIn({ target, distance, height }) {
+    // At less than 640px the 320px minimum scroll exceeds half a viewport.
+    if (height < 640 || !matchesFreshnessFeedURL(window.location.href)) return 0;
+    return Math.max(0, Math.floor(distance - (target - height / 2)));
+  }
+
+  function afterReadinessStep({ reveal, position, height, step }) {
+    if (!matchesFreshnessFeedURL(window.location.href) || reveal?.outcome !== "requested" ||
+        !reveal.reserved || reveal.viewportHeightPx !== height || reveal.distancePx !== Math.round(position) ||
+        !Number.isInteger(reveal.targetTopPx) || reveal.targetTopPx < height || reveal.distancePx <= 0 ||
+        !Number.isInteger(reveal.leadInPx) || reveal.leadInPx <= 0 || reveal.leadInPx > height / 2 ||
+        step >= height || Math.abs(reveal.targetTopPx - reveal.distancePx - height / 2) > 1) return step;
+    return Math.min(height, step + reveal.leadInPx);
+  }
+
+  // The previous frontier is historical. Recheck the live layout after
+  // restoring its anchor, with the same native identities as delivery.take.
+  function continuationStep({ discover, seen, anchors, step, height }) {
+    if (!matchesFreshnessFeedURL(window.location.href) || height !== window.innerHeight ||
+        !(height > step && step >= height / 2)) return "standard";
+    const candidates = discover();
+    if (!candidates.length || candidates.length > 64) return "unverified";
+    let anchored = false;
+    let farther = false;
+    const checked = new Set();
+    for (const node of candidates) {
+      if (!node.isConnected) return "unverified";
+      const box = node.getBoundingClientRect();
+      if (![box.top, box.bottom, box.left, box.right].every(Number.isFinite)) return "unverified";
+      if (box.bottom <= 0 || box.top >= 2 * height) continue;
+      if (!(box.width > 0 && box.height > 0 && box.left < window.innerWidth && box.right > 0) ||
+          node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return "unverified";
+      const id = homePostID(node);
+      if (!id || checked.has(id) || extractXAdEvidence(node)) return "unverified";
+      checked.add(id);
+      const key = "x:status:" + id;
+      if (seen(key)) {
+        if (box.top < height && anchors.includes(key)) anchored = true;
+        continue;
+      }
+      if (box.top < height + step) return "nearby";
+      farther = true;
+    }
+    if (!anchored) return "unverified";
+    return farther ? "one_viewport" : "no_target";
+  }
+
+  function firstWindowStep({ payload, plan, freshness, snapshot, anchorMatched, allowContinuation,
+      step, position, height, seen, discover }) {
+    const tab = payload.tabAcquisition;
+    const surface = tab?.captureSurface;
+    if (payload.mode !== "catch_up" || !payload.captureLeaseId || payload.foregroundAuthorized ||
+        payload.targetUrl || freshness.feedMutation || freshness.pendingContentDetected ||
+        tab?.ownership !== "managed" || tab.recoveryCount !== 0 || surface?.available !== true ||
+        surface.windowFocused !== false || surface.tabActive !== true || surface.tabDiscarded !== false ||
+        surface.tabStatus !== "complete" || !plan.restoreScroll || !snapshot.blocks.length ||
+        plan.scrollFraction !== 0.5) return;
+
+    const frame = payload.adapterDelivery;
+    if (tab.opened === true && !plan.continuation && frame.seq === 1 && payload.sourceReadiness?.candidateScroll) {
+      const reveal = payload.sourceReadiness.candidateScroll;
+      return { step: afterReadinessStep({ reveal, position, height, step }) };
+    }
+    if (!allowContinuation || tab.opened !== false || frame.stream !== true || frame.seq !== 2 ||
+        !plan.continuation || !anchorMatched || snapshot.newCandidateCount !== 0) return;
+    let decision;
+    try {
+      decision = continuationStep({ discover, seen, anchors: plan.continuation.anchorKeys, step, height });
+    } catch {
+      decision = "unverified";
+    }
+    return { step: decision === "one_viewport" ? height : step, decision };
+  }
+
   registry.register({
     source: "x",
-    version: "x-dom-v25",
+    version: "x-dom-v26",
     mediaHosts: Object.freeze(["pbs.twimg.com", "video.twimg.com"]),
     structuredMediaEvidence: Object.freeze({
       payloadField: "xStructuredMediaEvidence",
@@ -172,6 +268,7 @@
       applies: mode => ["recapture_media", "capture_single_post"].includes(mode),
     }),
     annotateIdentity,
+    firstWindowStep,
     shouldProbeAhead: ({ performedScrolls, discovered, blocks }) =>
       performedScrolls > 0 && discovered > 0 && blocks.some(block => block.platformId || block.permalink),
     unseenAhead({ root, candidates, seen, reach }) {
@@ -220,10 +317,12 @@
       primaryIdentity: freshnessPrimaryIdentity,
     }),
     freshness: Object.freeze({
-      version: "x-freshness-v1",
+      version: "x-freshness-v2",
+      visiblePostIDs,
       wakeWhenBackground: true,
       settledWakeIsCurrent: true,
       wakeObservationMs: 3_500,
+      stableNewFeedMs: 2_750,
       probeIntervalMs: 250,
       revealSupported: true,
       revealObservationMs: 5_000,
@@ -267,6 +366,7 @@
     ),
     feedRootPresent: () => Boolean(document.querySelector("main")),
     readinessRevealViewports: 4,
+    readinessLeadIn,
     assessReadiness: assessXReadiness,
     captureReadinessRejections: xCaptureReadinessRejections,
     inspectPermalinkWrapper: inspectXPermalinkWrapper,

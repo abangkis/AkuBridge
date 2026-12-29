@@ -10,7 +10,7 @@ function revealDetails(result) {
     "hidden", "outside_path", "too_far", "requested"].includes(result.reason)) {
     details.reason = result.reason;
   }
-  for (const key of ["targetTopPx", "viewportHeightPx", "distancePx"]) {
+  for (const key of ["targetTopPx", "viewportHeightPx", "distancePx", "leadInPx"]) {
     if (Number.isInteger(result[key]) && result[key] >= 0 && result[key] <= 65535) details[key] = result[key];
   }
   return details;
@@ -21,7 +21,8 @@ export function createReadinessScroll(payload, policy) {
   if (policy?.revealCandidate !== true || payload.mode !== "catch_up" || payload.targetUrl ||
       payload.foregroundAuthorized || !payload.captureLeaseId || (payload.acquisitionRound ?? 1) !== 1) return null;
   const bounded = globalThis.AkuBoundedCapturePolicy;
-  if (bounded.normalizeCapturePlan(payload).scrolls < 1) return null;
+  const plan = bounded.normalizeCapturePlan(payload);
+  if (plan.scrolls < 1) return null;
   let attempted = false, evidence = null;
   function record(outcome, reserved, sample, result) {
     evidence = { outcome, reserved };
@@ -35,6 +36,9 @@ export function createReadinessScroll(payload, policy) {
     } catch { /* Measurement cannot restore spent budget or admit a card. */ }
   }
   return {
+    preserveLeadIn: payload.source === "x" && payload.adapterGrant?.version === 2 &&
+      payload.adapterGrant.source === "x" && payload.adapterDelivery?.seq === 1 &&
+      plan.scrolls > 1 && plan.scrollFraction === 0.5,
     get evidence() { return evidence; },
     async attempt(sample, elapsed, deadline, reveal) {
       if (attempted || elapsed < 1500 || deadline - Date.now() < 500 ||
